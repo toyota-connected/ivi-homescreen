@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or discussion
+    url: https://discord.gg/V5uWD9fvws
+    about: Ask on Discord.
+  - name: Security vulnerability
+    url: https://github.com/toyota-connected/ivi-homescreen/security/advisories/new
+    about: Report privately, not as an issue.
