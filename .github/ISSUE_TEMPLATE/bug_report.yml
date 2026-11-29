@@ -1,0 +1,69 @@
+name: Bug report
+description: Something renders wrong, crashes, hangs or doesn't build.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The exact command line, and the config.toml if you use one.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options:
+        - wayland-egl
+        - wayland-vulkan
+        - drm-kms-egl
+        - drm-kms-vulkan
+        - wayland-leased-drm
+        - headless-egl
+        - headless-vulkan
+        - software
+        - build problem
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      options:
+        - Skia
+        - Impeller
+        - not sure
+  - type: input
+    id: hardware
+    attributes:
+      label: Board and GPU
+      placeholder: Raspberry Pi 5 (V3D 7.1), Mesa 25.0.7
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: Raspberry Pi OS Trixie, Yocto Scarthgap, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: ivi-homescreen commit and Flutter engine version
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Run with -d (--debug-backend) and paste the output.
+      render: text

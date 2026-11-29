@@ -15,6 +15,7 @@ Architecture
 
 The main architectural overview is maintained with the source documentation:
 
+* :gh:`Building and running <docs/BUILDING.md>`
 * :gh:`Architecture document <docs/specs/ARCHITECTURE.md>`
 * :gh:`Plugin ABI <docs/PLUGIN_ABI.md>`
 

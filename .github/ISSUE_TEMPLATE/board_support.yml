@@ -1,0 +1,38 @@
+name: Board or platform support
+description: Getting ivi-homescreen running on a board or OS that isn't covered yet.
+labels: [board-support]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Board, SoC and GPU
+    validations:
+      required: true
+  - type: input
+    id: stack
+    attributes:
+      label: OS, kernel and graphics driver
+      placeholder: Yocto Scarthgap, 6.6, Mesa 24.0 panfrost
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend you want to use
+      multiple: true
+      options:
+        - wayland-egl
+        - wayland-vulkan
+        - drm-kms-egl
+        - drm-kms-vulkan
+        - wayland-leased-drm
+        - headless-egl
+        - headless-vulkan
+        - software
+  - type: textarea
+    id: status
+    attributes:
+      label: What works and what doesn't
+      description: Build, launch, first frame, input, display modes.  Logs with -d help.
+    validations:
+      required: true

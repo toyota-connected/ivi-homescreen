@@ -1,0 +1,16 @@
+name: Feature request
+description: Something ivi-homescreen should do that it doesn't.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you're trying to do, and where the current behavior gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you'd like it to do.  Name the backend or subsystem if it's specific to one.
