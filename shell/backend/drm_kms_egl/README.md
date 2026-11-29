@@ -500,6 +500,42 @@ choice. On a pool of two, the swap finds nothing free, the backend waits out
 the flip and retries, and you land back at depth-1 timing — so verify with the
 trace that `wait_flip` actually fell, rather than assuming the flag took.
 
+**Where it applies.** Only this backend reads the depth.  drm-kms-vulkan, the
+Wayland backends, headless and software ignore it.  Within drm-kms-egl it
+doesn't depend on the GPU or driver: it applies wherever the legacy present
+path runs, as described above.  In a compositor build that is the GL fallback,
+which is common in practice: a platform view under a rounded clip, or any
+`--drm-rotation`, sends every frame through it.
+
+Before #913 was fixed, depth 2 was also the workaround for a session on a
+Raspberry Pi 5 (vc4) that settled at 30 fps after a GPU overload.  The flip
+handler removed the outgoing framebuffer, which could wait out a vblank, and
+depth 1 waits on the handler.  Framebuffers are now kept per buffer, and depth
+1 recovers on its own.
+
+**Testing a depth.** Run the same app at each depth with the trace on, and
+compare the trace and the per-second `FPS:` line, which `-d` turns on:
+
+```bash
+IVI_DRM_PRESENT_TRACE=1 homescreen -b <bundle> -d --backend drm-kms-egl \
+  --drm-pipeline-depth=1
+IVI_DRM_PRESENT_TRACE=1 homescreen -b <bundle> -d --backend drm-kms-egl \
+  --drm-pipeline-depth=2
+```
+
+or in `config.toml`:
+
+```toml
+[view.backend.drm]
+pipeline_depth = 2
+```
+
+At depth 2 the trace shows `present(queued)` with `wait_flip` near zero.  If it
+prints nothing, the plane path owns scanout and the depth isn't in effect;
+setup logs the `does not apply while the plane path owns scanout` line above.
+If it still shows `present(flipped)` with a large `wait_flip`, the gbm pool is
+too small to hold a queued frame.
+
 Pacing and scheduling are separate problems and both have to be right — see
 [docs/drm-kms-scheduling.md](../../../docs/drm-kms-scheduling.md).
 
