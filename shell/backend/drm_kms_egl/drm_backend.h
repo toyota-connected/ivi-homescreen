@@ -610,6 +610,15 @@ class DrmBackend : public Backend, public IFlipSink {
 
   bool SetInitialMode();
   uint32_t AddFb(gbm_bo* bo) const;
+  // The framebuffer for one of the gbm_surface's buffers, made the first time
+  // the buffer is presented and kept until gbm destroys the buffer.
+  //
+  // Not made and removed per frame. On vc4, removing the outgoing one in the
+  // flip handler sometimes took a full refresh, which is likely the kernel's
+  // blocking path for a framebuffer it still references; the rasterizer waits
+  // on that handler at depth 1, and composited frames held at 30 fps (#913).
+  // It also saves two ioctls a frame.
+  uint32_t FbForBo(gbm_bo* bo) const;
   bool WaitForPendingFlip() const;
   // True unless IVI_DRM_RASTER_DRAIN=0 — the single source of truth for the
   // raster-thread drain decision, read by this backend's WaitForPendingFlip
@@ -675,6 +684,8 @@ class DrmBackend : public Backend, public IFlipSink {
   uint32_t current_fb_ = 0;
   gbm_bo* pending_bo_ = nullptr;
   uint32_t pending_fb_ = 0;
+  // Counted by FbForBo, for tests. Raster thread only.
+  mutable uint64_t framebuffers_made_ = 0;
   // Which Present() the pending and queued flips came from, so the flip that
   // completes can be matched to the frame its presentation reports belong to.
   // Same threading as pending_fb_ / queued_fb_.
@@ -825,6 +836,10 @@ class DrmBackend : public Backend, public IFlipSink {
   /// reader thread has dispatched a specific flip. Written by the reader,
   /// read by the test.
   [[nodiscard]] uint64_t FlipsHandledForTest() const { return stall_->flips(); }
+  // How many framebuffers FbForBo has made.
+  [[nodiscard]] uint64_t FramebuffersMadeForTest() const {
+    return framebuffers_made_;
+  }
 
   /// Runs on the raster thread immediately after a legacy flip ioctl returns
   /// successfully, while the flip is in flight -- the window in which the
