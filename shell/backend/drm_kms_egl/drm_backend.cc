@@ -507,14 +507,10 @@ DrmBackend::~DrmBackend() {
     drmModeFreeCrtc(saved_crtc_);
   }
 
-  if (drm_dev_ && pending_fb_ != 0) {
-    drmModeRmFB(drm_dev_->fd(), pending_fb_);
-  }
+  // The framebuffers belong to the buffers (see FbForBo), and go when
+  // gbm_surface_destroy destroys them.
   if (pending_bo_) {
     gbm_surface_release_buffer(gbm_surface_, pending_bo_);
-  }
-  if (drm_dev_ && current_fb_ != 0) {
-    drmModeRmFB(drm_dev_->fd(), current_fb_);
   }
   if (current_bo_) {
     gbm_surface_release_buffer(gbm_surface_, current_bo_);
@@ -1173,6 +1169,35 @@ bool DrmBackend::CreateEglWindowSurface() {
   return true;
 }
 
+namespace {
+
+// A framebuffer made for one of the gbm_surface's buffers, removed when gbm
+// destroys the buffer.
+struct BoFb {
+  int fd;
+  uint32_t fb_id;
+};
+
+void DestroyBoFb(gbm_bo* /*bo*/, void* data) {
+  const auto* bo_fb = static_cast<BoFb*>(data);
+  drmModeRmFB(bo_fb->fd, bo_fb->fb_id);
+  delete bo_fb;
+}
+
+}  // namespace
+
+uint32_t DrmBackend::FbForBo(gbm_bo* bo) const {
+  if (const auto* bo_fb = static_cast<BoFb*>(gbm_bo_get_user_data(bo))) {
+    return bo_fb->fb_id;
+  }
+  const uint32_t fb_id = AddFb(bo);
+  if (fb_id != 0) {
+    gbm_bo_set_user_data(bo, new BoFb{drm_dev_->fd(), fb_id}, DestroyBoFb);
+    ++framebuffers_made_;
+  }
+  return fb_id;
+}
+
 uint32_t DrmBackend::AddFb(gbm_bo* bo) const {
   const uint32_t width = gbm_bo_get_width(bo);
   const uint32_t height = gbm_bo_get_height(bo);
@@ -1565,16 +1590,10 @@ void DrmBackend::DestroyScanoutSurfaces() {
       egl_surface_ = EGL_NO_SURFACE;
     }
   }
-  if (drm_dev_ != nullptr && pending_fb_ != 0) {
-    drmModeRmFB(drm_dev_->fd(), pending_fb_);
-  }
   pending_fb_ = 0;
   if (pending_bo_ != nullptr) {
     gbm_surface_release_buffer(gbm_surface_, pending_bo_);
     pending_bo_ = nullptr;
-  }
-  if (drm_dev_ != nullptr && current_fb_ != 0) {
-    drmModeRmFB(drm_dev_->fd(), current_fb_);
   }
   current_fb_ = 0;
   if (current_bo_ != nullptr) {
@@ -1796,29 +1815,22 @@ void DrmBackend::DropQueuedFlip() {
   // switch-out whose flip completion never arrives. The gbm_surface only has
   // a few buffers, so one leaked here starves the swap for good.
   gbm_bo* bo = nullptr;
-  uint32_t fb = 0;
   {
     std::lock_guard<std::mutex> lk(queued_flip_mutex_);
     bo = queued_bo_;
-    fb = queued_fb_;
     queued_bo_ = nullptr;
     queued_fb_ = 0;
   }
   if (bo == nullptr) {
     return;
   }
-  if (fb != 0 && drm_dev_ != nullptr) {
-    drmModeRmFB(drm_dev_->fd(), fb);
-  }
   gbm_surface_release_buffer(gbm_surface_, bo);
 }
 
 void DrmBackend::OnLegacyFlipComplete() {
   // The page flip just promoted pending → scanout. What was scanned out
-  // before is now safe to release.
-  if (current_fb_ != 0) {
-    drmModeRmFB(drm_dev_->fd(), current_fb_);
-  }
+  // before is now safe to release. Its framebuffer stays with the buffer
+  // (see FbForBo): removing it here is what held #913 at 30 fps.
   if (current_bo_) {
     gbm_surface_release_buffer(gbm_surface_, current_bo_);
   }
@@ -1863,7 +1875,6 @@ void DrmBackend::OnLegacyFlipComplete() {
       // leave flip_pending_ clear so the next Present commits directly.
       ihs::log::warn("[DrmBackend] queued drmModePageFlip: {}",
                      std::strerror(errno));
-      drmModeRmFB(drm_dev_->fd(), queued_fb);
       gbm_surface_release_buffer(gbm_surface_, queued_bo);
     }
   }
@@ -2283,10 +2294,7 @@ bool DrmBackend::Present() {
   // acquire-load pairs with OnLegacyFlipComplete's release-store so we never
   // observe a half-updated pending_bo_.
   if (!flip_pending_.load(std::memory_order_acquire) && pending_bo_) {
-    if (pending_fb_ != 0 && drm_dev_) {
-      drmModeRmFB(drm_dev_->fd(), pending_fb_);
-      pending_fb_ = 0;
-    }
+    pending_fb_ = 0;
     gbm_surface_release_buffer(gbm_surface_, pending_bo_);
     pending_bo_ = nullptr;
   }
@@ -2392,7 +2400,7 @@ bool DrmBackend::Present() {
     return false;
   }
 
-  const uint32_t next_fb = AddFb(next_bo);
+  const uint32_t next_fb = FbForBo(next_bo);
   if (next_fb == 0) {
     gbm_surface_release_buffer(gbm_surface_, next_bo);
     return false;
@@ -2406,9 +2414,6 @@ bool DrmBackend::Present() {
     // OnSessionResumed). Release the pre-pause scanout buffer first, or it
     // leaks when overwritten below — another per-cycle starvation source.
     // Null at the first-ever modeset, so a no-op there.
-    if (current_fb_ != 0 && drm_dev_) {
-      drmModeRmFB(drm_dev_->fd(), current_fb_);
-    }
     if (current_bo_) {
       gbm_surface_release_buffer(gbm_surface_, current_bo_);
     }
@@ -2507,7 +2512,6 @@ bool DrmBackend::Present() {
     pending_serial_ = prev_pending_serial;
     last_present_serial_ = prev_last_serial;
     arm.Abort();  // disarm and hand the baton back before the frees
-    drmModeRmFB(drm_dev_->fd(), next_fb);
     gbm_surface_release_buffer(gbm_surface_, next_bo);
     return false;
   }

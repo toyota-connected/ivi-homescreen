@@ -856,6 +856,23 @@ TEST_F(DrmBackendVkms, GlCompositedViewGetsItsBufferBack) {
   compositor_->UnregisterSurface(7);
 }
 
+// Each scanout buffer gets one framebuffer, made the first time it is
+// presented and kept. One was made and removed per frame, and the removal, in
+// the flip handler, could wait out a vblank on vc4: a composited session held
+// at 30 fps (#913). The gbm_surface has at most four buffers.
+TEST_F(DrmBackendVkms, EachScanoutBufferGetsOneFramebuffer) {
+  auto view = std::make_shared<FakePlatformView>(31);
+  view->set_texture(tex_);
+  compositor_->RegisterSurface(31, view);
+  for (int i = 0; i < 12; ++i) {
+    ASSERT_TRUE(PresentPlatformView(31)) << "present " << i;
+  }
+  EXPECT_GT(backend_->FramebuffersMadeForTest(), 0u);
+  EXPECT_LE(backend_->FramebuffersMadeForTest(), 4u)
+      << "a framebuffer per frame rather than per buffer";
+  compositor_->UnregisterSurface(31);
+}
+
 // A present takes a view's texture once and draws what it took. It used to
 // take it to decide how to draw the view and again to draw it, and a frame
 // submitted in between was imported over one nothing had drawn: no release was
