@@ -111,6 +111,36 @@ DEPENDENCIES = {
         "cpe": None,
         "scope": "excluded",
     },
+    # drm-cxx's own submodules. drm-cxx takes fmt from the fmt::fmt target and
+    # this tree defines only `fmt`, so its sources compile against this copy
+    # rather than third_party/fmt. tl-expected and tcb-span are its C++17
+    # polyfills, used because this tree builds at C++17 and the sysroots carry
+    # no packaged copy. toml++ is pulled only with Blend2D, hence optional.
+    "third_party/drm-cxx/third_party/Vulkan-Headers": {
+        "license": ("Apache-2.0 OR MIT", "LICENSE.md"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/tl-expected": {
+        "license": ("CC0-1.0", "COPYING"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/tomlplusplus": {
+        "license": ("MIT", "LICENSE"),
+        "cpe": None,
+        "scope": "optional",
+    },
+    "third_party/drm-cxx/third_party/tcb-span": {
+        "license": ("BSL-1.0", "LICENSE_1_0.txt"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/fmt": {
+        "license": ("MIT", "LICENSE"),
+        "cpe": "fmt:fmt",
+        "scope": "required",
+    },
 }
 
 # Code copied into the tree rather than pinned as a submodule. git has no
@@ -164,6 +194,9 @@ VENDORED = [
         "scope": "required",
     },
 ]
+
+# Submodules whose own submodules are compiled in, and so are listed too.
+NESTED_PARENTS = ("third_party/drm-cxx",)
 
 # What we assert about advisories a CPE above will match but that do not apply to
 # the commit pinned.
@@ -224,7 +257,7 @@ VEX = {
 SHALLOW_HINT = (
     "The submodule is shallow or missing its tags. Fetch tags for all of them, "
     "and full history for the ones asserting an ancestor:\n"
-    "  git submodule foreach --quiet 'git fetch --tags origin || true'\n"
+    "  git submodule foreach --quiet --recursive 'git fetch --tags origin || true'\n"
     "  for m in $(scripts/gen_sbom.py --deep-submodules); do \\\n"
     "    git -C \"$m\" fetch --unshallow origin || true; done"
 )
@@ -246,21 +279,40 @@ def github_slug(url):
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
-def submodules(root):
-    """Each submodule as (path, url), in .gitmodules order."""
+def submodules(root, parent=""):
+    """Each submodule as (path, url), in .gitmodules order, nested ones included.
+
+    A nested submodule follows its parent, with the path given from this
+    repository's root. Nesting is followed because drm-cxx builds against its
+    own fmt, tl-expected, tcb-span and Vulkan-Headers, not the copies this tree
+    pins, and those ship too. Reading a nested .gitmodules needs the parent
+    checked out, so an unpopulated parent that declares one is fatal rather than
+    an SBOM that quietly drops its children.
+    """
+    base = root / parent
     config = configparser.ConfigParser()
-    config.read(root / ".gitmodules")
+    config.read(base / ".gitmodules")
     found = []
     for section in config.sections():
         if not section.startswith("submodule "):
             continue
-        found.append((config[section]["path"], config[section]["url"]))
+        path = str(Path(parent) / config[section]["path"]) if parent else config[section]["path"]
+        found.append((path, config[section]["url"]))
+        if path in NESTED_PARENTS:
+            if not (root / path / ".gitmodules").exists():
+                raise SystemExit(
+                    f"gen_sbom: {path} is not checked out, so its own submodules "
+                    "cannot be listed. Run: git submodule update --init --recursive"
+                )
+            found.extend(submodules(root, path))
     return found
 
 
 def pinned_commit(root, path):
-    """The commit this repository pins, without needing the submodule checked out."""
-    line = run(["git", "ls-tree", "HEAD", path], cwd=root)
+    """The commit the parent repository pins, without needing the submodule checked out."""
+    parent = next((p for p in NESTED_PARENTS if path.startswith(p + "/")), "")
+    rel = path[len(parent) + 1 :] if parent else path
+    line = run(["git", "ls-tree", "HEAD", rel], cwd=root / parent)
     if not line:
         raise SystemExit(f"gen_sbom: {path} is in .gitmodules but not in the tree")
     return line.split()[2]
