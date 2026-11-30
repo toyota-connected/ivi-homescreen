@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Integration test app for the modern HardwareKeyboard pipeline.
 //
 // Exercises every public surface of services.HardwareKeyboard

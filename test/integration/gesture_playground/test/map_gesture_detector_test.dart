@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // ignore_for_file: diagnostic_describe_all_properties
 
 import 'dart:math';

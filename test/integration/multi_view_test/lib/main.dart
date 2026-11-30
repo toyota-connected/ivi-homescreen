@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Multi-monitor single-engine integration test app for ivi-homescreen.
 //
 // One Flutter engine renders to N views (one per output). The proof that a

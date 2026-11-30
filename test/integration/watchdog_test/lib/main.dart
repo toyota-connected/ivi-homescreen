@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Integration test app for the ivi-homescreen watchdog platform channel.
 //
 // Tests the 'watchdog' MethodChannel exposed by WatchdogPlugin when the

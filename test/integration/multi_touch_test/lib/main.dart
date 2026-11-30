@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Integration test app for multi-touch delivery against the ivi-homescreen
 // embedder, sized for a 10-finger touch controller.
 //

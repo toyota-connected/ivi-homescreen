@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';

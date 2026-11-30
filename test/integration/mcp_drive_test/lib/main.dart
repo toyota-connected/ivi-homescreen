@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Integration test app for driving ivi-homescreen over MCP.
 //
 // Everything else in the MCP suite runs against a mock host: those tests show

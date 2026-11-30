@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toyota Connected North America
+
 # shellcheck shell=bash
 #
 # drm_card.sh — shared DRM node/connector discovery for the test harnesses.

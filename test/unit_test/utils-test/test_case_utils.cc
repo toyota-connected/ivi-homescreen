@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2023 ivi-homescreen contributors
+
 #include <stdexcept>
 #include "gtest/gtest.h"
 #include "utils.h"

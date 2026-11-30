@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Minimal OSGi bundle activator for ivi-homescreen.
 //
 // This is the smallest thing that makes a bundle a *bundle* rather than an

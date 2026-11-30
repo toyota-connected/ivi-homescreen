@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toyota Connected North America
+
 #
 # osgi_multi_bundle.sh — validate that TWO OSGi bundles drive TWO engines on
 # TWO outputs, and that the critical bundle is up before the normal one.
