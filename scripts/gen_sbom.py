@@ -87,7 +87,7 @@ DEPENDENCIES = {
         "scope": "required",
     },
     "third_party/Vulkan-Headers": {
-        "license": ("Apache-2.0", "LICENSE.md"),
+        "license": ("Apache-2.0 OR MIT", "LICENSE.md"),
         "cpe": None,
         "scope": "required",
     },
@@ -112,6 +112,58 @@ DEPENDENCIES = {
         "scope": "excluded",
     },
 }
+
+# Code copied into the tree rather than pinned as a submodule. git has no
+# commit to name for these, so each records where its version comes from, and
+# the purl is pkg:generic. The Flutter sources were taken piecemeal over several
+# engine versions and record none, so they are named by their git tree id: it
+# claims no release, but it changes whenever they do. They are listed for the same reason the submodules
+# are: what ships and is not in the SBOM reads as scanned and clean.
+#
+# Dear ImGui builds only under BUILD_HUD, which needs BUILD_COMPOSITOR, and the
+# Dart headers compile into the binary only under ENABLE_OSGI (dart_api_dl.c).
+# Both are off in a default build, hence "optional". xcursor-mini is part of the drm-cxx
+# submodule but carries its own license, so it is named separately.
+VENDORED = [
+    {
+        "name": "imgui",
+        "path": "third_party/imgui",
+        "license": ("MIT", "LICENSE.txt"),
+        "version": ("third_party/imgui/imgui.h", r'#define IMGUI_VERSION\s+"([^"]+)"'),
+        "url": "https://github.com/ocornut/imgui",
+        "scope": "optional",
+    },
+    {
+        "name": "flutter-embedder-sources",
+        "path": "third_party/flutter",
+        "license": ("BSD-3-Clause", "LICENSE"),
+        "version": None,
+        "url": "https://github.com/flutter/flutter",
+        "scope": "required",
+    },
+    {
+        "name": "dart-embedding-headers",
+        "path": "third_party/flutter/third_party/dart",
+        "license": ("BSD-3-Clause", "LICENSE"),
+        "version": (
+            "third_party/flutter/third_party/dart/runtime/include/PROVENANCE.md",
+            r"Dart SDK revision \| `([0-9a-f]{40})`",
+        ),
+        "url": "https://github.com/dart-lang/sdk",
+        "scope": "optional",
+    },
+    {
+        "name": "xcursor-mini",
+        "path": "third_party/drm-cxx/third_party/xcursor-mini",
+        "license": ("HPND-sell-variant", "LICENSE"),
+        "version": (
+            "third_party/drm-cxx/third_party/xcursor-mini/LICENSE",
+            r"libXcursor (\d+\.\d+\.\d+)",
+        ),
+        "url": "https://gitlab.freedesktop.org/xorg/lib/libxcursor",
+        "scope": "required",
+    },
+]
 
 # What we assert about advisories a CPE above will match but that do not apply to
 # the commit pinned.
@@ -293,6 +345,28 @@ def cpe_for(vendor_product, version):
     return f"cpe:2.3:a:{vendor}:{product}:{version}:*:*:*:*:*:*:*"
 
 
+def license_entry(license_id):
+    """CycloneDX wants an SPDX expression in its own field, not in `id`."""
+    if " " in license_id:
+        return [{"expression": license_id}]
+    return [{"license": {"id": license_id}}]
+
+
+def vendored_version(root, source, pattern):
+    """The version a vendored copy records about itself, or a fatal error.
+
+    A vendored component with no version cannot be matched to an advisory, so a
+    pattern that stops matching is raised rather than published as "unknown".
+    """
+    match = re.search(pattern, (root / source).read_text())
+    if not match:
+        raise SystemExit(
+            f"gen_sbom: no version in {source} matching {pattern!r}. The vendored "
+            "copy changed shape; update VENDORED in this script."
+        )
+    return match.group(1)
+
+
 def component(name, version, purl, license_id, scope, ref, cpe=None, url=None):
     entry = {
         "bom-ref": ref,
@@ -301,7 +375,7 @@ def component(name, version, purl, license_id, scope, ref, cpe=None, url=None):
         "version": version,
         "purl": purl,
         "scope": scope,
-        "licenses": [{"license": {"id": license_id}}],
+        "licenses": license_entry(license_id),
     }
     if cpe:
         entry["cpe"] = cpe
@@ -454,6 +528,29 @@ def main():
         if cpe:
             found_vulns.extend(vulnerabilities(path, ref, purl, work, openvex))
 
+    for entry in VENDORED:
+        license_id, license_file = entry["license"]
+        if not (root / entry["path"] / license_file).exists():
+            raise SystemExit(
+                f"gen_sbom: {entry['path']} has no {license_file}. A vendored copy "
+                "ships without its license otherwise."
+            )
+        if entry["version"]:
+            version = vendored_version(root, *entry["version"])
+        else:
+            version = run(["git", "rev-parse", f"HEAD:{entry['path']}"], cwd=root)
+        components.append(
+            component(
+                name=entry["name"],
+                version=version,
+                purl=f"pkg:generic/{entry['name']}@{version}",
+                license_id=license_id,
+                scope=entry["scope"],
+                ref=f"{entry['name']}@{version[:12]}",
+                url=entry["url"],
+            )
+        )
+
     if unpinned:
         raise SystemExit(
             "gen_sbom: no release could be read for "
@@ -496,6 +593,7 @@ def main():
                 "name": "ivi-homescreen",
                 "version": described,
                 "purl": f"pkg:github/toyota-connected/ivi-homescreen@{described}",
+                "licenses": license_entry("Apache-2.0"),
                 "externalReferences": [
                     {
                         "type": "vcs",

@@ -129,6 +129,12 @@ Bug reports, board bring-up reports and PRs are welcome.  See
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
 
+The third-party code it builds in is under MIT, BSD-3-Clause, BSL-1.0, HPND
+and Apache-2.0 licenses.  The build writes their license text to
+`THIRD_PARTY_NOTICES`, and the packages install it with `LICENSE` in
+`share/doc/homescreen/`.  The release SBOM (`homescreen.cdx.json`) lists each
+component with its license.
+
 ## Contributors 🧑‍💻💙📝
 
 This package is developed/maintained by the following people
