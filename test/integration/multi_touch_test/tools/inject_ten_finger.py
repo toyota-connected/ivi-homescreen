@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toyota Connected North America
+
 # Simulate a 10-slot multi-touch controller (MT protocol B) via uinput and
 # drive the multi_touch_test scenario phases against a running compositor +
 # ivi-homescreen (or against the drm/software backends, which read libinput

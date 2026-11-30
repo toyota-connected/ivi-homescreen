@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Can this driver's Vulkan import a dma-buf its own GBM allocated for the
 // same image?
 //

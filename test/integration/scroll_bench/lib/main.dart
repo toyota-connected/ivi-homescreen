@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // scroll_bench — a deterministic, self-driving scrollable list benchmark.
 //
 // Renders a long list of "information" rows (icon + title + two-line detail +

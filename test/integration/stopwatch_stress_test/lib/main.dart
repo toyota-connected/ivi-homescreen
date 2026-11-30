@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Integration test app for the ivi-homescreen watchdog under system stress.
 //
 // This app is the Flutter workload half of the stress_watchdog integration

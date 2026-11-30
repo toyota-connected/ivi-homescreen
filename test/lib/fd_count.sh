@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toyota Connected North America
+
 # shellcheck shell=bash
 #
 # fd_count.sh — open-fd accounting for the KMS harnesses.

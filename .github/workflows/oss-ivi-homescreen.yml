@@ -135,7 +135,7 @@ jobs:
       - name: Fetch the tags and history the SBOM reads
         run: |
           git fetch --tags --quiet origin || true
-          git submodule foreach --quiet 'git fetch --tags --quiet origin || true'
+          git submodule foreach --quiet --recursive 'git fetch --tags --quiet origin || true'
           for m in $(python3 scripts/gen_sbom.py --deep-submodules); do
             git -C "$m" fetch --unshallow --quiet origin || true
           done

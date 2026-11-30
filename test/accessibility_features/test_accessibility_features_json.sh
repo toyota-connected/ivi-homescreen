@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2023 ivi-homescreen contributors
 
 stop_bg() {
   sleep 2

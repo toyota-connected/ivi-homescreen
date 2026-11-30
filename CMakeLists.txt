@@ -221,6 +221,9 @@ if (BUILD_FUZZERS)
     add_subdirectory(test/fuzz)
 endif ()
 
+# After every target, since it lists only what this configuration builds.
+include(notices)
+
 if (NOT CMAKE_CROSSCOMPILING)
     include(packaging)
 endif ()

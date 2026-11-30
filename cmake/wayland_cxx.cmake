@@ -190,15 +190,17 @@ endforeach ()
 #
 # _ivi_wl_generate(<wayland_cxx_generate args>)
 #
-# wayland_cxx_generate() plus a record of the target it created. The scanner
-# names that target after the OUTPUT path, so derive it the same way rather
-# than parsing the build system back out.
+# wayland_cxx_generate() plus a record of the target it created and the XML it
+# read. The scanner names that target after the OUTPUT path, so derive it the
+# same way rather than parsing the build system back out.
 #
 function(_ivi_wl_generate)
     wayland_cxx_generate(${ARGN})
-    cmake_parse_arguments(PARSE_ARGV 0 _r "" "OUTPUT" "")
+    cmake_parse_arguments(PARSE_ARGV 0 _r "" "OUTPUT;PROTOCOL" "")
     string(MAKE_C_IDENTIFIER "wlcxxgen_${_r_OUTPUT}" _r_tgt)
     set_property(GLOBAL APPEND PROPERTY IVI_WAYLAND_PROTOCOL_TARGETS ${_r_tgt})
+    # The XML's <copyright> block goes into THIRD_PARTY_NOTICES; see notices.cmake.
+    set_property(GLOBAL APPEND PROPERTY IVI_WAYLAND_PROTOCOL_FILES "${_r_PROTOCOL}")
 endfunction()
 
 #

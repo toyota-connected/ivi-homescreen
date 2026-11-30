@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // Which Vulkan device extensions does this driver advertise?
 //
 // Enough of vulkaninfo to answer one question without building Vulkan-Tools:

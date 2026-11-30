@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toyota Connected North America
+
 // A cockpit demo for driving ivi-homescreen from an LLM.
 //
 // It offers an agent both routes into the UI, side by side, so the difference

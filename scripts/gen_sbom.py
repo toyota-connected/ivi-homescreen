@@ -87,7 +87,7 @@ DEPENDENCIES = {
         "scope": "required",
     },
     "third_party/Vulkan-Headers": {
-        "license": ("Apache-2.0", "LICENSE.md"),
+        "license": ("Apache-2.0 OR MIT", "LICENSE.md"),
         "cpe": None,
         "scope": "required",
     },
@@ -111,7 +111,92 @@ DEPENDENCIES = {
         "cpe": None,
         "scope": "excluded",
     },
+    # drm-cxx's own submodules. drm-cxx takes fmt from the fmt::fmt target and
+    # this tree defines only `fmt`, so its sources compile against this copy
+    # rather than third_party/fmt. tl-expected and tcb-span are its C++17
+    # polyfills, used because this tree builds at C++17 and the sysroots carry
+    # no packaged copy. toml++ is pulled only with Blend2D, hence optional.
+    "third_party/drm-cxx/third_party/Vulkan-Headers": {
+        "license": ("Apache-2.0 OR MIT", "LICENSE.md"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/tl-expected": {
+        "license": ("CC0-1.0", "COPYING"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/tomlplusplus": {
+        "license": ("MIT", "LICENSE"),
+        "cpe": None,
+        "scope": "optional",
+    },
+    "third_party/drm-cxx/third_party/tcb-span": {
+        "license": ("BSL-1.0", "LICENSE_1_0.txt"),
+        "cpe": None,
+        "scope": "required",
+    },
+    "third_party/drm-cxx/third_party/fmt": {
+        "license": ("MIT", "LICENSE"),
+        "cpe": "fmt:fmt",
+        "scope": "required",
+    },
 }
+
+# Code copied into the tree rather than pinned as a submodule. git has no
+# commit to name for these, so each records where its version comes from, and
+# the purl is pkg:generic. The Flutter sources were taken piecemeal over several
+# engine versions and record none, so they are named by their git tree id: it
+# claims no release, but it changes whenever they do. They are listed for the same reason the submodules
+# are: what ships and is not in the SBOM reads as scanned and clean.
+#
+# Dear ImGui builds only under BUILD_HUD, which needs BUILD_COMPOSITOR, and the
+# Dart headers compile into the binary only under ENABLE_OSGI (dart_api_dl.c).
+# Both are off in a default build, hence "optional". xcursor-mini is part of the drm-cxx
+# submodule but carries its own license, so it is named separately.
+VENDORED = [
+    {
+        "name": "imgui",
+        "path": "third_party/imgui",
+        "license": ("MIT", "LICENSE.txt"),
+        "version": ("third_party/imgui/imgui.h", r'#define IMGUI_VERSION\s+"([^"]+)"'),
+        "url": "https://github.com/ocornut/imgui",
+        "scope": "optional",
+    },
+    {
+        "name": "flutter-embedder-sources",
+        "path": "third_party/flutter",
+        "license": ("BSD-3-Clause", "LICENSE"),
+        "version": None,
+        "url": "https://github.com/flutter/flutter",
+        "scope": "required",
+    },
+    {
+        "name": "dart-embedding-headers",
+        "path": "third_party/flutter/third_party/dart",
+        "license": ("BSD-3-Clause", "LICENSE"),
+        "version": (
+            "third_party/flutter/third_party/dart/runtime/include/PROVENANCE.md",
+            r"Dart SDK revision \| `([0-9a-f]{40})`",
+        ),
+        "url": "https://github.com/dart-lang/sdk",
+        "scope": "optional",
+    },
+    {
+        "name": "xcursor-mini",
+        "path": "third_party/drm-cxx/third_party/xcursor-mini",
+        "license": ("HPND-sell-variant", "LICENSE"),
+        "version": (
+            "third_party/drm-cxx/third_party/xcursor-mini/LICENSE",
+            r"libXcursor (\d+\.\d+\.\d+)",
+        ),
+        "url": "https://gitlab.freedesktop.org/xorg/lib/libxcursor",
+        "scope": "required",
+    },
+]
+
+# Submodules whose own submodules are compiled in, and so are listed too.
+NESTED_PARENTS = ("third_party/drm-cxx",)
 
 # What we assert about advisories a CPE above will match but that do not apply to
 # the commit pinned.
@@ -172,7 +257,7 @@ VEX = {
 SHALLOW_HINT = (
     "The submodule is shallow or missing its tags. Fetch tags for all of them, "
     "and full history for the ones asserting an ancestor:\n"
-    "  git submodule foreach --quiet 'git fetch --tags origin || true'\n"
+    "  git submodule foreach --quiet --recursive 'git fetch --tags origin || true'\n"
     "  for m in $(scripts/gen_sbom.py --deep-submodules); do \\\n"
     "    git -C \"$m\" fetch --unshallow origin || true; done"
 )
@@ -194,21 +279,40 @@ def github_slug(url):
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
-def submodules(root):
-    """Each submodule as (path, url), in .gitmodules order."""
+def submodules(root, parent=""):
+    """Each submodule as (path, url), in .gitmodules order, nested ones included.
+
+    A nested submodule follows its parent, with the path given from this
+    repository's root. Nesting is followed because drm-cxx builds against its
+    own fmt, tl-expected, tcb-span and Vulkan-Headers, not the copies this tree
+    pins, and those ship too. Reading a nested .gitmodules needs the parent
+    checked out, so an unpopulated parent that declares one is fatal rather than
+    an SBOM that quietly drops its children.
+    """
+    base = root / parent
     config = configparser.ConfigParser()
-    config.read(root / ".gitmodules")
+    config.read(base / ".gitmodules")
     found = []
     for section in config.sections():
         if not section.startswith("submodule "):
             continue
-        found.append((config[section]["path"], config[section]["url"]))
+        path = str(Path(parent) / config[section]["path"]) if parent else config[section]["path"]
+        found.append((path, config[section]["url"]))
+        if path in NESTED_PARENTS:
+            if not (root / path / ".gitmodules").exists():
+                raise SystemExit(
+                    f"gen_sbom: {path} is not checked out, so its own submodules "
+                    "cannot be listed. Run: git submodule update --init --recursive"
+                )
+            found.extend(submodules(root, path))
     return found
 
 
 def pinned_commit(root, path):
-    """The commit this repository pins, without needing the submodule checked out."""
-    line = run(["git", "ls-tree", "HEAD", path], cwd=root)
+    """The commit the parent repository pins, without needing the submodule checked out."""
+    parent = next((p for p in NESTED_PARENTS if path.startswith(p + "/")), "")
+    rel = path[len(parent) + 1 :] if parent else path
+    line = run(["git", "ls-tree", "HEAD", rel], cwd=root / parent)
     if not line:
         raise SystemExit(f"gen_sbom: {path} is in .gitmodules but not in the tree")
     return line.split()[2]
@@ -293,6 +397,28 @@ def cpe_for(vendor_product, version):
     return f"cpe:2.3:a:{vendor}:{product}:{version}:*:*:*:*:*:*:*"
 
 
+def license_entry(license_id):
+    """CycloneDX wants an SPDX expression in its own field, not in `id`."""
+    if " " in license_id:
+        return [{"expression": license_id}]
+    return [{"license": {"id": license_id}}]
+
+
+def vendored_version(root, source, pattern):
+    """The version a vendored copy records about itself, or a fatal error.
+
+    A vendored component with no version cannot be matched to an advisory, so a
+    pattern that stops matching is raised rather than published as "unknown".
+    """
+    match = re.search(pattern, (root / source).read_text())
+    if not match:
+        raise SystemExit(
+            f"gen_sbom: no version in {source} matching {pattern!r}. The vendored "
+            "copy changed shape; update VENDORED in this script."
+        )
+    return match.group(1)
+
+
 def component(name, version, purl, license_id, scope, ref, cpe=None, url=None):
     entry = {
         "bom-ref": ref,
@@ -301,7 +427,7 @@ def component(name, version, purl, license_id, scope, ref, cpe=None, url=None):
         "version": version,
         "purl": purl,
         "scope": scope,
-        "licenses": [{"license": {"id": license_id}}],
+        "licenses": license_entry(license_id),
     }
     if cpe:
         entry["cpe"] = cpe
@@ -454,6 +580,29 @@ def main():
         if cpe:
             found_vulns.extend(vulnerabilities(path, ref, purl, work, openvex))
 
+    for entry in VENDORED:
+        license_id, license_file = entry["license"]
+        if not (root / entry["path"] / license_file).exists():
+            raise SystemExit(
+                f"gen_sbom: {entry['path']} has no {license_file}. A vendored copy "
+                "ships without its license otherwise."
+            )
+        if entry["version"]:
+            version = vendored_version(root, *entry["version"])
+        else:
+            version = run(["git", "rev-parse", f"HEAD:{entry['path']}"], cwd=root)
+        components.append(
+            component(
+                name=entry["name"],
+                version=version,
+                purl=f"pkg:generic/{entry['name']}@{version}",
+                license_id=license_id,
+                scope=entry["scope"],
+                ref=f"{entry['name']}@{version[:12]}",
+                url=entry["url"],
+            )
+        )
+
     if unpinned:
         raise SystemExit(
             "gen_sbom: no release could be read for "
@@ -496,6 +645,7 @@ def main():
                 "name": "ivi-homescreen",
                 "version": described,
                 "purl": f"pkg:github/toyota-connected/ivi-homescreen@{described}",
+                "licenses": license_entry("Apache-2.0"),
                 "externalReferences": [
                     {
                         "type": "vcs",
