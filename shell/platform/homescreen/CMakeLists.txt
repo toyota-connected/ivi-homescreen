@@ -10,6 +10,7 @@ add_library(platform_homescreen STATIC
         mouse_cursor_handler.cc
         platform_handler.cc
         text_input_plugin.cc
+        texture_span.cc
         watchdog_plugin.cc
 )
 

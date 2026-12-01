@@ -6,6 +6,7 @@
 
 #include <GLES2/gl2.h>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -61,6 +62,17 @@ struct FlutterDesktopTextureRegistrar {
   // this gate they deref dangling pointers and SEGV. Texture-callback
   // entry points in flutter_desktop.cc check this flag and return early.
   std::atomic<bool> shutting_down{false};
+
+  // Texture make/clear-current accounting, under |span_mutex|.  A plugin
+  // thread opens a span with a successful FlutterDesktopTextureMakeCurrent
+  // and closes it with FlutterDesktopTextureClearCurrent.  |in_calls| counts
+  // make/clear calls still inside the backend.  Teardown waits for both to
+  // reach zero so no plugin thread holds a context current when the
+  // backend destroys EGL.  Only texture_span.cc touches these.
+  std::mutex span_mutex;
+  std::condition_variable span_cv;
+  int open_spans{0};
+  int in_calls{0};
 };
 
 // Resolve a registered external texture for the Flutter engine's

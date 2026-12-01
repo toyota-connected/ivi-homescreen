@@ -71,6 +71,7 @@
 #include "logging.h"
 #include "main_loop_waker.h"
 #include "platform/homescreen/flutter_desktop_messenger.h"
+#include "platform/homescreen/texture_span.h"
 #ifdef ENABLE_PLUGIN_GSTREAMER_EGL
 #include "plugins/gstreamer_egl/gstreamer_egl.h"
 #endif
@@ -370,10 +371,20 @@ FlutterView::~FlutterView() {
   // engine/view_controller back-pointers dangle. Setting the gate here
   // makes those entry points return false instead of dereferencing freed
   // memory while the plugin's pipeline winds down.
+  //
+  // A plugin thread may be between TextureMakeCurrent and TextureClearCurrent
+  // right now, with its context current.  Wait for it to clear before the
+  // backend destroys EGL below; otherwise the driver later waits on fences
+  // against a closed fd.  The wait is bounded so a stuck plugin cannot hang
+  // shutdown.
   if (m_state && m_state->engine_state &&
       m_state->engine_state->texture_registrar) {
-    m_state->engine_state->texture_registrar->shutting_down.store(
-        true, std::memory_order_release);
+    if (!BeginTextureShutdown(m_state->engine_state->texture_registrar.get(),
+                              std::chrono::milliseconds(500))) {
+      ihs::log::warn(
+          "[FlutterView] a plugin texture context was still current after "
+          "500 ms; tearing down anyway");
+    }
   }
 
   // Null the messenger's engine pointer for the same reason — the
