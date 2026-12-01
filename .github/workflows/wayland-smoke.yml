@@ -40,7 +40,7 @@ jobs:
             libwayland-dev wayland-protocols libxkbcommon-dev
             mesa-common-dev libegl1-mesa-dev libgles2-mesa-dev
             libglib2.0-dev libpugixml-dev libdrm-dev libgbm-dev
-            clang-19 lld-19 libc++-19-dev libc++abi-19-dev
+            clang-19 llvm-19 lld-19 libc++-19-dev libc++abi-19-dev
             sway grim
           options: --no-install-recommends
 
