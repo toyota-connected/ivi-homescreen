@@ -127,6 +127,7 @@ class HeadlessEglBackend final : public Backend {
   EGLSurface egl_surface_{EGL_NO_SURFACE};
   EGLContext ctx_{EGL_NO_CONTEXT};
   EGLContext resource_ctx_{EGL_NO_CONTEXT};
+  EGLContext texture_ctx_{EGL_NO_CONTEXT};  // plugin texture threads
 
   GLuint import_tex_{0};  // GL_TEXTURE_2D the presented bo is imported into
   gbm_bo* locked_bo_{

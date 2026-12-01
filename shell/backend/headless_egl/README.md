@@ -78,7 +78,8 @@ flowchart TD
 - **EGL device bring-up.** `InitEgl` → opens the DRM render node, creates a GBM
   device, resolves `eglGetPlatformDisplayEXT` for `EGL_PLATFORM_GBM_KHR`,
   initializes EGL, selects an OPAQUE XRGB8888 config (no alpha), creates a
-  GL ES 3 context and a shared resource context, allocates a double-buffered
+  GL ES 3 context, a shared resource context for the engine and a shared
+  texture context for plugin threads, allocates a double-buffered
   `gbm_surface` with a `DRM_FORMAT_MOD_LINEAR` modifier (untiled so it
   imports as a plain `GL_TEXTURE_2D`), and wraps it in an EGL window surface.
 - **Render target ring.** The `gbm_surface` is the engine's swap chain — two
