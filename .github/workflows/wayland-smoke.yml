@@ -59,15 +59,21 @@ jobs:
       - name: Fetch emb
         run: git clone --depth 1 https://github.com/toyota-connected/emb_cli.git emb_cli
 
+      # emb bundle, not flutter build bundle: the shell loads
+      # lib/libflutter_engine.so from the bundle, and flutter build bundle
+      # makes only the assets.  Same call as scripts/vkms_harness_integration.sh;
+      # emb names the output scroll_bench-debug-<arch>.
       - name: Build the bundle
         run: |
           eval "$(./emb_cli/bootstrap.sh --shellenv)"
           emb flutter --flutter-version "$(cat .flutter-version)"
           source ./setup_env.sh
           eval "$(./emb_cli/bootstrap.sh --shellenv)"
-          cd test/integration/scroll_bench
-          flutter build bundle
-          echo "BUNDLE=$PWD/build/flutter_assets" >> "$GITHUB_ENV"
+          emb bundle --app-path test/integration/scroll_bench -m debug --build
+          shopt -s nullglob
+          bundles=( "${FLUTTER_WORKSPACE:-$PWD}"/bundle/scroll_bench-debug-* )
+          [ ${#bundles[@]} -ge 1 ] || { echo "no scroll_bench bundle"; exit 1; }
+          echo "BUNDLE=${bundles[0]}" >> "$GITHUB_ENV"
 
       - name: Configure
         env:
