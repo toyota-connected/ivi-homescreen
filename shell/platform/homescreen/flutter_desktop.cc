@@ -5,6 +5,7 @@
 #include "flutter_desktop_plugin_registrar.h"
 #include "flutter_desktop_texture_registrar.h"
 #include "logging/logging.h"
+#include "texture_span.h"
 
 #include "flutter_homescreen.h"
 
@@ -593,24 +594,28 @@ bool FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
 
 bool FlutterDesktopTextureMakeCurrent(
     FlutterDesktopTextureRegistrarRef texture_registrar) {
-  if (texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+  if (!TextureSpanEnterMake(texture_registrar)) {
     return false;
   }
   const auto backend =
       texture_registrar->engine->view_controller->view->GetBackend();
   IHS_TRACE("TextureMakeCurrent: {}", fmt::ptr(backend));
-  return backend->TextureMakeCurrent();
+  const bool ok = backend->TextureMakeCurrent();
+  TextureSpanLeaveMake(texture_registrar, ok);
+  return ok;
 }
 
 bool FlutterDesktopTextureClearCurrent(
     FlutterDesktopTextureRegistrarRef texture_registrar) {
-  if (texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+  if (!TextureSpanEnterClear(texture_registrar)) {
     return false;
   }
   const auto backend =
       texture_registrar->engine->view_controller->view->GetBackend();
   IHS_TRACE("TextureClearCurrent: {}", fmt::ptr(backend));
-  return backend->TextureClearCurrent();
+  const bool ok = backend->TextureClearCurrent();
+  TextureSpanLeaveClear(texture_registrar);
+  return ok;
 }
 
 // Passes character input events to registered handlers.
