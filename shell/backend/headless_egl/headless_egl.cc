@@ -187,6 +187,18 @@ bool HeadlessEglBackend::InitEgl(const char* render_node) {
     ihs::log::error("[HeadlessEgl] eglCreateContext failed");
     return false;
   }
+  // Plugins that draw into a Flutter texture (video_player's GStreamer
+  // thread, for one) make a context current on their own threads.  They get
+  // a context of their own: sharing the resource context would make it
+  // current on two threads at once, and eglMakeCurrent fails on whichever
+  // comes second.  Without it plugin textures stay blank; the engine is
+  // unaffected, so this is not fatal.
+  texture_ctx_ = eglCreateContext(dpy_, config_, ctx_, ctx_attrs);
+  if (texture_ctx_ == EGL_NO_CONTEXT) {
+    ihs::log::warn(
+        "[HeadlessEgl] eglCreateContext for plugin textures failed: 0x{:x}",
+        eglGetError());
+  }
 
   // The swap chain: a gbm_surface the driver double-buffers, wrapped in an EGL
   // window surface. Force a LINEAR modifier so the presented buffers are
@@ -552,7 +564,9 @@ void HeadlessEglBackend::CreateSurface(size_t /*index*/,
 }
 
 bool HeadlessEglBackend::TextureMakeCurrent() {
-  return MakeResourceCurrent();
+  return dpy_ != EGL_NO_DISPLAY && texture_ctx_ != EGL_NO_CONTEXT &&
+         eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, texture_ctx_) !=
+             0;
 }
 
 bool HeadlessEglBackend::TextureClearCurrent() {
@@ -580,6 +594,10 @@ void HeadlessEglBackend::Teardown() {
     if (egl_surface_ != EGL_NO_SURFACE) {
       eglDestroySurface(dpy_, egl_surface_);
       egl_surface_ = EGL_NO_SURFACE;
+    }
+    if (texture_ctx_ != EGL_NO_CONTEXT) {
+      eglDestroyContext(dpy_, texture_ctx_);
+      texture_ctx_ = EGL_NO_CONTEXT;
     }
     if (resource_ctx_ != EGL_NO_CONTEXT) {
       eglDestroyContext(dpy_, resource_ctx_);
