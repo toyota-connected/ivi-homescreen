@@ -36,6 +36,7 @@
 #include "engine.h"
 #include "logging/logging.h"
 #include "shell/platform/homescreen/flutter_desktop_engine_state.h"
+#include "shell/platform/homescreen/flutter_desktop_texture_registrar.h"
 #include "task_runner.h"
 
 namespace {
@@ -503,6 +504,18 @@ FlutterRendererConfig HeadlessEglBackend::GetRenderConfig() {
   config.open_gl.gl_proc_resolver = [](void* /*user_data*/,
                                        const char* name) -> void* {
     return GlProcessResolver::GetInstance().process_resolver(name);
+  };
+  // Plugins that draw into a Flutter Texture (video_player, camera) hand
+  // their frames over through this callback; without it they never show.
+  config.open_gl.gl_external_texture_frame_callback =
+      [](void* user_data, const int64_t texture_id, const size_t width,
+         const size_t height, FlutterOpenGLTexture* texture_out) -> bool {
+    const auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
+    if (!state->texture_registrar) {
+      return false;
+    }
+    return PopulateExternalGlTextureFrame(
+        state->texture_registrar.get(), texture_id, width, height, texture_out);
   };
   return config;
 }
