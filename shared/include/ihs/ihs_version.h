@@ -35,10 +35,12 @@
  * IHS_PV_FRAME_BOTTOM_UP, so a GL producer can submit its rows bottom-up
  * instead of blitting them (see IhsFrameFlags). 1.22 honors it on every
  * backend and never scans such a frame out. 1.23 reports when the shell takes a
- * view's frame for the next refresh (IhsPvCapabilities::latch_lead_ns).
+ * view's frame for the next refresh (IhsPvCapabilities::latch_lead_ns). 1.24
+ * adds FlutterDesktopTextureBeginWork/EndWork, so a plugin doing Vulkan work
+ * on the shell's device can keep teardown from destroying it underneath.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 23u
+#define IHS_SHARED_ABI_MINOR 24u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 

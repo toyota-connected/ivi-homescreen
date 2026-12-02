@@ -148,4 +148,23 @@ TEST(TextureSpan, ManyThreadsDrainBeforeShutdownReturns) {
   }
 }
 
+TEST(TextureSpan, ShutdownWaitsForWorkInProgress) {
+  FlutterDesktopTextureRegistrar reg{};
+  ASSERT_TRUE(TextureWorkBegin(&reg));  // a Vulkan upload, say
+
+  auto shutdown = std::async(std::launch::async,
+                             [&] { return BeginTextureShutdown(&reg, 5s); });
+  EXPECT_EQ(shutdown.wait_for(100ms), std::future_status::timeout);
+
+  TextureWorkEnd(&reg);
+  ASSERT_EQ(shutdown.wait_for(2s), std::future_status::ready);
+  EXPECT_TRUE(shutdown.get());
+}
+
+TEST(TextureSpan, NoWorkAfterShutdown) {
+  FlutterDesktopTextureRegistrar reg{};
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 1s));
+  EXPECT_FALSE(TextureWorkBegin(&reg));
+}
+
 }  // namespace

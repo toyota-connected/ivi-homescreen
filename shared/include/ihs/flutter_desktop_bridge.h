@@ -81,6 +81,9 @@ typedef struct IhsFlutterDesktopProcs {
                                        int64_t);
   bool (*texture_make_current)(FlutterDesktopTextureRegistrarRef);
   bool (*texture_clear_current)(FlutterDesktopTextureRegistrarRef);
+  // ABI 1.24.
+  bool (*texture_begin_work)(FlutterDesktopTextureRegistrarRef);
+  void (*texture_end_work)(FlutterDesktopTextureRegistrarRef);
 } IhsFlutterDesktopProcs;
 
 // Install (or clear, with NULL) the shell's implementations. Shell-only, called

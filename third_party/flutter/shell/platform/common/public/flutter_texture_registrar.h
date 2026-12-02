@@ -58,6 +58,11 @@ typedef enum {
 // producer cycling through several images returns the current one each time.
 // No registrar lock is held during the callback.
 //
+// Needs a Flutter engine of 3.50.0 or later (flutter/flutter#188855).  An
+// older engine has no Vulkan external textures: it accepts the registration
+// and every MarkExternalTextureFrameAvailable, and never draws the texture or
+// calls the GPU-surface callback.
+//
 // Contract, per the Flutter embedder API (FlutterVulkanExternalTexture):
 //  - |image| must be created on the VkDevice the engine renders with (see
 //    ihs_pv_vulkan_context in <ihs/platform_view.h>), with
@@ -247,6 +252,18 @@ FLUTTER_EXPORT bool FlutterDesktopTextureMakeCurrent(
     FlutterDesktopTextureRegistrarRef texture_registrar);
 
 FLUTTER_EXPORT bool FlutterDesktopTextureClearCurrent(
+    FlutterDesktopTextureRegistrarRef texture_registrar);
+
+// ivi-homescreen: bracket GPU work on the shell's device that needs no
+// context made current -- a Vulkan upload into a VkImage texture, say -- so
+// the shell does not destroy the device under it.  BeginWork returns false
+// once the shell has begun shutting down; skip the work then.  When it
+// returns true, call EndWork when the work has completed.  The shell waits
+// for open work before it tears the backend down.  Any thread.
+FLUTTER_EXPORT bool FlutterDesktopTextureBeginWork(
+    FlutterDesktopTextureRegistrarRef texture_registrar);
+
+FLUTTER_EXPORT void FlutterDesktopTextureEndWork(
     FlutterDesktopTextureRegistrarRef texture_registrar);
 
 #if defined(__cplusplus)

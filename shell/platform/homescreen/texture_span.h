@@ -31,6 +31,13 @@ bool TextureSpanEnterClear(FlutterDesktopTextureRegistrar* texture_registrar);
 // After the backend's TextureClearCurrent.
 void TextureSpanLeaveClear(FlutterDesktopTextureRegistrar* texture_registrar);
 
+// A span for GPU work that needs no context made current, such as a Vulkan
+// upload on the shell's device.  Begin returns false once shutdown has begun;
+// otherwise the span stays open until End, and BeginTextureShutdown waits for
+// it before the backend destroys the device.
+bool TextureWorkBegin(FlutterDesktopTextureRegistrar* texture_registrar);
+void TextureWorkEnd(FlutterDesktopTextureRegistrar* texture_registrar);
+
 // Sets shutting_down, so no new span can open, then waits up to |timeout| for
 // open spans and make/clear calls in progress to finish.  Returns false if
 // some were still open when the timeout ran out.

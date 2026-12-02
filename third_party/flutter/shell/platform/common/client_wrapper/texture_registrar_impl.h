@@ -40,6 +40,12 @@ class TextureRegistrarImpl : public TextureRegistrar {
   // |flutter::TextureRegistrar|
   bool TextureClearCurrent() override;
 
+  // |flutter::TextureRegistrar|
+  bool TextureBeginWork() override;
+
+  // |flutter::TextureRegistrar|
+  void TextureEndWork() override;
+
  private:
   // Handle for interacting with the C API.
   FlutterDesktopTextureRegistrarRef texture_registrar_ref_;
