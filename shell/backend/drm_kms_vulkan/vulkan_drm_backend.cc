@@ -1062,9 +1062,20 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // and the refusal below stands, which is the honest answer.
   const bool plane_modifiers_unknown = target.plane_modifiers.empty();
   const std::vector<uint64_t> implicit_linear{DRM_FORMAT_MOD_LINEAR};
-  const std::vector<uint64_t> allowed = drm_kms_vulkan::NegotiateModifiers(
-      physical_device_, VK_FORMAT_B8G8R8A8_UNORM,
-      plane_modifiers_unknown ? implicit_linear : target.plane_modifiers);
+  // Without the modifier extension the GPU cannot be asked, and what it can
+  // scan out is a linear image from a contiguous heap: LINEAR, if the plane
+  // takes it.
+  const bool plane_takes_linear =
+      plane_modifiers_unknown ||
+      std::find(target.plane_modifiers.begin(), target.plane_modifiers.end(),
+                DRM_FORMAT_MOD_LINEAR) != target.plane_modifiers.end();
+  const std::vector<uint64_t> allowed =
+      has_drm_modifiers_
+          ? drm_kms_vulkan::NegotiateModifiers(
+                physical_device_, VK_FORMAT_B8G8R8A8_UNORM,
+                plane_modifiers_unknown ? implicit_linear
+                                        : target.plane_modifiers)
+          : (plane_takes_linear ? implicit_linear : std::vector<uint64_t>{});
   if (allowed.empty()) {
     err = plane_modifiers_unknown
               ? "scanout plane advertises no IN_FORMATS and the GPU cannot "
@@ -1183,7 +1194,16 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     }
   }
   // Turn on the GPU from here on: the plane scans out the panel unrotated.
+  // Returns false, with err set, when the GPU cannot: turned slots are
+  // allocated against DRM format modifiers.
   [[maybe_unused]] const auto turn_on_gpu = [&](const std::string& why) {
+    if (!has_drm_modifiers_) {
+      err = fmt::format(
+          "--drm-rotation {} must be turned on the GPU ({}), which needs "
+          "VK_EXT_image_drm_format_modifier; this GPU has none",
+          rotation_, why);
+      return false;
+    }
     state->turn = DisplayRotation{rotation_, static_cast<int32_t>(state->width),
                                   static_cast<int32_t>(state->height),
                                   static_cast<int32_t>(state->crtc_width),
@@ -1199,10 +1219,13 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         "[VulkanDrmBackend] rotation {} turned on the GPU: {}. Each frame is "
         "drawn turned into a {}x{} scanout buffer",
         rotation_, why, state->crtc_width, state->crtc_height);
+    return true;
   };
   if (!turn_reason.empty()) {
 #if BUILD_COMPOSITOR
-    turn_on_gpu(turn_reason);
+    if (!turn_on_gpu(turn_reason)) {
+      return false;
+    }
 #else
     // The turn is drawn by the layer compositor, which only this build has.
     err = fmt::format(
@@ -1278,16 +1301,25 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     // Turned, what scans out is the panel-sized turn target, not the slots.
     const uint32_t probe_w = state->turn ? state->crtc_width : state->width;
     const uint32_t probe_h = state->turn ? state->crtc_height : state->height;
-    auto probe = drm_kms_vulkan::VulkanBackingStore::Create(
-        physical_device_, device_, probe_w, probe_h, VK_FORMAT_B8G8R8A8_UNORM,
-        state->fourcc, state->scanout_modifiers, probe_err);
-    if (!probe) {
-      err = "scanout buffer allocation failed: " + probe_err;
-      return false;
+    // Without modifiers the GPU cannot export a scanout buffer at all, so go
+    // straight to the contiguous heap.
+    std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> probe;
+    bool exported_scans_out = false;
+    if (has_drm_modifiers_) {
+      probe = drm_kms_vulkan::VulkanBackingStore::Create(
+          physical_device_, device_, probe_w, probe_h, VK_FORMAT_B8G8R8A8_UNORM,
+          state->fourcc, state->scanout_modifiers, probe_err);
+      if (!probe) {
+        err = "scanout buffer allocation failed: " + probe_err;
+        return false;
+      }
+      VkScanoutRing probe_ring;
+      exported_scans_out = probe_ring
+                               .AddSlot(state->device, *probe, state->fourcc,
+                                        /*expected_to_fail=*/true)
+                               .has_value();
     }
-    if (VkScanoutRing probe_ring;
-        !probe_ring.AddSlot(state->device, *probe, state->fourcc,
-                            /*expected_to_fail=*/true)) {
+    if (!exported_scans_out) {
       // The display cannot address what the GPU exported. Turn the buffer
       // around: allocate it from a contiguous heap instead, and have both the
       // display and the GPU import that. Probed the same way, so the fallback
@@ -1296,16 +1328,24 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
       std::string alloc_err;
       auto contiguous = drm_kms_vulkan::ContiguousAllocator::Open(alloc_err);
       if (!contiguous) {
-        err =
-            "the display cannot import the GPU's exported buffers and no "
-            "contiguous dma-heap is available to allocate from instead (" +
-            alloc_err + "); use the GL backend (drm_kms_egl) on this hardware";
+        // Without modifiers nothing was exported: the heap is the only way,
+        // and the usual cause is access to it, which the board can grant.
+        err = has_drm_modifiers_
+                  ? "the display cannot import the GPU's exported buffers and "
+                    "no contiguous dma-heap is available to allocate from "
+                    "instead (" +
+                        alloc_err +
+                        "); use the GL backend (drm_kms_egl) on this hardware"
+                  : "the GPU has no DRM format modifiers, so scanout needs a "
+                    "contiguous dma-heap, and none could be opened (" +
+                        alloc_err +
+                        "); see \"Board setup\" in the drm_kms_vulkan README";
         return false;
       }
       std::string imported_err;
       auto imported = drm_kms_vulkan::VulkanBackingStore::CreateImported(
           physical_device_, device_, probe_w, probe_h, VK_FORMAT_B8G8R8A8_UNORM,
-          state->fourcc, *contiguous, imported_err);
+          state->fourcc, *contiguous, imported_err, has_drm_modifiers_);
       if (!imported) {
         err =
             "the display cannot import the GPU's exported buffers, and the "
@@ -1321,19 +1361,28 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
             "backend (drm_kms_egl) on this hardware";
         return false;
       }
-      ihs::log::info(
-          "[VulkanDrmBackend] the display cannot import the GPU's exported "
-          "buffers; scanning out of the '{}' contiguous heap instead",
-          contiguous->name());
+      if (has_drm_modifiers_) {
+        ihs::log::info(
+            "[VulkanDrmBackend] the display cannot import the GPU's exported "
+            "buffers; scanning out of the '{}' contiguous heap instead",
+            contiguous->name());
+      } else {
+        ihs::log::info(
+            "[VulkanDrmBackend] the GPU has no DRM format modifiers; scanning "
+            "out linear images from the '{}' contiguous heap",
+            contiguous->name());
+      }
       // Linear is the only layout a contiguous heap allocation has, so a plane
       // can do a 90/270 rotation this way only where the driver rotates
       // LINEAR. 0/180 never needed more. Where it cannot, the GPU turns it.
       if (swap && !state->turn && !drm_kms_vulkan::LinearRotates(kms_driver)) {
 #if BUILD_COMPOSITOR
-        turn_on_gpu(fmt::format(
-            "the contiguous heap this display needs allocates LINEAR only, "
-            "which {} does not rotate",
-            kms_driver));
+        if (!turn_on_gpu(fmt::format(
+                "the contiguous heap this display needs allocates LINEAR only, "
+                "which {} does not rotate",
+                kms_driver))) {
+          return false;
+        }
 #else
         err = fmt::format(
             "--drm-rotation {} needs a tiled scanout buffer on {}, and the "
@@ -1354,15 +1403,16 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     state->ring = state->ring_owner.get();
     for (size_t i = 0; i < CompositorState::kTurnTargets; ++i) {
       std::string turn_err;
-      auto store = state->contiguous
-                       ? drm_kms_vulkan::VulkanBackingStore::CreateImported(
-                             physical_device_, device_, state->crtc_width,
-                             state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM,
-                             state->fourcc, *state->contiguous, turn_err)
-                       : drm_kms_vulkan::VulkanBackingStore::Create(
-                             physical_device_, device_, state->crtc_width,
-                             state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM,
-                             state->fourcc, state->scanout_modifiers, turn_err);
+      auto store =
+          state->contiguous
+              ? drm_kms_vulkan::VulkanBackingStore::CreateImported(
+                    physical_device_, device_, state->crtc_width,
+                    state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM, state->fourcc,
+                    *state->contiguous, turn_err, has_drm_modifiers_)
+              : drm_kms_vulkan::VulkanBackingStore::Create(
+                    physical_device_, device_, state->crtc_width,
+                    state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM, state->fourcc,
+                    state->scanout_modifiers, turn_err);
       if (!store) {
         err = "turned scanout buffer allocation failed: " + turn_err;
         return false;
@@ -1733,7 +1783,7 @@ int VulkanDrmBackend::AcquireScanoutSlot(const uint32_t w, const uint32_t h) {
         : c.contiguous
             ? drm_kms_vulkan::VulkanBackingStore::CreateImported(
                   physical_device_, device_, w, h, VK_FORMAT_B8G8R8A8_UNORM,
-                  c.fourcc, *c.contiguous, err)
+                  c.fourcc, *c.contiguous, err, has_drm_modifiers_)
             : drm_kms_vulkan::VulkanBackingStore::Create(
                   physical_device_, device_, w, h, VK_FORMAT_B8G8R8A8_UNORM,
                   c.fourcc, c.scanout_modifiers, err);
@@ -4530,9 +4580,21 @@ bool VulkanDrmBackend::SelectPhysicalDevice(std::string& refusal_reason) {
       d().vkEnumerateDeviceExtensionProperties(pd, nullptr, &ext_count,
                                                exts.data());
     }
+    // The modifier extension (and image_format_list, which it needs) can be
+    // missing: such a device scans out linear images from a contiguous heap.
+    const auto modifier_only = [](const char* e) {
+      return std::strcmp(e, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) ==
+                 0 ||
+             std::strcmp(e, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) == 0;
+    };
     bool has_all = true;
+    bool has_modifiers = true;
     for (const char* req : kRequiredDeviceExtensions) {
       if (!HasExt(exts, req)) {
+        if (modifier_only(req)) {
+          has_modifiers = false;
+          continue;
+        }
         has_all = false;
         last_miss = std::string(props.deviceName) + " missing " + req;
         break;
@@ -4593,8 +4655,13 @@ bool VulkanDrmBackend::SelectPhysicalDevice(std::string& refusal_reason) {
       best_score = score;
       physical_device_ = pd;
       graphics_queue_family_ = gfx_family;
-      enabled_device_extensions_.assign(kRequiredDeviceExtensions.begin(),
-                                        kRequiredDeviceExtensions.end());
+      enabled_device_extensions_.clear();
+      for (const char* e : kRequiredDeviceExtensions) {
+        if (has_modifiers || !modifier_only(e)) {
+          enabled_device_extensions_.push_back(e);
+        }
+      }
+      has_drm_modifiers_ = has_modifiers;
     }
   }
 

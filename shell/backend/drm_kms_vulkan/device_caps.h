@@ -33,7 +33,9 @@ struct DeviceCaps {
   bool zero_copy_supported = false;
 
   bool has_physical_device_drm = false;  // false on Adreno & Mali blobs
-  bool has_timeline_semaphore = false;   // false on Adreno
+  // false on Mesa pvr: scanout is then linear, from a contiguous heap
+  bool has_drm_format_modifier = false;
+  bool has_timeline_semaphore = false;  // false on Adreno
   // Enabled when the device reports it, not required. Nothing in the shell or
   // the engine issues a synchronization2 command; it is carried for a plugin
   // that wants one, which reads it back from IhsVulkanContext.

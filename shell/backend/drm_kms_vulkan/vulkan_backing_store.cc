@@ -105,6 +105,33 @@ constexpr uint64_t AlignUp(const uint64_t v, const uint64_t a) {
 // so a create-and-fall-back scheme never falls back. The mismatch surfaces
 // later instead: an unsampleable view at draw, and a handle type the export
 // cannot honor at bind. Ask the question that has an authoritative answer.
+// Whether a VK_IMAGE_TILING_LINEAR image of @p vk_format with @p usage can be
+// bound to an imported dma-buf.  For a device without
+// VK_EXT_image_drm_format_modifier.
+bool SupportsLinearImport(VkPhysicalDevice physical_device,
+                          VkFormat vk_format,
+                          VkImageUsageFlags usage) {
+  VkPhysicalDeviceExternalImageFormatInfo ext_info{};
+  ext_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+  ext_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkPhysicalDeviceImageFormatInfo2 fmt_info{};
+  fmt_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+  fmt_info.pNext = &ext_info;
+  fmt_info.format = vk_format;
+  fmt_info.type = VK_IMAGE_TYPE_2D;
+  fmt_info.tiling = VK_IMAGE_TILING_LINEAR;
+  fmt_info.usage = usage;
+  VkExternalImageFormatProperties ext_props{};
+  ext_props.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+  VkImageFormatProperties2 props{};
+  props.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+  props.pNext = &ext_props;
+  return d().vkGetPhysicalDeviceImageFormatProperties2(
+             physical_device, &fmt_info, &props) == VK_SUCCESS &&
+         (ext_props.externalMemoryProperties.externalMemoryFeatures &
+          VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+}
+
 bool SupportsUsageForExport(VkPhysicalDevice physical_device,
                             VkFormat vk_format,
                             VkImageUsageFlags usage,
@@ -399,7 +426,8 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
     VkFormat vk_format,
     uint32_t drm_fourcc,
     const ContiguousAllocator& allocator,
-    std::string& err) {
+    std::string& err,
+    const bool explicit_modifier) {
   const uint32_t bpp = BytesPerPixel(vk_format);
   if (bpp == 0) {
     err = "imported scanout: unsupported format for an explicit linear layout";
@@ -418,14 +446,16 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
     VkPhysicalDeviceExternalImageFormatInfo ext_info{};
     ext_info.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
-    ext_info.pNext = &mod_info;
+    ext_info.pNext = explicit_modifier ? &mod_info : nullptr;
     ext_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
     VkPhysicalDeviceImageFormatInfo2 fmt_info{};
     fmt_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
     fmt_info.pNext = &ext_info;
     fmt_info.format = vk_format;
     fmt_info.type = VK_IMAGE_TYPE_2D;
-    fmt_info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+    fmt_info.tiling = explicit_modifier
+                          ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+                          : VK_IMAGE_TILING_LINEAR;
     fmt_info.usage =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkExternalImageFormatProperties ext_props{};
@@ -450,8 +480,8 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
   // ask for, and costs at most 63 bytes a row.
   static constexpr uint64_t kRowAlign = 64;
   static constexpr uint64_t kPage = 4096;
-  const uint64_t pitch = AlignUp(static_cast<uint64_t>(width) * bpp, kRowAlign);
-  const uint64_t used = pitch * height;
+  uint64_t pitch = AlignUp(static_cast<uint64_t>(width) * bpp, kRowAlign);
+  uint64_t used = pitch * height;
 
   std::unique_ptr<VulkanBackingStore> store(
       new VulkanBackingStore(device, width, height));
@@ -474,7 +504,7 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
   explicit_mod.pPlaneLayouts = &plane_layout;
   VkExternalMemoryImageCreateInfo ext{};
   ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-  ext.pNext = &explicit_mod;
+  ext.pNext = explicit_modifier ? &explicit_mod : nullptr;
   ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
   VkImageCreateInfo ic{};
@@ -486,15 +516,20 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
   ic.mipLevels = 1;
   ic.arrayLayers = 1;
   ic.samples = VK_SAMPLE_COUNT_1_BIT;
-  ic.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+  ic.tiling = explicit_modifier ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+                                : VK_IMAGE_TILING_LINEAR;
   // SAMPLED for the same reason as the exported path above -- this store is
   // composited like any other. The modifier is fixed by the buffer being
   // imported, so there is one candidate to ask about rather than a list.
   constexpr VkImageUsageFlags kBaseUsage =
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-  store->sampleable_ = SupportsUsageForExport(
-      physical_device, vk_format, kBaseUsage | VK_IMAGE_USAGE_SAMPLED_BIT,
-      DRM_FORMAT_MOD_LINEAR);
+  store->sampleable_ =
+      explicit_modifier
+          ? SupportsUsageForExport(physical_device, vk_format,
+                                   kBaseUsage | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                   DRM_FORMAT_MOD_LINEAR)
+          : SupportsLinearImport(physical_device, vk_format,
+                                 kBaseUsage | VK_IMAGE_USAGE_SAMPLED_BIT);
   ic.usage =
       store->sampleable_ ? kBaseUsage | VK_IMAGE_USAGE_SAMPLED_BIT : kBaseUsage;
   ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -503,6 +538,21 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
         "imported scanout: vkCreateImage with an explicit linear layout "
         "failed";
     return nullptr;
+  }
+
+  if (!explicit_modifier) {
+    // No modifier extension, so no way to tell the driver the layout: it
+    // chooses one, and the buffer and the framebuffer follow it.
+    VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout layout{};
+    d().vkGetImageSubresourceLayout(device, store->image_, &sub, &layout);
+    if (layout.rowPitch < static_cast<uint64_t>(width) * bpp) {
+      err = "imported scanout: the driver reported an impossible row pitch";
+      return nullptr;
+    }
+    pitch = layout.rowPitch;
+    used = layout.offset + pitch * height;
+    store->planes_.assign(1, {layout.offset, pitch});
   }
 
   // Size the buffer only once the driver has said what the image needs, so the

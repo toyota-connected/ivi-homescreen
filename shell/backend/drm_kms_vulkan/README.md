@@ -427,7 +427,7 @@ a follow-on once the negotiated modifier drives allocation in the unrotated path
 | Raspberry Pi 4 | `v3d` (V3D 4.2) → `vc4-drm`, **no display IOMMU** | **Works** — via the contiguous scanout path (see below); validated at 1280×1440, ~42 fps (renderer-bound, not scanout-bound) |
 | Arduino Uno Q | Adreno 702 via **virtio-gpu / gfxstream** (virtualized) → `msm_dpu` | **Fails** — virtgpu fails resource allocation under DRM master; Vulkan falls back to llvmpipe (see below) |
 | NanoPC-T6 (rk3588) | Mali-G610 (blob, Vulkan 1.3) → `rockchip-drm` (vop2) | **Refuses** — vop2 planes want AFBC (on their Cluster/overlay planes); the Mali-blob Vulkan exports only `LINEAR`, so no common modifier |
-| BeaglePlay (AM625) | PowerVR AXE-1-16M (Mesa `pvr`, Vulkan 1.2) → `tidss` display | **Refuses** — Mesa `pvr` does not implement `VK_EXT_image_drm_format_modifier` (nor `synchronization2`), so there is no modifier image to export for scanout |
+| BeaglePlay (AM625) | PowerVR AXE-1-16M (Mesa `pvr`, Vulkan 1.2) → `tidss` display | **Works** — via linear contiguous scanout (see below), since Mesa `pvr` has no `VK_EXT_image_drm_format_modifier`; validated at 1600×900 with the Khronos validation layer clean. Needs access to `/dev/dma_heap/linux,cma` (see "Board setup") |
 
 ### Driver versions that matter
 
@@ -480,19 +480,16 @@ depends on the **display** side:
   `LINEAR`, so there is no common scanout modifier. The display advertising an
   IOMMU is necessary but not sufficient — it must also accept a modifier the
   render GPU can export. The backend refuses cleanly here.
-- **BeaglePlay / AM625 (refuses).** A third, earlier failure mode: the render
-  GPU's Vulkan driver doesn't implement the modifier extension *at all*. The
-  PowerVR AXE-1-16M runs the upstream Mesa `pvr` driver — a real hardware
-  Vulkan 1.2 device that *does* expose `external_memory_dma_buf`,
-  `queue_family_foreign`, `external_memory_fd` and `timeline_semaphore` — but it
-  does **not** implement `VK_EXT_image_drm_format_modifier` (nor
-  `synchronization2`). With no modifier extension there is no explicit-modifier
-  export image to allocate, so nothing can be negotiated against the `tidss`
-  display's `IN_FORMATS` and the gate refuses before rendering. This is a
-  driver-maturity gap (Mesa `pvr` is brand new), not a hardware limit. Confirmed
-  on-target with `drm_kms_vulkan_probe`: `ZERO-COPY GATE: REFUSE … PowerVR
-  A-Series AXE-1-16M missing VK_EXT_image_drm_format_modifier`. The GL backend
-  (`drm_kms_egl`) renders fine on this board.
+- **BeaglePlay / AM625 (works, linear).** A third case: the render GPU's
+  Vulkan driver has no modifier extension *at all*. The PowerVR AXE-1-16M runs
+  the upstream Mesa `pvr` driver -- a real Vulkan 1.2 device with
+  `external_memory_dma_buf`, `external_memory_fd`, `queue_family_foreign` and
+  timeline semaphores, but without `VK_EXT_image_drm_format_modifier` (or
+  `synchronization2`). It cannot export a modifier image, so the backend goes
+  straight to the contiguous heap and creates the scanout images as
+  `VK_IMAGE_TILING_LINEAR`, with the layout the driver reports. See
+  "Contiguous scanout". Mesa `pvr` is young; a later release with the modifier
+  extension takes the ordinary path with no change here.
 
 **The `cma=` boot setting is not what fixes this.** CMA *size* governs how much
 contiguous memory is available to allocate from; it has no effect on where V3D
@@ -508,7 +505,10 @@ buffer ownership: it allocates the scanout buffer from a **contiguous dma-heap**
 (`/dev/dma_heap/linux,cma` or whatever the board calls its CMA heap) and
 **imports that one dma-buf into both sides** — into KMS as a framebuffer, and
 into Vulkan as an explicit-modifier `VkImage` via
-`VK_EXT_external_memory_dma_buf`. The engine then renders into the imported
+`VK_EXT_external_memory_dma_buf`. A GPU without
+`VK_EXT_image_drm_format_modifier` cannot state a layout, so there the image is
+`VK_IMAGE_TILING_LINEAR`, its row pitch comes from
+`vkGetImageSubresourceLayout`, and the buffer and the framebuffer follow it. The engine then renders into the imported
 image and the display scans the same memory. Still zero-copy; only the direction
 of the hand-off changes.
 
@@ -542,9 +542,42 @@ bounds it; exhaustion surfaces as a named allocation failure, not a black
 screen. `IVI_DRMVK_HEAP=<name>` pins a specific heap — a heap name, not a path
 — and is not second-guessed if it cannot be opened.
 
+A GPU without the modifier extension skips the export probe (it has nothing to
+export) and logs instead:
+
+```
+[VulkanDrmBackend] the GPU has no DRM format modifiers; scanning out
+                   linear images from the 'linux,cma' contiguous heap
+```
+
+On such a GPU a rotation that must be turned on the GPU is refused (turned
+slots are allocated against modifiers), and platform views cannot import
+dma-bufs (`[ihs_pv] dma-buf import unavailable`), so plugins fall back.
+
 **What it is not.** It is not a fix for a display that refuses the *modifier*
-(rk3588 below) or for a GPU with no modifier extension (AM625 below). Those
-fail for reasons contiguity does not address, and still refuse cleanly.
+(rk3588 below). That fails for a reason contiguity does not address, and still
+refuses cleanly.
+
+#### Board setup
+
+- **Heap access.** The backend opens `/dev/dma_heap/<name>` as the user it runs
+  as. Raspberry Pi OS creates the heaps `root:video 0660`, and its default user
+  is in `video`; a stock Debian image such as the BeaglePlay's leaves the CMA
+  heap `root:root 0600`, and the backend then refuses with "no contiguous
+  dma-heap could be opened". To give it the Pi OS arrangement, add a udev rule
+  in `/etc/udev/rules.d/60-dma-heap.rules` and put the user in `video`:
+
+  ```
+  SUBSYSTEM=="dma_heap", KERNEL=="linux,cma", GROUP="video", MODE="0660"
+  ```
+
+- **Heap size.** `grep -i cma /proc/meminfo` shows `CmaTotal` and `CmaFree`.
+  The ring can hold six mode-sized buffers (about 35 MB at 1600×900, 50 MB at
+  1920×1080), on top of what the display and other drivers already use. Raise
+  it with `cma=` on the kernel command line, or on a Pi with the `cma-` option
+  of the `vc4-kms-v3d` overlay.
+- **Heap name.** `ls /dev/dma_heap` lists the heaps; `IVI_DRMVK_HEAP=<name>`
+  pins one when the default pick is wrong.
 
 ### Vulkan version and virtualized GPUs
 
