@@ -259,7 +259,9 @@ FLUTTER_EXPORT bool FlutterDesktopTextureClearCurrent(
 // the shell does not destroy the device under it.  BeginWork returns false
 // once the shell has begun shutting down; skip the work then.  When it
 // returns true, call EndWork when the work has completed.  The shell waits
-// for open work before it tears the backend down.  Any thread.
+// for open work before it tears the backend down, but at most 500 ms; after
+// that it tears down regardless, so bound any wait inside the work (a fence
+// wait, say) well below that.  Any thread.
 FLUTTER_EXPORT bool FlutterDesktopTextureBeginWork(
     FlutterDesktopTextureRegistrarRef texture_registrar);
 
