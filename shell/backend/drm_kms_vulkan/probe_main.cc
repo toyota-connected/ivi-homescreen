@@ -148,6 +148,10 @@ int main(int argc, char** argv) {
     std::printf("  vendor_id      = 0x%04x\n", caps.vendor_id);
     std::printf("  phys_dev_drm   = %s\n",
                 caps.has_physical_device_drm ? "yes" : "no");
+    std::printf("  drm_modifiers  = %s\n",
+                caps.has_drm_format_modifier
+                    ? "yes"
+                    : "no (linear scanout from a contiguous heap)");
     std::printf("  timeline_sem   = %s\n",
                 caps.has_timeline_semaphore ? "yes" : "no");
     std::printf("  global_priority= %s\n",

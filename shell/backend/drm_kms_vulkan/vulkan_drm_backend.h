@@ -556,6 +556,10 @@ class VulkanDrmBackend final : public Backend {
   std::vector<const char*> enabled_instance_extensions_;
   std::vector<const char*> enabled_instance_layers_;
   std::vector<const char*> enabled_device_extensions_;
+  // False when the device lacks VK_EXT_image_drm_format_modifier: scanout then
+  // comes from a contiguous heap, as VK_IMAGE_TILING_LINEAR images whose layout
+  // the driver chooses.
+  bool has_drm_modifiers_{true};
 
   drm_kms_vulkan::DeviceCaps caps_;
 

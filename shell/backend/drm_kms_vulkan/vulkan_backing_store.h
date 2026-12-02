@@ -82,6 +82,10 @@ class VulkanBackingStore {
   // The buffer is deliberately allocated larger than the framebuffer needs; see
   // the padding note at the definition. On failure returns nullptr and sets
   // @p err.
+  // @p explicit_modifier false is for a device without
+  // VK_EXT_image_drm_format_modifier: the image is VK_IMAGE_TILING_LINEAR, its
+  // row pitch is the driver's (vkGetImageSubresourceLayout), and the buffer is
+  // allocated to fit that.
   static std::unique_ptr<VulkanBackingStore> CreateImported(
       VkPhysicalDevice physical_device,
       VkDevice device,
@@ -90,7 +94,8 @@ class VulkanBackingStore {
       VkFormat vk_format,
       uint32_t drm_fourcc,
       const ContiguousAllocator& allocator,
-      std::string& err);
+      std::string& err,
+      bool explicit_modifier = true);
 
   ~VulkanBackingStore();
 

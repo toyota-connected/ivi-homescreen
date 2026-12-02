@@ -131,8 +131,9 @@ DeviceCaps ProbeDeviceCaps(const std::string& display_device,
     d.vkEnumeratePhysicalDevices(instance, &count, devices.data());
   }
 
+  // VK_EXT_image_drm_format_modifier is optional: without it the backend
+  // scans out linear images it imports from a contiguous heap.
   static constexpr const char* kRequired[] = {
-      "VK_EXT_image_drm_format_modifier",
       "VK_EXT_external_memory_dma_buf",
       "VK_KHR_external_memory_fd",
       "VK_EXT_queue_family_foreign",
@@ -182,6 +183,8 @@ DeviceCaps ProbeDeviceCaps(const std::string& display_device,
     caps.api_version = props.apiVersion;
     caps.max_image_2d = props.limits.maxImageDimension2D;
     caps.has_physical_device_drm = HasExt(exts, "VK_EXT_physical_device_drm");
+    caps.has_drm_format_modifier =
+        HasExt(exts, "VK_EXT_image_drm_format_modifier");
     caps.has_global_priority = HasExt(exts, "VK_EXT_global_priority") ||
                                HasExt(exts, "VK_KHR_global_priority");
 
@@ -268,7 +271,7 @@ DeviceCaps ProbeDeviceCaps(const std::string& display_device,
 bool DrmNodeNumber(const std::string& path,
                    unsigned& major_out,
                    unsigned& minor_out) {
-  struct stat st{};
+  struct stat st {};
   if (::stat(path.c_str(), &st) != 0) {
     return false;
   }

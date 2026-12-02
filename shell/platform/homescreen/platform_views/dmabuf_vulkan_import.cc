@@ -18,6 +18,8 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cstring>
+#include <vector>
 
 #include <algorithm>
 #include <array>
@@ -168,6 +170,34 @@ bool DmabufVulkanImporter::Init(VkInstance instance,
     return false;
   }
 
+  // Every import states its layout with a DRM format modifier.  A device
+  // without the extension (drm-kms-vulkan then scans out linear images from a
+  // contiguous heap) cannot take one.
+  {
+    auto enumerate = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+        instance_fn("vkEnumerateDeviceExtensionProperties"));
+    uint32_t count = 0;
+    if (enumerate != nullptr) {
+      enumerate(physical_device, nullptr, &count, nullptr);
+    }
+    std::vector<VkExtensionProperties> exts(count);
+    if (count > 0) {
+      enumerate(physical_device, nullptr, &count, exts.data());
+    }
+    const bool has_modifiers =
+        std::any_of(exts.begin(), exts.end(), [](const auto& e) {
+          return std::strcmp(e.extensionName,
+                             VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) ==
+                 0;
+        });
+    if (!has_modifiers) {
+      ihs::log::warn(
+          "[ihs_pv] dma-buf import unavailable: the backend's Vulkan device "
+          "has no VK_EXT_image_drm_format_modifier");
+      return false;
+    }
+  }
+
   // v3dv charges an imported dma-buf for its TFU read-ahead
   // (V3D_TFU_READAHEAD_SIZE, 64 bytes) and then rounds to a page, so a dma-buf
   // sized exactly to its image -- what the v3d GL allocator hands a client --
@@ -298,7 +328,7 @@ std::vector<uint64_t> DmabufVulkanImporter::ImportableModifiers(
 }
 
 bool DmabufVulkanImporter::KeyOf(const IhsFrame& frame, PoolKey* out) {
-  struct stat st{};
+  struct stat st {};
   if (frame.plane_fd[0] < 0 || ::fstat(frame.plane_fd[0], &st) != 0) {
     return false;
   }
