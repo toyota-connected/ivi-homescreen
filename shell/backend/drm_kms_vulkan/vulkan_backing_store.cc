@@ -463,7 +463,9 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
   VkSubresourceLayout plane_layout{};
   plane_layout.offset = 0;
   plane_layout.rowPitch = pitch;
-  plane_layout.size = used;
+  // size stays 0, as VUID-VkImageDrmFormatModifierExplicitCreateInfoEXT-
+  // size-02267 requires; the driver works out the plane size from the
+  // pitch.  |used| sizes the allocation below.
   VkImageDrmFormatModifierExplicitCreateInfoEXT explicit_mod{};
   explicit_mod.sType =
       VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
