@@ -203,6 +203,8 @@ bool LibFlutterEngine::Load(const char* library_path) {
         FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable,
         FlutterDesktopTextureMakeCurrent,
         FlutterDesktopTextureClearCurrent,
+        FlutterDesktopTextureBeginWork,
+        FlutterDesktopTextureEndWork,
     };
     ihs_flutter_desktop_set_procs(&kFlutterDesktopProcs);
   });

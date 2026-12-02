@@ -50,6 +50,25 @@ void TextureSpanLeaveClear(FlutterDesktopTextureRegistrar* texture_registrar) {
   texture_registrar->span_cv.notify_all();
 }
 
+bool TextureWorkBegin(FlutterDesktopTextureRegistrar* texture_registrar) {
+  std::scoped_lock lock(texture_registrar->span_mutex);
+  if (texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+    return false;
+  }
+  ++texture_registrar->open_spans;
+  return true;
+}
+
+void TextureWorkEnd(FlutterDesktopTextureRegistrar* texture_registrar) {
+  {
+    std::scoped_lock lock(texture_registrar->span_mutex);
+    if (texture_registrar->open_spans > 0) {
+      --texture_registrar->open_spans;
+    }
+  }
+  texture_registrar->span_cv.notify_all();
+}
+
 bool BeginTextureShutdown(FlutterDesktopTextureRegistrar* texture_registrar,
                           const std::chrono::milliseconds timeout) {
   std::unique_lock lock(texture_registrar->span_mutex);

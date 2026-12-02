@@ -191,3 +191,17 @@ extern "C" bool FlutterDesktopTextureClearCurrent(
   const auto* p = procs();
   return p != nullptr ? p->texture_clear_current(texture_registrar) : false;
 }
+
+extern "C" bool FlutterDesktopTextureBeginWork(
+    FlutterDesktopTextureRegistrarRef texture_registrar) {
+  const auto* p = procs();
+  return p != nullptr ? p->texture_begin_work(texture_registrar) : false;
+}
+
+extern "C" void FlutterDesktopTextureEndWork(
+    FlutterDesktopTextureRegistrarRef texture_registrar) {
+  const auto* p = procs();
+  if (p != nullptr) {
+    p->texture_end_work(texture_registrar);
+  }
+}

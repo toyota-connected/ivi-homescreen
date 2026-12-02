@@ -246,4 +246,12 @@ bool TextureRegistrarImpl::TextureClearCurrent() {
   return FlutterDesktopTextureClearCurrent(texture_registrar_ref_);
 }
 
+bool TextureRegistrarImpl::TextureBeginWork() {
+  return FlutterDesktopTextureBeginWork(texture_registrar_ref_);
+}
+
+void TextureRegistrarImpl::TextureEndWork() {
+  FlutterDesktopTextureEndWork(texture_registrar_ref_);
+}
+
 }  // namespace flutter

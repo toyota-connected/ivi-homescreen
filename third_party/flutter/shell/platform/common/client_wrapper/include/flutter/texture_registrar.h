@@ -109,6 +109,16 @@ class TextureRegistrar {
 
   // Clear current context
   virtual bool TextureClearCurrent() = 0;
+
+  // ivi-homescreen: bracket GPU work on the shell's device that needs no
+  // context made current (a Vulkan upload, or GL on a plugin-owned EGL
+  // context sharing with the shell's).  False from BeginWork means
+  // the shell is shutting down: skip the work.  After a true BeginWork, call
+  // EndWork once the work has completed.  Shutdown waits at most 500 ms for
+  // open work, so keep any wait inside it well below that.  The defaults
+  // refuse, for a registrar that does not support it.
+  virtual bool TextureBeginWork() { return false; }
+  virtual void TextureEndWork() {}
 };
 
 }  // namespace flutter

@@ -620,6 +620,16 @@ bool FlutterDesktopTextureClearCurrent(
   return ok;
 }
 
+bool FlutterDesktopTextureBeginWork(
+    FlutterDesktopTextureRegistrarRef texture_registrar) {
+  return TextureWorkBegin(texture_registrar);
+}
+
+void FlutterDesktopTextureEndWork(
+    FlutterDesktopTextureRegistrarRef texture_registrar) {
+  TextureWorkEnd(texture_registrar);
+}
+
 // Passes character input events to registered handlers.
 void CharCallback(FlutterDesktopViewControllerState* view_state,
                   const unsigned int code_point) {
