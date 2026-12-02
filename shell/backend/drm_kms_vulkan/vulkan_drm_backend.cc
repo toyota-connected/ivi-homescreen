@@ -1330,10 +1330,18 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
       std::string alloc_err;
       auto contiguous = drm_kms_vulkan::ContiguousAllocator::Open(alloc_err);
       if (!contiguous) {
-        err =
-            "the display cannot import the GPU's exported buffers and no "
-            "contiguous dma-heap is available to allocate from instead (" +
-            alloc_err + "); use the GL backend (drm_kms_egl) on this hardware";
+        // Without modifiers nothing was exported: the heap is the only way,
+        // and the usual cause is access to it, which the board can grant.
+        err = has_drm_modifiers_
+                  ? "the display cannot import the GPU's exported buffers and "
+                    "no contiguous dma-heap is available to allocate from "
+                    "instead (" +
+                        alloc_err +
+                        "); use the GL backend (drm_kms_egl) on this hardware"
+                  : "the GPU has no DRM format modifiers, so scanout needs a "
+                    "contiguous dma-heap, and none could be opened (" +
+                        alloc_err +
+                        "); see \"Board setup\" in the drm_kms_vulkan README";
         return false;
       }
       std::string imported_err;
