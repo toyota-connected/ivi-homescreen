@@ -422,6 +422,15 @@ FlutterView::~FlutterView() {
   if (m_flutter_engine) {
     m_flutter_engine->Shutdown();
   }
+  // Plugins are destroyed here: the engine has released every external
+  // texture frame, and the backend's contexts and device are still alive, so
+  // a plugin's destructor can free the textures and GPU objects it owns.
+  // Before this, nothing destroyed plugins at all; their GPU objects outlived
+  // the device.  Platform-view host calls still work from these destructors;
+  // the host is uninstalled just below.
+  if (m_state != nullptr) {
+    DestroyPluginsAfterEngineShutdown(m_state->engine_state);
+  }
   // Plugin threads (a game engine's, say) can outlive the Flutter engine and
   // keep calling ihs_pv_*; once the engine state below is freed those calls
   // would reach into it. Platform views were disposed in the shutdown above.
