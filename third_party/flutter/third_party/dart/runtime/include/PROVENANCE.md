@@ -4,10 +4,10 @@ Source: https://github.com/dart-lang/sdk — `runtime/include/`
 
 | | |
 |---|---|
-| Dart SDK revision | `60a57cd42d64dc03e9f07aa60a2e250755c1ef28` |
-| Pinned by | `flutter/flutter` tag `3.47.2`, `DEPS` → `dart_revision` |
-| Matches | `.flutter-version` (3.47.2) |
-| `DART_API_DL` ABI | major 2, minor 6 (`dart_version.h`) |
+| Dart SDK revision | `fa8c1270c374c1346931583a17c3b7f278d3822d` |
+| Pinned by | `flutter/flutter` tag `3.50.1`, `DEPS` → `dart_revision` |
+| Matches | `.flutter-version` (3.50.1) |
+| `DART_API_DL` ABI | major 2, minor 7 (`dart_version.h`) |
 
 ## Files
 
@@ -30,29 +30,19 @@ alongside it did not define — it had the older `DART_WARN_UNUSED_RESULT`
 spelling. Every re-pin therefore refreshes all seven files, including any that
 happen to be byte-identical.
 
-## This refresh (3.44.2 → 3.47.2)
+## This refresh (3.47.2 → 3.50.1)
 
-Four files changed and three came back identical — `dart_api_dl.c`,
-`dart_version.h` and `internal/dart_api_dl_impl.h`, which are the DL surface
-itself. The `DART_API_DL` ABI is unchanged at major 2, minor 6, so
-`Dart_InitializeApiDL()`'s runtime check against the loaded engine sees the same
-version it did before.
+Three files changed and four came back identical, among them `dart_api_dl.c`
+and `internal/dart_api_dl_impl.h`.
 
-Only two headers are consumed in this tree, and neither consumption is at risk:
-
-- `dart_api_dl.h` — included by `shell/osgi/bridge_registry.cc`, the OSGi
-  bridge. Its change is additive: `#include <stdint.h>` and a blank line.
-- `dart_tools_api.h` — included only by `fml/trace_event.h`, which no
-  CMake target compiles and nothing else includes.
-
-`dart_api.h` accounts for most of the diff (195 lines, including 27 removed
-declarations such as `DART_FLAGS_CURRENT_VERSION` and the `kVmSnapshot*` symbol
-names) and is included by nothing in the tree, so those removals reach no
-consumer here.
-
-Verified by configuring with `ENABLE_OSGI=ON` — which is what enforces the
-presence check below — and compiling `dart_api_dl.c` and `bridge_registry.cc`
-against the new headers.
+- `dart_version.h`: the `DART_API_DL` ABI goes from minor 6 to minor 7, major
+  unchanged.  A minor bump is additive, and the 3.50.1 engine reports the same
+  version, so `Dart_InitializeApiDL()`'s runtime check passes.
+- `dart_api_dl.h`: the one addition behind that bump, a
+  `Dart_NewConcurrentNativePort` entry in the DL function table.  The OSGi
+  bridge (`shell/osgi/bridge_registry.cc`), the only consumer, does not call it.
+- `dart_api.h`: drops `DART_FLAGS_CURRENT_VERSION`, among others.  Nothing in
+  the tree includes it.
 
 ## Updating
 
