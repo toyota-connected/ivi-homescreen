@@ -120,6 +120,15 @@ endif ()
 # subsystem is gated on BUILD_COMPOSITOR — not the external plugins framework.
 # This keeps platform views (and the ihs_shared ihs_pv host) a core shell
 # feature that builds without the ivi-homescreen-plugins repo.
+#
+# The host itself builds either way: without the compositor it answers only
+# the backend context and asset queries (ihs_pv_vulkan_context and friends),
+# which a plugin rendering a Flutter texture needs on either backend.
+if (NOT BUILD_COMPOSITOR)
+    target_sources(platform_homescreen PRIVATE
+            platform_views/platform_view_host.cc
+    )
+endif ()
 if (BUILD_COMPOSITOR)
 
     if (POLICY CMP0076)
