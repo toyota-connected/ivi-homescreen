@@ -113,3 +113,11 @@ struct FlutterDesktopEngineState {
   // Flutter Asset Folder
   std::string flutter_asset_directory;
 };
+
+// Called by ~FlutterView once FlutterEngineShutdown has returned and before
+// the backend releases its GL contexts or Vulkan device.  Clears the freed
+// engine handle, then runs the plugin registrar's destruction handler, so
+// plugins are destroyed while the GPU objects they own can still be freed.
+// No engine thread is running; plugin destructors may unregister textures,
+// whose completions then run at once.
+void DestroyPluginsAfterEngineShutdown(FlutterDesktopEngineState* state);

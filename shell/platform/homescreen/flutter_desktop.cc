@@ -13,6 +13,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include <asio/post.hpp>
 
@@ -290,8 +291,40 @@ void FlutterDesktopMessengerSetCallback(FlutterDesktopMessengerRef messenger,
                                         const char* channel,
                                         FlutterDesktopMessageCallback callback,
                                         void* user_data) {
-  messenger->GetEngine()->message_dispatcher->SetMessageCallback(
-      channel, callback, user_data);
+  FlutterDesktopEngineState* engine = nullptr;
+  {
+    std::scoped_lock lock(messenger->GetMutex());
+    engine = messenger->GetEngine();
+  }
+  // Null once ~FlutterView has begun; a plugin destructor clearing its
+  // channel handler then has nothing to clear.
+  if (engine == nullptr || engine->message_dispatcher == nullptr) {
+    return;
+  }
+  engine->message_dispatcher->SetMessageCallback(channel, callback, user_data);
+}
+
+void DestroyPluginsAfterEngineShutdown(FlutterDesktopEngineState* state) {
+  if (state == nullptr) {
+    return;
+  }
+  // FlutterEngineShutdown freed the engine.  Drop the handle, under the lock
+  // the texture registrar reads it with, so nothing a plugin destructor calls
+  // hands it back to the engine API.
+  if (state->texture_registrar) {
+    std::scoped_lock lock(state->texture_registrar->texture_mutex);
+    state->flutter_engine = nullptr;
+  } else {
+    state->flutter_engine = nullptr;
+  }
+  FlutterDesktopPluginRegistrar* registrar = state->plugin_registrar.get();
+  if (registrar == nullptr || registrar->destruction_handler == nullptr) {
+    return;
+  }
+  // The client wrapper's handler destroys its PluginRegistrar, and with it
+  // every plugin added to it.  Run it once.
+  const auto handler = std::exchange(registrar->destruction_handler, nullptr);
+  handler(registrar);
 }
 
 FlutterDesktopTextureRegistrarRef FlutterDesktopRegistrarGetTextureRegistrar(
