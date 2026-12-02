@@ -433,9 +433,7 @@ class VkScanoutRing final : public drm::scene::LayerBufferSource {
 // caller to vblank. Bounded by a timeout so a missed event degrades to a
 // dropped frame instead of a hang.
 void WaitForFlip(const int drm_fd, drmEventContext& evctx) {
-  struct pollfd pfd {
-    drm_fd, POLLIN, 0
-  };
+  struct pollfd pfd{drm_fd, POLLIN, 0};
   if (::poll(&pfd, 1, 100) > 0 && (pfd.revents & POLLIN) != 0) {
     drmHandleEvent(drm_fd, &evctx);
   }
@@ -4969,7 +4967,7 @@ void VulkanDrmBackend::PublishLatchLead() {
 
 uint64_t VulkanDrmBackend::GetKmsDevice() const {
   // The leased fd when there is one; drm_device_ names the same node.
-  struct stat st {};
+  struct stat st{};
   const bool ok = injected_fd_ >= 0 ? ::fstat(injected_fd_, &st) == 0
                                     : ::stat(drm_device_.c_str(), &st) == 0;
   return ok && S_ISCHR(st.st_mode) ? static_cast<uint64_t>(st.st_rdev) : 0;

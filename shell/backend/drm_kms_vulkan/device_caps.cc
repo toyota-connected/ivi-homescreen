@@ -271,7 +271,7 @@ DeviceCaps ProbeDeviceCaps(const std::string& display_device,
 bool DrmNodeNumber(const std::string& path,
                    unsigned& major_out,
                    unsigned& minor_out) {
-  struct stat st {};
+  struct stat st{};
   if (::stat(path.c_str(), &st) != 0) {
     return false;
   }

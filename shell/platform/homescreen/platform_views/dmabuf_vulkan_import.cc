@@ -328,7 +328,7 @@ std::vector<uint64_t> DmabufVulkanImporter::ImportableModifiers(
 }
 
 bool DmabufVulkanImporter::KeyOf(const IhsFrame& frame, PoolKey* out) {
-  struct stat st {};
+  struct stat st{};
   if (frame.plane_fd[0] < 0 || ::fstat(frame.plane_fd[0], &st) != 0) {
     return false;
   }
