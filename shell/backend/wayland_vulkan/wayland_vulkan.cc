@@ -2311,12 +2311,16 @@ bool WaylandVulkanBackend::PresentLayers(const FlutterLayer** layers,
 #endif
 }
 
+// There is no GL context on this backend to make current, so say so: a plugin
+// that draws a GL texture checks this and stands down instead of issuing GL
+// against nothing.  Plugins render through ihs_pv_vulkan_context and VkImage
+// textures here, as on drm-kms-vulkan.
 bool WaylandVulkanBackend::TextureMakeCurrent() {
-  return true;
+  return false;
 }
 
 bool WaylandVulkanBackend::TextureClearCurrent() {
-  return true;
+  return false;
 }
 
 #if BUILD_COMPOSITOR
