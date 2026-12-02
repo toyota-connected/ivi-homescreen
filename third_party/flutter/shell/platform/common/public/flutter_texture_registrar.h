@@ -255,8 +255,10 @@ FLUTTER_EXPORT bool FlutterDesktopTextureClearCurrent(
     FlutterDesktopTextureRegistrarRef texture_registrar);
 
 // ivi-homescreen: bracket GPU work on the shell's device that needs no
-// context made current -- a Vulkan upload into a VkImage texture, say -- so
-// the shell does not destroy the device under it.  BeginWork returns false
+// context made current -- a Vulkan upload into a VkImage texture, say, or GL
+// on a plugin-owned EGL context created to share with the shell's
+// (ihs_pv_egl_context) -- so the shell does not destroy the device or the
+// display under it.  BeginWork returns false
 // once the shell has begun shutting down; skip the work then.  When it
 // returns true, call EndWork when the work has completed.  The shell waits
 // for open work before it tears the backend down, but at most 500 ms; after
