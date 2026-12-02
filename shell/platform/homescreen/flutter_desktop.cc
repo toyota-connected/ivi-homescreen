@@ -78,10 +78,12 @@ void SetUpCommonEngineState(FlutterDesktopEngineState* state,
   state->platform_view_registry = std::make_unique<PlatformViewRegistry>(state);
   state->platform_views_handler = std::make_unique<PlatformViewsHandler>(
       state->internal_plugin_registrar->messenger(), state);
-  // Front the registry + backend to out-of-tree FFI plugins via the ihs_shared
-  // platform-view host (ihs_pv_*). The registry + backend both exist here.
-  InstallPlatformViewHost(state);
 #endif
+  // Front the registry + backend to out-of-tree FFI plugins via the ihs_shared
+  // platform-view host (ihs_pv_*). Without the compositor the host answers
+  // only the context and asset queries, which a texture plugin needs on either
+  // backend.
+  InstallPlatformViewHost(state);
 
   // Mouse Cursor handler.
   state->mouse_cursor_handler = std::make_unique<MouseCursorHandler>(

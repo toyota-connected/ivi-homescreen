@@ -25,6 +25,75 @@
 #include "ihs/platform_view.h"
 #include "ihs/platform_view_host.h"
 
+#include "backend/backend.h"
+#include "flutter_desktop_view_controller_state.h"
+#include "view/flutter_view.h"
+
+// The backend's device and assets need no compositor: a plugin that renders a
+// Flutter texture asks for the Vulkan or EGL context whichever way the shell
+// was built.  These hooks are installed in both configurations below.
+namespace {
+
+// Reaches the active Backend for the engine the host was installed for.
+Backend* BackendOf(void* user_data) {
+  auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
+  if (state != nullptr && state->view_controller != nullptr &&
+      state->view_controller->view != nullptr) {
+    return state->view_controller->view->GetBackend();
+  }
+  return nullptr;
+}
+
+int HostVulkanContext(void* user_data, IhsVulkanContext* out) {
+  Backend* backend = BackendOf(user_data);
+  BackendVulkanContext vk{};
+  if (backend == nullptr || !backend->GetVulkanContext(&vk)) {
+    return IHS_PV_ERR_UNSUPPORTED;
+  }
+  out->instance = vk.instance;
+  out->physical_device = vk.physical_device;
+  out->device = vk.device;
+  out->queue = vk.queue;
+  out->queue_family_index = vk.queue_family_index;
+  out->get_instance_proc_addr = vk.get_instance_proc_addr;
+  // Device extensions let the plugin gate optional paths (e.g. sync_file
+  // acquire) on the shared device's capabilities. Storage is backend-owned and
+  // outlives this context.
+  out->device_extensions = vk.device_extensions;
+  out->device_extension_count = vk.device_extension_count;
+  out->api_version = vk.api_version;
+  out->instance_extensions = vk.instance_extensions;
+  out->instance_extension_count = vk.instance_extension_count;
+  // No queue lock or VMA allocator yet: both stay null.
+  return IHS_PV_OK;
+}
+
+int HostEglContext(void* user_data, IhsEglContext* out) {
+  Backend* backend = BackendOf(user_data);
+  BackendEglContext egl{};
+  if (backend == nullptr || !backend->GetEglContext(&egl)) {
+    return IHS_PV_ERR_UNSUPPORTED;
+  }
+  out->egl_display = egl.display;
+  out->egl_context = egl.share_context;
+  out->egl_config = egl.config;
+  out->gbm_device = egl.gbm_device;
+  return IHS_PV_OK;
+}
+
+// Process-global host; user_data re-points at the most recently installed
+// engine (single-engine today).
+const char* HostAssetsPath(void* user_data) {
+  const auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
+  if (state == nullptr || state->flutter_asset_directory.empty()) {
+    return nullptr;
+  }
+  // Borrowed: owned by the engine state, which outlives every platform view.
+  return state->flutter_asset_directory.c_str();
+}
+
+}  // namespace
+
 // The host bridges an ihs_pv plugin into the shell's compositor, so it only has
 // work to do when the compositor is built. Without it, installing the host
 // would register views the compositor can never place — make it a no-op
@@ -226,16 +295,6 @@ void ScheduleEngineFrame(void* user_data) {
     g_pv_nudges.fetch_add(1, std::memory_order_relaxed);
     LibFlutterEngine->ScheduleFrame(state->flutter_engine);
   });
-}
-
-// Reaches the active Backend for the engine the host was installed for.
-Backend* BackendOf(void* user_data) {
-  auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
-  if (state != nullptr && state->view_controller != nullptr &&
-      state->view_controller->view != nullptr) {
-    return state->view_controller->view->GetBackend();
-  }
-  return nullptr;
 }
 
 // The platform task runner. The engine state is handed it only once the engine
@@ -2757,43 +2816,6 @@ int HostQueryCapabilities(void* user_data, IhsPvCapabilities* out) {
   return IHS_PV_OK;
 }
 
-int HostVulkanContext(void* user_data, IhsVulkanContext* out) {
-  Backend* backend = BackendOf(user_data);
-  BackendVulkanContext vk{};
-  if (backend == nullptr || !backend->GetVulkanContext(&vk)) {
-    return IHS_PV_ERR_UNSUPPORTED;
-  }
-  out->instance = vk.instance;
-  out->physical_device = vk.physical_device;
-  out->device = vk.device;
-  out->queue = vk.queue;
-  out->queue_family_index = vk.queue_family_index;
-  out->get_instance_proc_addr = vk.get_instance_proc_addr;
-  // Device extensions let the plugin gate optional paths (e.g. sync_file
-  // acquire) on the shared device's capabilities. Storage is backend-owned and
-  // outlives this context.
-  out->device_extensions = vk.device_extensions;
-  out->device_extension_count = vk.device_extension_count;
-  out->api_version = vk.api_version;
-  out->instance_extensions = vk.instance_extensions;
-  out->instance_extension_count = vk.instance_extension_count;
-  // No queue lock or VMA allocator yet: both stay null.
-  return IHS_PV_OK;
-}
-
-int HostEglContext(void* user_data, IhsEglContext* out) {
-  Backend* backend = BackendOf(user_data);
-  BackendEglContext egl{};
-  if (backend == nullptr || !backend->GetEglContext(&egl)) {
-    return IHS_PV_ERR_UNSUPPORTED;
-  }
-  out->egl_display = egl.display;
-  out->egl_context = egl.share_context;
-  out->egl_config = egl.config;
-  out->gbm_device = egl.gbm_device;
-  return IHS_PV_OK;
-}
-
 int HostRetireBuffer(void* user_data,
                      IhsPlatformView* view,
                      uint32_t buffer_id);
@@ -3776,17 +3798,6 @@ int HostSubmitLayers(void* user_data,
   return rc;
 }
 
-// Process-global host; user_data re-points at the most recently installed
-// engine (single-engine today).
-const char* HostAssetsPath(void* user_data) {
-  const auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
-  if (state == nullptr || state->flutter_asset_directory.empty()) {
-    return nullptr;
-  }
-  // Borrowed: owned by the engine state, which outlives every platform view.
-  return state->flutter_asset_directory.c_str();
-}
-
 // Queue a plugin task on the platform runner's strand, the same one the
 // registry's callbacks and ScheduleEngineFrame run on, so it is ordered with
 // them. The task is the plugin's code; it does not touch the engine, so it
@@ -3986,10 +3997,30 @@ size_t PooledPlatformViewImports() {
 
 #else  // !BUILD_COMPOSITOR
 
-void InstallPlatformViewHost(FlutterDesktopEngineState* /*engine_state*/) {}
+namespace {
+IhsPvHost g_context_host{};
+}  // namespace
 
-void UninstallPlatformViewHost(
-    const FlutterDesktopEngineState* /*engine_state*/) {}
+// No compositor, so no platform views: only the context and asset queries.
+// Every other ihs_pv entry point finds its hook null and returns
+// IHS_PV_ERR_UNSUPPORTED, as it did with no host installed.
+void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
+  g_context_host = IhsPvHost{};
+  g_context_host.struct_size = sizeof(g_context_host);
+  g_context_host.user_data = engine_state;
+  g_context_host.vulkan_context = HostVulkanContext;
+  g_context_host.egl_context = HostEglContext;
+  g_context_host.assets_path = HostAssetsPath;
+  ihs_pv_set_host(&g_context_host);
+}
+
+void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
+  if (engine_state == nullptr || g_context_host.user_data != engine_state) {
+    return;
+  }
+  ihs_pv_set_host(nullptr);
+  g_context_host = IhsPvHost{};
+}
 
 void ReleasePlatformViewImports() {}
 
