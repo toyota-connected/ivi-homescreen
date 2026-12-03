@@ -6,6 +6,7 @@ add_library(platform_homescreen STATIC
         flutter_desktop_vk_texture.cc
         key_event_handler.cc
         key_mapping.cc
+        messenger_wait.cc
         logging_handler.cc
         mouse_cursor_handler.cc
         platform_handler.cc
