@@ -169,6 +169,7 @@ add_subdirectory(cache_dir-test)
 add_subdirectory(vk_external_texture-test)
 # Texture make/clear span accounting and the shutdown drain; no GPU needed.
 add_subdirectory(texture_span-test)
+add_subdirectory(messenger_wait-test)
 # wl_touch frame batching; no compositor needed (see that dir's CMakeLists).
 add_subdirectory(touch_frame-test)
 # One text input per Wayland seat; fake backend, no compositor needed.
