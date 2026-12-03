@@ -428,6 +428,7 @@ a follow-on once the negotiated modifier drives allocation in the unrotated path
 | Arduino Uno Q | Adreno 702 via **virtio-gpu / gfxstream** (virtualized) → `msm_dpu` | **Fails** — virtgpu fails resource allocation under DRM master; Vulkan falls back to llvmpipe (see below) |
 | NanoPC-T6 (rk3588) | Mali-G610 (blob, Vulkan 1.3) → `rockchip-drm` (vop2) | **Refuses** — vop2 planes want AFBC (on their Cluster/overlay planes); the Mali-blob Vulkan exports only `LINEAR`, so no common modifier |
 | BeaglePlay (AM625) | PowerVR AXE-1-16M (Mesa `pvr`, Vulkan 1.2) → `tidss` display | **Works** — via linear contiguous scanout (see below), since Mesa `pvr` has no `VK_EXT_image_drm_format_modifier`; validated at 1600×900 with the Khronos validation layer clean. Needs access to `/dev/dma_heap/linux,cma` (see "Board setup") |
+| i.MX 8M Plus | Vivante GC7000UL (VeriSilicon blob, Vulkan 1.3) → `imx-drm` | **Works** — via the contiguous scanout path, as linear images without modifiers and with CPU-fence sync, both chosen for the VeriSilicon driver (see below); validated at 3840×2160 with video |
 
 ### Driver versions that matter
 
@@ -490,6 +491,20 @@ depends on the **display** side:
   `VK_IMAGE_TILING_LINEAR`, with the layout the driver reports. See
   "Contiguous scanout". Mesa `pvr` is young; a later release with the modifier
   extension takes the ordinary path with no change here.
+- **i.MX 8M Plus (works, with two driver quirks).** The `imx-drm` display
+  cannot import what the Vivante GPU exports, so scanout comes from the
+  contiguous heap, as on the Pi 4. The VeriSilicon Vulkan driver then needs two
+  allowances, both keyed on its vendor ID (`0x10002`; the driver reports its
+  `driverID` as `MESA_RADV`, so that cannot be used):
+  - It lists `VK_EXT_image_drm_format_modifier` and reports LINEAR for every
+    query -- the format list, its features, the created image -- but renders an
+    explicit-LINEAR image in its own tiling, which the display scans out as
+    stripes. The backend treats it as a GPU without modifiers and creates
+    plain `VK_IMAGE_TILING_LINEAR` images, which render correctly.
+  - Its exported `SYNC_FD` signals before the GPU's writes reach the buffer,
+    so KMS flips onto a frame still being drawn and changing regions (video)
+    flicker. The backend takes the CPU-fence path there;
+    `--drm-explicit-sync=yes` still forces `IN_FENCE_FD`.
 
 **The `cma=` boot setting is not what fixes this.** CMA *size* governs how much
 contiguous memory is available to allocate from; it has no effect on where V3D

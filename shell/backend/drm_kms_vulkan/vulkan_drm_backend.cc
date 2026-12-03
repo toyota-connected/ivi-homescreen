@@ -162,6 +162,11 @@ class ScopedFd {
          ec.value() == EPERM;
 }
 
+// Khronos-assigned vendor ID of VeriSilicon (Vivante GPUs, as on the i.MX 8M
+// Plus). Its proprietary driver reports driverID MESA_RADV, so the vendor ID
+// is the reliable way to tell it apart.
+constexpr uint32_t kVendorIdVsi = 0x10002;  // VK_VENDOR_ID_VSI
+
 constexpr std::array<const char*, 7> kRequiredDeviceExtensions = {
     VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
@@ -1458,7 +1463,16 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   const bool sync_forced_off =
       explicit_sync_pref_ == drm_config::TriState::kNo ||
       std::getenv("IVI_DRMVK_NO_EXPLICIT_SYNC") != nullptr;
-  if (d().vkGetSemaphoreFdKHR != nullptr && !sync_forced_off) {
+  // The VeriSilicon driver's exported SYNC_FD signals before the GPU's
+  // writes reach the scanout buffer: KMS flips onto a frame still being
+  // drawn, and whatever changed since the last frame flickers. Its own
+  // VkFence is reliable, so take the CPU-fence path there unless explicit
+  // sync was asked for by name.
+  const bool sync_unreliable =
+      caps_.vendor_id == kVendorIdVsi &&
+      explicit_sync_pref_ != drm_config::TriState::kYes;
+  if (d().vkGetSemaphoreFdKHR != nullptr && !sync_forced_off &&
+      !sync_unreliable) {
     VkCommandBufferAllocateInfo cbai{};
     cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = state->barrier_pool;
@@ -1501,7 +1515,10 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   }
   ihs::log::info("[VulkanDrmBackend] scanout sync: {}{}",
                  state->explicit_sync ? "explicit (IN_FENCE_FD)" : "CPU fence",
-                 sync_forced_off ? " (forced off by configuration)" : "");
+                 sync_forced_off ? " (forced off by configuration)"
+                 : sync_unreliable
+                     ? " (this driver's exported fences signal early)"
+                     : "");
 
   // Page-flip event routing: the commit passes `this` as user_data (see
   // present), so the handler recovers the backend and returns the vsync baton
@@ -4603,6 +4620,16 @@ bool VulkanDrmBackend::SelectPhysicalDevice(std::string& refusal_reason) {
     if (!has_all) {
       continue;
     }
+    // The VeriSilicon driver lists the modifier extension and reports LINEAR
+    // for every query -- the format list, its features, the created image --
+    // yet renders an explicit-LINEAR image in its own tiling, which the display
+    // then scans out as stripes. A plain VK_IMAGE_TILING_LINEAR image renders
+    // correctly, so take the path for a GPU without modifiers.
+    bool modifiers_unusable = false;
+    if (has_modifiers && props.vendorID == kVendorIdVsi) {
+      has_modifiers = false;
+      modifiers_unusable = true;
+    }
 
     uint32_t qf_count = 0;
     d().vkGetPhysicalDeviceQueueFamilyProperties(pd, &qf_count, nullptr);
@@ -4662,7 +4689,13 @@ bool VulkanDrmBackend::SelectPhysicalDevice(std::string& refusal_reason) {
         }
       }
       has_drm_modifiers_ = has_modifiers;
+      modifiers_unusable_ = modifiers_unusable;
     }
+  }
+  if (modifiers_unusable_) {
+    ihs::log::info(
+        "[VulkanDrmBackend] this driver renders explicit-modifier images in "
+        "its own tiling; using linear images without modifiers");
   }
 
   if (physical_device_ == VK_NULL_HANDLE) {
