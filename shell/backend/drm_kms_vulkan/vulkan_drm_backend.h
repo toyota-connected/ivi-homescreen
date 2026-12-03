@@ -560,6 +560,9 @@ class VulkanDrmBackend final : public Backend {
   // comes from a contiguous heap, as VK_IMAGE_TILING_LINEAR images whose layout
   // the driver chooses.
   bool has_drm_modifiers_{true};
+  // The device lists the modifier extension but no modifier renders the
+  // scanout format, so has_drm_modifiers_ was cleared.
+  bool modifiers_unusable_{false};
 
   drm_kms_vulkan::DeviceCaps caps_;
 
