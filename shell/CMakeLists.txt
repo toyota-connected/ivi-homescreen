@@ -344,6 +344,7 @@ if (BUILD_BACKEND_DRM_KMS_EGL)
             backend/drm_kms_egl/drm_session.cc
             backend/drm_kms_egl/driver_probe.cc
             backend/drm_kms_egl/gl_cursor.cc
+            display/cursor_sprite.cc
             backend/drm_kms_egl/gl_turn.cc
             backend/gl_process_resolver.cc
             display/drm_display.cc
@@ -435,6 +436,9 @@ if (BUILD_BACKEND_DRM_KMS_VULKAN)
             # It is pure Vulkan (no Wayland headers), and the two backends are
             # mutually exclusive, so it is only ever compiled once.
             $<$<BOOL:${BUILD_COMPOSITOR}>:backend/wayland_vulkan/wl_layer_compositor.cc>
+            # The cursor drawn into the frame where no plane can show one.
+            display/cursor_sprite.cc
+            $<$<BOOL:${BUILD_COMPOSITOR}>:backend/drm_kms_vulkan/vulkan_cursor.cc>
             backend/drm_kms_egl/driver_probe.cc
             display/drm_display.cc
             display/connector_edid.cc

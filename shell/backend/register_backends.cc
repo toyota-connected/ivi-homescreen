@@ -685,7 +685,14 @@ std::shared_ptr<Backend> MakeDrmVulkanBackend(
     drm_display->SetRegionTouchDevice(*config.view.output.touch_device);
   }
   drm_display->SetCursor(vk_backend->drm_cursor());
-  drm_display->SetCursorShapeSink(vk_backend->drm_cursor());
+  // Without a plane to show it, the cursor is drawn into the frame; the seat
+  // drives it in render coordinates and schedules a frame per move.
+  drm_display->SetGlCursor(vk_backend->composited_cursor());
+  if (auto* hw = vk_backend->drm_cursor()) {
+    drm_display->SetCursorShapeSink(hw);
+  } else {
+    drm_display->SetCursorShapeSink(vk_backend->composited_cursor());
+  }
   drm_display->SetCursorRotation(vk_backend->rotation());
   drm_display->SetInputTransforms(config.view.drm_input_transforms);
   m_backend = vk_backend;

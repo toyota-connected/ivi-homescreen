@@ -534,6 +534,7 @@ VulkanDrmBackend::~VulkanDrmBackend() {
   // on a dead device.
   layer_compositor_.reset();
   turn_compositor_.reset();
+  composited_cursor_.reset();
 #endif
   // Tear the cursor down first: it commits on compositor_'s DRM device, so it
   // must not outlive it.
@@ -1622,6 +1623,19 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   cursor_ = homescreen::DrmCursor::Create(
       compositor_->device, target.crtc_id, target.connector_id, target.mode,
       target.mode_width, target.mode_height, rotation_);
+#endif
+#if BUILD_COMPOSITOR
+  // No plane to show a cursor on (no cursor plane, no free overlay -- an i.MX
+  // 8M Plus LCDIF has only its primary), or the HW cursor turned off: draw it
+  // into the frame instead, as drm_kms_egl's GlCursor does.
+  if (!cursor_) {
+    composited_cursor_ =
+        homescreen::VulkanCursor::Create(physical_device_, device_);
+    ihs::log::info(
+        "[VulkanDrmBackend] no HW cursor plane; {}",
+        composited_cursor_ ? "drawing the cursor into the frame" : "no cursor");
+  }
+#elif HAVE_DRM_CURSOR
   if (!cursor_) {
     ihs::log::info("[VulkanDrmBackend] no HW cursor (disabled or unavailable)");
   }
@@ -3316,9 +3330,14 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
   // leave the previous frame's views looking sampled, or PublishReleaseFence
   // would hand them a fence for work that never read them.
   sampled_views_.clear();
-  if (layers == nullptr || count < 2) {
-    return false;  // base backing store only — nothing to blend over it
+  // The cursor drawn into the frame opens the pass on its own, on frames it
+  // shows; otherwise a lone base backing store has nothing to blend over it.
+  const bool cursor_shows =
+      composited_cursor_ != nullptr && composited_cursor_->Showing();
+  if ((layers == nullptr || count < 2) && !cursor_shows) {
+    return false;
   }
+  const size_t layer_count = layers != nullptr ? count : 0;
 
   struct Draw {
     VkImage src;  // what is sampled: the store, or a scratch copy of it
@@ -3378,7 +3397,7 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
   size_t scratch_used = 0;
   // Phase 1: move every source to SHADER_READ_ONLY. Layout transitions cannot
   // happen inside a render pass, so they all precede phase 2.
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; i < layer_count; ++i) {
     const FlutterLayer* layer = layers[i];
     if (layer == nullptr) {
       continue;
@@ -3656,7 +3675,7 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
     }
   }
 
-  if (draws.empty()) {
+  if (draws.empty() && !cursor_shows) {
     return false;
   }
   // Back to the layout each producer handed its image over in, once the draws
@@ -3689,7 +3708,12 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
     return false;
   }
 
-  // Phase 2: one render pass, layers blended in z-order over the base.
+  // The cursor's sprite, uploaded when it changed: a transfer, so before the
+  // pass opens.
+  const bool cursor = cursor_shows && composited_cursor_->Prepare(cmd, frame);
+
+  // Phase 2: one render pass, layers blended in z-order over the base, the
+  // cursor last.
   bool opened = false;
   if (layer_compositor_->BeginFrame(cmd, target_view, width, height, frame)) {
     opened = true;
@@ -3699,6 +3723,9 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
           dr.dw, dr.dh, dr.uv, dr.opaque, dr.alpha,
           dr.rounded ? &*dr.rounded : nullptr, dr.quad ? &*dr.quad : nullptr,
           dr.shapes ? &*dr.shapes : nullptr);
+    }
+    if (cursor) {
+      composited_cursor_->Draw(*layer_compositor_, cmd);
     }
     wl_vulkan::LayerCompositor::EndFrame(cmd);
   }
@@ -3913,7 +3940,11 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   // line rather than being silent -- a frame shape that never places is worth
   // knowing about.
 #if BUILD_COMPOSITOR
-  if (plane_layers_ && !plane_layers_latched_off_ &&
+  // A frame the composited cursor shows on takes the blend below: the plane
+  // path scans the stores out as they are, with nowhere to draw it.
+  const bool cursor_shows =
+      composited_cursor_ != nullptr && composited_cursor_->Showing();
+  if (plane_layers_ && !plane_layers_latched_off_ && !cursor_shows &&
       PresentLayersViaPlanes(layers, count)) {
     return true;
   }

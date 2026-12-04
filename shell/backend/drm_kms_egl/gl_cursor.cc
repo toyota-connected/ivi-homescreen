@@ -17,15 +17,6 @@
 #include "backend/drm_kms_egl/gl_cursor.h"
 
 #include <array>
-#include <cstring>
-#include <mutex>
-#include <utility>
-#include <vector>
-
-#ifdef HAVE_DRM_CURSOR
-#include <drm-cxx/cursor/cursor.hpp>
-#include <drm-cxx/cursor/theme.hpp>
-#endif
 
 #include "backend/drm_kms_egl/gl_state_guard.h"
 #include "logging.h"
@@ -33,19 +24,6 @@
 namespace homescreen {
 
 namespace {
-
-// Classic left-pointer arrow, 12x19 (same sprite as the software backend's
-// SoftwareCursor). 'o' = black outline, 'X' = white fill, space = transparent.
-// Hotspot is the tip at (0, 0). Each row is exactly kCursorW characters.
-constexpr uint32_t kCursorW = 12;
-constexpr uint32_t kCursorH = 19;
-constexpr std::array<const char*, kCursorH> kArrow = {
-    "o           ", "oo          ", "oXo         ", "oXXo        ",
-    "oXXXo       ", "oXXXXo      ", "oXXXXXo     ", "oXXXXXXo    ",
-    "oXXXXXXXo   ", "oXXXXXXXXo  ", "oXXXXXoooooo", "oXXoXXo     ",
-    "oXo oXXo    ", "oo  oXXo    ", "o    oXXo   ", "     oXXo   ",
-    "      oXXo  ", "      oXXo  ", "       oo   ",
-};
 
 constexpr char kVertexShader[] =
     "attribute vec2 a_pos;\n"
@@ -82,137 +60,15 @@ GLuint CompileShader(const GLenum type, const char* src) {
 
 }  // namespace
 
-GlCursor::GlCursor() : w_(kCursorW), h_(kCursorH) {
-  // Build the premultiplied RGBA8888 sprite (memory order [R,G,B,A]). The
-  // fill/outline colors are already opaque, so premultiplication is a no-op
-  // on them; transparent texels are all-zero.
-  rgba_.assign(static_cast<size_t>(w_) * h_ * 4, 0);
-  for (uint32_t row = 0; row < h_; ++row) {
-    const char* line = kArrow[row];
-    const size_t len = std::strlen(line);
-    for (uint32_t col = 0; col < w_; ++col) {
-      const char c = col < len ? line[col] : ' ';
-      uint8_t r = 0;
-      uint8_t g = 0;
-      uint8_t b = 0;
-      uint8_t a = 0;
-      if (c == 'X') {  // opaque white fill
-        r = g = b = a = 0xFF;
-      } else if (c == 'o') {  // opaque black outline
-        a = 0xFF;
-      }
-      uint8_t* px = rgba_.data() + (static_cast<size_t>(row) * w_ + col) * 4;
-      px[0] = r;
-      px[1] = g;
-      px[2] = b;
-      px[3] = a;
-    }
-  }
-}
-
-GlCursor::~GlCursor() = default;
-
-bool GlCursor::SetShape(const char* const xcursor_name) {
-#ifdef HAVE_DRM_CURSOR
-  if (xcursor_name == nullptr) {
-    SetVisible(false);
-    return true;
-  }
-  // XCURSOR_SIZE convention is 24 logical px; the theme resolver scales to the
-  // nearest available size.
-  constexpr uint32_t kThemeLogicalSize = 24;
-  static auto theme = drm::cursor::Theme::discover();
-  if (!theme) {
-    return false;
-  }
-  auto cursor =
-      drm::cursor::Cursor::load(*theme, xcursor_name, {}, kThemeLogicalSize);
-  if (!cursor) {
-    return false;
-  }
-  const auto& f = cursor->first();
-  // drm::cursor frames are premultiplied ARGB8888 (0xAARRGGBB); the GL texture
-  // wants premultiplied RGBA bytes [R,G,B,A].
-  const auto count = static_cast<size_t>(f.width) * f.height;
-  std::vector<uint8_t> rgba(count * 4);
-  for (size_t i = 0; i < count; ++i) {
-    const uint32_t px = f.pixels[i];
-    rgba[i * 4 + 0] = static_cast<uint8_t>((px >> 16) & 0xFF);
-    rgba[i * 4 + 1] = static_cast<uint8_t>((px >> 8) & 0xFF);
-    rgba[i * 4 + 2] = static_cast<uint8_t>(px & 0xFF);
-    rgba[i * 4 + 3] = static_cast<uint8_t>((px >> 24) & 0xFF);
-  }
-  {
-    const std::lock_guard<std::mutex> lock(shape_mtx_);
-    pending_rgba_ = std::move(rgba);
-    pending_w_ = f.width;
-    pending_h_ = f.height;
-    pending_hot_x_ = f.xhot;
-    pending_hot_y_ = f.yhot;
-    shape_dirty_ = true;
-  }
-  SetVisible(true);
-  return true;
-#else
-  (void)xcursor_name;
-  return false;
-#endif
-}
-
-bool GlCursor::SetImage(const uint32_t* const argb,
-                        const uint32_t width,
-                        const uint32_t height,
-                        const int32_t hot_x,
-                        const int32_t hot_y) {
-  if (argb == nullptr || width == 0 || height == 0) {
-    return false;
-  }
-  // Same conversion SetShape does on a themed frame: drm::cursor and this
-  // interface both carry premultiplied 0xAARRGGBB, the GL texture wants
-  // premultiplied [R,G,B,A].
-  const auto count = static_cast<size_t>(width) * height;
-  std::vector<uint8_t> rgba(count * 4);
-  for (size_t i = 0; i < count; ++i) {
-    const uint32_t px = argb[i];
-    rgba[i * 4 + 0] = static_cast<uint8_t>((px >> 16) & 0xFF);
-    rgba[i * 4 + 1] = static_cast<uint8_t>((px >> 8) & 0xFF);
-    rgba[i * 4 + 2] = static_cast<uint8_t>(px & 0xFF);
-    rgba[i * 4 + 3] = static_cast<uint8_t>((px >> 24) & 0xFF);
-  }
-  {
-    const std::lock_guard<std::mutex> lock(shape_mtx_);
-    pending_rgba_ = std::move(rgba);
-    pending_w_ = width;
-    pending_h_ = height;
-    pending_hot_x_ = hot_x;
-    pending_hot_y_ = hot_y;
-    shape_dirty_ = true;
-  }
-  SetVisible(true);
-  return true;
-}
-
-void GlCursor::ApplyPendingShape() {
-  const std::lock_guard<std::mutex> lock(shape_mtx_);
-  if (!shape_dirty_) {
+void GlCursor::ApplyShapeToTexture() {
+  if (!ApplyPendingShape() || texture_ == 0) {
     return;
   }
-  rgba_ = std::move(pending_rgba_);
-  w_ = pending_w_;
-  h_ = pending_h_;
-  hot_x_ = pending_hot_x_;
-  hot_y_ = pending_hot_y_;
-  // Themed cursors are full-size; drop the integer upscale that only exists to
-  // make the tiny embedded fallback arrow visible.
-  scale_ = 1;
-  shape_dirty_ = false;
-  if (texture_ != 0) {
-    glBindTexture(GL_TEXTURE_2D, texture_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(w_),
-                 static_cast<GLsizei>(h_), 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                 rgba_.data());
-    glBindTexture(GL_TEXTURE_2D, 0);
-  }
+  glBindTexture(GL_TEXTURE_2D, texture_);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(w_),
+               static_cast<GLsizei>(h_), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               rgba_.data());
+  glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 bool GlCursor::EnsureGl() {
@@ -286,13 +142,13 @@ bool GlCursor::EnsureGl() {
 void GlCursor::Draw(const uint32_t fb_w,
                     const uint32_t fb_h,
                     const DisplayRotation* rotation) {
-  if (!visible_.load(std::memory_order_acquire)) {
+  if (!Visible()) {
     return;
   }
   if (fb_w == 0 || fb_h == 0 || !EnsureGl()) {
     return;
   }
-  ApplyPendingShape();
+  ApplyShapeToTexture();
 
   const auto fw = static_cast<float>(fb_w);
   const auto fh = static_cast<float>(fb_h);

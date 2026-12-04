@@ -47,10 +47,12 @@
 // its header left the declaration missing from a build that still compiled the
 // definition.
 #include "backend/vulkan/queue_interposer.h"
+#include "display/cursor_sprite.h"
 #if BUILD_COMPOSITOR
 // Pure-Vulkan blend pipeline; despite living beside the Wayland backend it
 // pulls in no Wayland headers, so the DRM backend shares it rather than
 // carrying a second copy of the same render pass.
+#include "backend/drm_kms_vulkan/vulkan_cursor.h"
 #include "backend/wayland_vulkan/wl_layer_compositor.h"
 #include "view/compositor_surface_interface.h"
 #endif
@@ -293,6 +295,17 @@ class VulkanDrmBackend final : public Backend {
   // DrmDisplay::SetCursor so pointer motion drives the on-screen sprite.
   [[nodiscard]] homescreen::DrmCursor* drm_cursor() const {
     return cursor_.get();
+  }
+
+  // The cursor drawn into the frame when the CRTC has no plane for one (null
+  // when drm_cursor() is set, or without BUILD_COMPOSITOR). FlutterView hands
+  // it to the seat as the composited cursor, as drm_kms_egl does GlCursor.
+  [[nodiscard]] homescreen::CursorSprite* composited_cursor() const {
+#if BUILD_COMPOSITOR
+    return composited_cursor_.get();
+#else
+    return nullptr;
+#endif
   }
 
  private:
@@ -710,6 +723,11 @@ class VulkanDrmBackend final : public Backend {
   // lazily for the same reason as layer_compositor_.
   std::unique_ptr<wl_vulkan::LayerCompositor> turn_compositor_;
   bool turn_compositor_failed_{false};
+
+  // Drawn last in CompositeOverlays' pass, on frames it shows, when the CRTC
+  // offers no cursor plane or overlay. Created in SetupCompositor when
+  // cursor_ is not; freed with the compositors, once the device is idle.
+  std::unique_ptr<homescreen::VulkanCursor> composited_cursor_;
 
   // Draw @p image -- the slot this present scans out, finished: overlays,
   // platform views and HUD already in it, left in GENERAL -- turned into
