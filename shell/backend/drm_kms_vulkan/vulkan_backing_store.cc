@@ -24,10 +24,23 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <set>
 #include <string>
 
+#include "logging.h"
+
 namespace drm_kms_vulkan {
+
+namespace {
+// Set by CreateImported; read by the validation callback on any thread.
+std::atomic<bool> g_dma_buf_compat_misreported{false};
+}  // namespace
+
+bool DmaBufCompatibilityMisreported() {
+  return g_dma_buf_compat_misreported.load(std::memory_order_acquire);
+}
 
 namespace {
 
@@ -474,6 +487,25 @@ std::unique_ptr<VulkanBackingStore> VulkanBackingStore::CreateImported(
          VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0) {
       err = "imported scanout: the GPU does not support importing dma-bufs";
       return nullptr;
+    }
+    // A driver must list the handle type it was asked about. One that says
+    // the import works yet leaves DMA_BUF out is misreporting, not refusing:
+    // import anyway, and say once why validation will object.
+    const VkExternalMemoryHandleTypeFlags compatible =
+        ext_props.externalMemoryProperties.compatibleHandleTypes;
+    if ((compatible & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) == 0) {
+      static std::once_flag explained;
+      std::call_once(explained, [compatible] {
+        ihs::log::info(
+            "[VulkanBackingStore] the driver reports dma-buf import but lists "
+            "{} as compatible with it; importing anyway, which is "
+            "spec-correct. Validation's VUID-VkImageCreateInfo-pNext-00990 "
+            "on these images is that misreport and is not logged",
+            (compatible & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT) != 0
+                ? "only OPAQUE_FD"
+                : "nothing");
+      });
+      g_dma_buf_compat_misreported.store(true, std::memory_order_release);
     }
   }
   // 64 bytes is the widest row alignment the scanout engines in this class

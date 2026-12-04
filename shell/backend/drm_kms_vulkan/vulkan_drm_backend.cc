@@ -208,6 +208,15 @@ DebugUtilsCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                    const VkDebugUtilsMessengerCallbackDataEXT* data,
                    void* /*user_data*/) {
   const char* msg = data && data->pMessage ? data->pMessage : "";
+  // VUID-VkImageCreateInfo-pNext-00990 on a dma-buf import, from a driver
+  // that misreports DMA_BUF's compatibility: explained once when the import
+  // found it (DmaBufCompatibilityMisreported), and not ours to fix.
+  constexpr int32_t kImageExternalHandleTypesId = 0x466ca6a5;
+  if (data != nullptr && data->messageIdNumber == kImageExternalHandleTypesId &&
+      std::strstr(msg, "DMA_BUF") != nullptr &&
+      drm_kms_vulkan::DmaBufCompatibilityMisreported()) {
+    return VK_FALSE;
+  }
   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
     ihs::log::error("[vulkan] {}", msg);
   } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
