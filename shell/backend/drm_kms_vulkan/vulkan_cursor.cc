@@ -123,7 +123,7 @@ void VulkanCursor::Draw(wl_vulkan::LayerCompositor& compositor,
 }
 
 bool VulkanCursor::Upload(VkCommandBuffer cmd, const uint64_t frame) {
-  // The embedded arrow is upscaled here, nearest neighbour, so it is drawn
+  // The embedded arrow is upscaled here, nearest neighbor, so it is drawn
   // texel for pixel.
   const uint32_t s = scale_ == 0 ? 1 : scale_;
   const uint32_t w = w_ * s;
