@@ -323,10 +323,12 @@ add_subdirectory(partial_repaint_gate-test)
 if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_HEADLESS_EGL OR
         BUILD_BACKEND_DRM_KMS_EGL)
     add_subdirectory(gl_process_resolver-test)
+    # GlCompositor::CanBlit is inline, but the test hands it a real GL entry
+    # point, which only a GL-based backend links.
+    add_subdirectory(gl_compositor_can_blit-test)
 endif ()
 add_subdirectory(shared_library-test)
 add_subdirectory(backing_store_pool-test)
-add_subdirectory(gl_compositor_can_blit-test)
 # The wayland vsync grid exists only in a Wayland build -- same reasoning as
 # gl_process_resolver-test above.
 if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_WAYLAND_VULKAN)
