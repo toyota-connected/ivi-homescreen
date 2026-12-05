@@ -132,8 +132,9 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 The third-party code it builds in is under MIT, BSD-3-Clause, BSL-1.0, HPND
 and Apache-2.0 licenses.  The build writes their license text to
 `THIRD_PARTY_NOTICES`, and the packages install it with `LICENSE` in
-`share/doc/homescreen/`.  The release SBOM (`homescreen.cdx.json`) lists each
-component with its license.
+`share/doc/homescreen/`.  The release SBOM lists each component with its
+license, as CycloneDX (`homescreen.cdx.json`) and as SPDX
+(`homescreen.spdx.json`).
 
 ## Contributors 🧑‍💻💙📝
 
