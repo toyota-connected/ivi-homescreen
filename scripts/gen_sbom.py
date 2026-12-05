@@ -26,8 +26,12 @@
 # does not suppress a finding, `--vex` with the OpenVEX file does. Both come off
 # the one VEX table below, so they cannot disagree.
 #
+# --spdx-output writes the same components as SPDX 2.3 for tools that want that
+# format. SPDX 2.3 has no VEX, so the OpenVEX file covers it as it does grype.
+#
 #   scripts/gen_sbom.py --output sbom.cdx.json
 #   scripts/gen_sbom.py --output sbom.cdx.json --vex-output vex.openvex.json
+#   scripts/gen_sbom.py --output sbom.cdx.json --spdx-output sbom.spdx.json
 #   scripts/gen_sbom.py --engine-version <sha> --output sbom.cdx.json
 
 import argparse
@@ -436,6 +440,138 @@ def component(name, version, purl, license_id, scope, ref, cpe=None, url=None):
     return entry
 
 
+# How SPDX relates each CycloneDX scope to the application.
+SPDX_RELATIONSHIP = {
+    "required": "DEPENDENCY_OF",
+    "optional": "OPTIONAL_DEPENDENCY_OF",
+    # Built and run by the tests, not shipped.
+    "excluded": "TEST_DEPENDENCY_OF",
+}
+
+
+def spdx_id(ref):
+    """An SPDXID from a bom-ref: SPDX allows only letters, digits, '.' and '-'."""
+    return "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]", "-", ref)
+
+
+def spdx_license(licenses):
+    entry = licenses[0]
+    return entry["expression"] if "expression" in entry else entry["license"]["id"]
+
+
+def download_location(url, purl):
+    """git+<url>, pinned when the purl names a full commit (a describe string
+    such as the superproject's is not a ref git can fetch)."""
+    if not url:
+        return "NOASSERTION"
+    revision = purl.rsplit("@", 1)[1] if "@" in purl else ""
+    if purl.startswith("pkg:github/") and re.fullmatch(r"[0-9a-f]{40}", revision):
+        return f"git+{url}@{revision}"
+    return f"git+{url}"
+
+
+def spdx_package(spdxid, name, version, licenses, purl, url, cpe=None):
+    package = {
+        "SPDXID": spdxid,
+        "name": name,
+        "versionInfo": version,
+        "downloadLocation": download_location(url, purl),
+        "filesAnalyzed": False,
+        "licenseConcluded": "NOASSERTION",
+        "licenseDeclared": spdx_license(licenses),
+        "copyrightText": "NOASSERTION",
+        "externalRefs": [
+            {
+                "referenceCategory": "PACKAGE-MANAGER",
+                "referenceType": "purl",
+                "referenceLocator": purl,
+            }
+        ],
+    }
+    if cpe:
+        package["externalRefs"].append(
+            {
+                "referenceCategory": "SECURITY",
+                "referenceType": "cpe23Type",
+                "referenceLocator": cpe,
+            }
+        )
+    return package
+
+
+def spdx_document(cdx):
+    """The CycloneDX document's components as SPDX 2.3.
+
+    The namespace is the build's version plus the CycloneDX serial number, so it
+    is unique per document, as SPDX requires, and names the CycloneDX file it
+    was made with.
+    """
+    app = cdx["metadata"]["component"]
+    serial = cdx["serialNumber"].removeprefix("urn:uuid:")
+    root = "SPDXRef-ivi-homescreen"
+    packages = [
+        spdx_package(
+            root,
+            app["name"],
+            app["version"],
+            app["licenses"],
+            app["purl"],
+            app["externalReferences"][0]["url"],
+        )
+    ]
+    relationships = [
+        {
+            "spdxElementId": "SPDXRef-DOCUMENT",
+            "relationshipType": "DESCRIBES",
+            "relatedSpdxElement": root,
+        }
+    ]
+    for c in cdx["components"]:
+        spdxid = spdx_id(c["bom-ref"])
+        url = next(
+            (r["url"] for r in c.get("externalReferences", []) if r["type"] == "vcs"),
+            None,
+        )
+        packages.append(
+            spdx_package(
+                spdxid,
+                c["name"],
+                c["version"],
+                c["licenses"],
+                c["purl"],
+                url,
+                c.get("cpe"),
+            )
+        )
+        relationships.append(
+            {
+                "spdxElementId": spdxid,
+                "relationshipType": SPDX_RELATIONSHIP[c["scope"]],
+                "relatedSpdxElement": root,
+            }
+        )
+    if len({p["SPDXID"] for p in packages}) != len(packages):
+        raise SystemExit("gen_sbom: two components map to one SPDXID")
+
+    return {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"ivi-homescreen-{app['version']}",
+        "documentNamespace": (
+            "https://github.com/toyota-connected/ivi-homescreen"
+            f"/spdx/{app['version']}/{serial}"
+        ),
+        "creationInfo": {
+            # SPDX wants UTC with a Z, not an offset.
+            "created": cdx["metadata"]["timestamp"].replace("+00:00", "Z"),
+            "creators": ["Tool: gen_sbom.py"],
+        },
+        "packages": packages,
+        "relationships": relationships,
+    }
+
+
 def vulnerabilities(path, ref, purl, work, openvex_out):
     """VEX entries for one component, verifying every claim that makes one.
 
@@ -516,6 +652,11 @@ def main():
         "--vex-output",
         help="also write the VEX assertions as an OpenVEX document, which is the "
         "form grype reads (grype ignores the copy embedded in the SBOM)",
+    )
+    parser.add_argument(
+        "--spdx-output",
+        help="also write the components as an SPDX 2.3 JSON document. SPDX 2.3 "
+        "carries no VEX; --vex-output covers that",
     )
     parser.add_argument(
         "--repo-root", default=None, help="defaults to this script's repository"
@@ -694,6 +835,10 @@ def main():
             + "\n"
         )
         print(f"gen_sbom: {len(openvex)} VEX statements -> {args.vex_output}")
+    if args.spdx_output:
+        spdx = spdx_document(document)
+        Path(args.spdx_output).write_text(json.dumps(spdx, indent=2) + "\n")
+        print(f"gen_sbom: {len(spdx['packages'])} SPDX packages -> {args.spdx_output}")
 
 
 

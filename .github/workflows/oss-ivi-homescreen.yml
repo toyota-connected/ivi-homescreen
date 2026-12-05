@@ -144,7 +144,8 @@ jobs:
         run: |
           python3 scripts/gen_sbom.py \
             --output homescreen.cdx.json \
-            --vex-output homescreen.openvex.json
+            --vex-output homescreen.openvex.json \
+            --spdx-output homescreen.spdx.json
           python3 -c "import json;d=json.load(open('homescreen.cdx.json'));print(len(d['components']),'components')"
 
       - name: Publish SBOM
@@ -154,6 +155,7 @@ jobs:
           path: |
             homescreen.cdx.json
             homescreen.openvex.json
+            homescreen.spdx.json
 
       - name: Publish Debug Artifact TGZ
         uses: actions/upload-artifact@v7
