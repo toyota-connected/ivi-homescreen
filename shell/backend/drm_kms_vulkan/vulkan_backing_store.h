@@ -53,6 +53,14 @@ std::vector<uint64_t> NegotiateModifiers(
 std::vector<uint64_t> ExportableModifiers(VkPhysicalDevice physical_device,
                                           VkFormat vk_format);
 
+// True once an import has found the driver reporting a dma-buf importable
+// while leaving DMA_BUF out of the compatibleHandleTypes it returns for it --
+// the VeriSilicon driver does, up to at least 6.4.11.p4.1190909, whatever the
+// format, tiling or usage. The import is spec-correct and works; under
+// validation each imported image then raises
+// VUID-VkImageCreateInfo-pNext-00990 against the driver's answer.
+bool DmaBufCompatibilityMisreported();
+
 // A device-local VkImage allocated with an explicit DRM format modifier and
 // exported as a dma-buf, ready for zero-copy KMS scanout. The driver chooses a
 // modifier from the negotiated set; the chosen modifier and per-plane layout
