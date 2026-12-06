@@ -85,9 +85,11 @@ class PlatformViewRegistry {
   [[nodiscard]] bool HasFactory(const std::string& view_type) const;
 
   // Create through a registered factory. Returns true if a factory handled the
-  // type (the instance is now registry-owned); false when none matches, so the
-  // caller falls back to the legacy generated dispatch.
-  bool CreateViaFactory(const CreateRequest& request);
+  // type; false when none matches, so the caller falls back to the legacy
+  // generated dispatch. @p created, when given, says whether the factory made
+  // a view (now registry-owned) or refused, which the caller reports to the
+  // app rather than leaving a view that never attaches.
+  bool CreateViaFactory(const CreateRequest& request, bool* created = nullptr);
 
   // Callback-table registration. The handler's Add/Remove trampolines and
   // factories call these. RegisterListener keeps the legacy toggle: a repeated

@@ -36,7 +36,7 @@ identity table:
 
 | Condition on the active backend | Kind offered |
 | --- | --- |
-| always | `SOFTWARE_SHM` |
+| a device to allocate on: a named render node, the backend's GBM device, or any render node | `SOFTWARE_SHM` |
 | `GetVulkanContext()` succeeds | `TEXTURE_DMABUF_IMPORT` |
 | `GetEglContext()` succeeds (`IVI_HAVE_EGL` builds) | `TEXTURE_DMABUF_IMPORT` |
 | `GetEglContext()` succeeds **and** `egl.gbm_device != nullptr` | `DRM_PLANE` |
@@ -46,11 +46,16 @@ identity table:
 Consequences worth stating plainly, because they are what a plugin plans
 against:
 
-- **`SOFTWARE_SHM` is the only universal kind.** It is the floor and is always
-  offered. A plugin that implements the floor has a path wherever the host can
-  allocate its buffers: GBM on a render node, else the backend's own GBM
-  device. Without libgbm, or with neither, the grant is refused with
-  `IHS_PV_ERR_UNSUPPORTED`.
+- **`SOFTWARE_SHM` is the only universal kind.** It is the floor, offered
+  wherever the host can allocate its buffers: GBM on the render node the
+  backend names, else the backend's own GBM device, else the first render node
+  in `/dev/dri` (the guess for a Vulkan driver without
+  `VK_EXT_physical_device_drm` on a compositor that names no main device).
+  With none of those it is not offered, so a producer sees that at query time.
+  Without libgbm the grant is still refused with `IHS_PV_ERR_UNSUPPORTED`.
+- **A refused factory is an error to the app.** When a view's factory makes no
+  view (its grant failed, say), the framework's `create` call fails with
+  `create_failed` rather than succeeding with a view that never attaches.
 - **`TEXTURE_DMABUF_IMPORT` is not universal.** It requires a GPU context. A
   build running the software backend with neither a Vulkan nor an EGL context
   offers `SOFTWARE_SHM` alone. Do not assume dma-buf import is available without

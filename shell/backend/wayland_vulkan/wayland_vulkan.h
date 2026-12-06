@@ -108,6 +108,12 @@ class WaylandVulkanBackend final : public Backend {
     return vsync_ != nullptr ? vsync_->LatchLeadNs() : 0;
   }
 
+  /// The compositor's dma-buf feedback main_device (v4+), or 0 without one.
+  [[nodiscard]] uint64_t GetCompositorDevice() const override {
+    std::lock_guard<std::mutex> lock(fb_mu_);
+    return static_cast<uint64_t>(fb_snapshot_.main_device);
+  }
+
   /**
    * @brief Stash the engine handle for the wp_presentation_feedback
    * path. Captured atomically because dispatch may read it from

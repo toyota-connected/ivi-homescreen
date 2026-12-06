@@ -232,6 +232,24 @@ TEST(PlatformViewRegistry, CreateFallsBackWithoutFactory) {
   EXPECT_FALSE(registry.CreateViaFactory(req));
 }
 
+// A factory that makes no view still handled the type (no fallback to the
+// generated dispatch), but says so through @created, which the handler turns
+// into an error for the app.
+TEST(PlatformViewRegistry, RefusedFactoryReportsNotCreated) {
+  PlatformViewRegistry registry(nullptr);
+  registry.RegisterFactory(
+      "refuses",
+      [](PlatformViewRegistry&, const PlatformViewRegistry::CreateRequest&) {
+        return std::unique_ptr<PlatformView>();
+      });
+  PlatformViewRegistry::CreateRequest req;
+  req.id = 11;
+  req.view_type = "refuses";
+  bool created = true;
+  EXPECT_TRUE(registry.CreateViaFactory(req, &created));
+  EXPECT_FALSE(created);
+}
+
 // P1.2 + P1.3: a factory creates an instance the registry owns, and dispose
 // destroys it.
 TEST(PlatformViewRegistry, FactoryOwnedInstanceDestroyedOnDispose) {
@@ -253,7 +271,9 @@ TEST(PlatformViewRegistry, FactoryOwnedInstanceDestroyedOnDispose) {
   req.width = 320.0;
   req.height = 240.0;
 
-  EXPECT_TRUE(registry.CreateViaFactory(req));
+  bool created = false;
+  EXPECT_TRUE(registry.CreateViaFactory(req, &created));
+  EXPECT_TRUE(created);
   EXPECT_FALSE(destroyed);
 
   // The registered table still dispatches to the live instance.

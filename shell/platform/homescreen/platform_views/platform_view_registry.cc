@@ -49,7 +49,11 @@ bool PlatformViewRegistry::HasFactory(const std::string& view_type) const {
   return factories_.find(view_type) != factories_.end();
 }
 
-bool PlatformViewRegistry::CreateViaFactory(const CreateRequest& request) {
+bool PlatformViewRegistry::CreateViaFactory(const CreateRequest& request,
+                                            bool* created) {
+  if (created != nullptr) {
+    *created = false;
+  }
   Factory factory;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -91,6 +95,9 @@ bool PlatformViewRegistry::CreateViaFactory(const CreateRequest& request) {
   // The factory registered the callback table via RegisterListener, creating
   // the entry; attach ownership so dispose destroys it.
   instances_[request.id].owned = std::move(instance);
+  if (created != nullptr) {
+    *created = true;
+  }
   return true;
 }
 
