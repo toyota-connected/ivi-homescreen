@@ -31,6 +31,13 @@ The producer logs the granted kind at startup. If it does not say
 `kind=0x1`, the run is not measuring the import path and the numbers are not
 comparable to one that is.
 
+`PV_BENCH_QUEUE_IDLE=1` (Vulkan backends) adds a thread that idles the shell's
+queue once a frame, through the resolver the shell hands plugins, as a Vulkan
+producer with no acquire fence does. It logs the idles per second and how long
+they took. Run it with and without `IVI_VK_QUEUE_IDLE=locked` in the shell's
+environment to see what holding the queue lock across the idle costs the
+frame rate (#638).
+
 Once a second it logs its submit rate beside the rate at which the shell
 reported its frames on screen (`IhsPvCallbacks::presented`), and the share of
 those that went from the producer's buffer straight to a plane
