@@ -220,6 +220,19 @@ class Backend {
   [[nodiscard]] virtual uint32_t PlatformViewLatchLeadNs() const { return 0; }
 
   /**
+   * @brief How long platform views' frames take from being taken to being
+   *        shown, as measured from the host's presentation feedback, or 0
+   *        when this backend cannot say.
+   *
+   * Reported to producers as IhsPvCapabilities::latch_to_display_ns. The
+   * Wayland backends measure it: the latch lead aims at the next vblank, and
+   * a nested compositor may show the window's frame a refresh after that.
+   */
+  [[nodiscard]] virtual uint32_t PlatformViewLatchToDisplayNs() const {
+    return 0;
+  }
+
+  /**
    * @brief Replace |*modifier| with one a plane can actually scan out for
    *        |fourcc|, when the negotiated one cannot be.
    *

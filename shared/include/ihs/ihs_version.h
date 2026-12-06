@@ -37,10 +37,12 @@
  * backend and never scans such a frame out. 1.23 reports when the shell takes a
  * view's frame for the next refresh (IhsPvCapabilities::latch_lead_ns). 1.24
  * adds FlutterDesktopTextureBeginWork/EndWork, so a plugin doing Vulkan work
- * on the shell's device can keep teardown from destroying it underneath.
+ * on the shell's device can keep teardown from destroying it underneath. 1.25
+ * reports how long a view's frame takes from the take to the screen
+ * (IhsPvCapabilities::latch_to_display_ns).
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 24u
+#define IHS_SHARED_ABI_MINOR 25u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 

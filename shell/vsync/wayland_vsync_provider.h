@@ -17,6 +17,7 @@
 #ifndef SHELL_VSYNC_WAYLAND_VSYNC_PROVIDER_H_
 #define SHELL_VSYNC_WAYLAND_VSYNC_PROVIDER_H_
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <ctime>
@@ -80,6 +81,11 @@ class WpFeedbackHandler final
   // event reports to the presentation tracker. Same happens-before as
   // cutoff_ns_.
   uint64_t serial_{};
+  // When the rasterizer took platform views' frames for this commit
+  // (BindLatch), or 0 when it took none. Written on the rasterizer thread,
+  // read on the event thread: the compositor's reply does not order the two
+  // for the memory model, so it is atomic.
+  std::atomic<uint64_t> take_ns_{0};
 
  private:
   WaylandVsyncProvider* owner_;
@@ -198,6 +204,28 @@ class WaylandVsyncProvider : public IVsyncProvider {
   void NoteLatch(uint64_t take_ns);
   void NoteLatch() { NoteLatch(NowNs()); }
 
+  /// Ties the frame's take (the earliest NoteLatch since the last call) to
+  /// the commit whose feedback RequestFeedback returned @p serial, so its
+  /// presentation measures how long the take took to reach the screen. Call
+  /// once per frame before the commit, whichever came first, the take or the
+  /// feedback; 0 (no feedback) just drops the take.
+  void BindLatch(uint64_t serial);
+
+  /// How long platform views' frames take from the take to the screen: the
+  /// median over the last kLatchToDisplaySamples presented commits that took
+  /// one, as the host reported them shown. It includes any refresh the host
+  /// adds after the vblank the latch lead aims at. 0 until a commit with a take
+  /// has been presented. Reported to producers as
+  /// IhsPvCapabilities::latch_to_display_ns.
+  [[nodiscard]] uint32_t LatchToDisplayNs() const {
+    return latch_to_display_ns_.load(std::memory_order_acquire);
+  }
+
+  /// Test seam: the take waiting for BindLatch, or 0.
+  [[nodiscard]] uint64_t PendingTakeNsForTest() const {
+    return pending_take_ns_.load(std::memory_order_acquire);
+  }
+
   /// How long before a vblank the window samples platform views' frames:
   /// the refresh period less the take's phase after the last presentation,
   /// as a decaying maximum so it covers the earliest recent take. 0 until a
@@ -296,6 +324,20 @@ class WaylandVsyncProvider : public IVsyncProvider {
   uint64_t last_take_ns_{0};
   uint64_t latch_period_ns_{0};
   std::atomic<uint32_t> latch_lead_ns_{0};
+
+  // The frame's earliest take, waiting for BindLatch to tie it to a commit.
+  std::atomic<uint64_t> pending_take_ns_{0};
+  // Take-to-display samples, newest overwriting oldest; guarded by
+  // latch_display_mu_ (written on the event thread).
+  static constexpr size_t kLatchToDisplaySamples = 32;
+  std::mutex latch_display_mu_;
+  std::array<uint32_t, kLatchToDisplaySamples> latch_display_samples_{};
+  size_t latch_display_count_ = 0;
+  size_t latch_display_next_ = 0;
+  uint64_t latch_display_logged_ = 0;
+  uint64_t latch_display_period_ns_ = 0;
+  std::atomic<uint32_t> latch_to_display_ns_{0};
+  void RecordLatchToDisplay(uint64_t sample_ns);
 
   std::mutex feedback_mu_;
   std::vector<std::unique_ptr<WpFeedbackHandler>> feedback_in_flight_;
