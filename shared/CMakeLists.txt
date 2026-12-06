@@ -59,6 +59,14 @@ add_library(ihs_shared SHARED
 )
 add_library(ivi_homescreen::ihs_shared ALIAS ihs_shared)
 
+# Instrumented with the rest of the shell when the build asks for a sanitizer.
+# Without this a ThreadSanitizer run sees the library's libc calls but none of
+# its atomics, and reports the logging rings' lock-free hand-off as a data
+# race.  The standalone builds of shared/ do not load the Sanitizers module.
+if (COMMAND add_sanitizers)
+    add_sanitizers(ihs_shared)
+endif ()
+
 set_target_properties(ihs_shared PROPERTIES
         OUTPUT_NAME ihs_shared
         VERSION ${IHS_SHARED_ABI_VERSION_STR}
