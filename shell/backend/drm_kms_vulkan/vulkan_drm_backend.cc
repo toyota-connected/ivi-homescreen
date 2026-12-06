@@ -625,6 +625,22 @@ std::shared_ptr<VulkanDrmBackend> VulkanDrmBackend::FinishCreate(
     backend->session_->AddPauseHandler([raw]() { raw->OnSessionPaused(); });
     backend->session_->AddResumeHandler(
         [raw](int new_fd) { raw->OnSessionResumed(new_fd); });
+    // Log every connector uevent, as the EGL tier does, so a field trace
+    // shows when a display changed under us. Nothing is acted on here: a
+    // reconfigure reaches OnOutputReconfigured through the output provider,
+    // and that compares the connector's mode with the one being driven (#765).
+    const uint32_t our_connector = backend->scanout_connector_id_;
+    backend->session_->set_hotplug_handler(
+        [our_connector](const drm::display::HotplugEvent& e) {
+          const std::string id_str = e.connector_id
+                                         ? std::to_string(*e.connector_id)
+                                         : std::string("<unspecified>");
+          const bool ours = e.connector_id && *e.connector_id == our_connector;
+          ihs::log::info(
+              "[VulkanDrmBackend] hotplug: devnode={} connector_id={}{}",
+              e.devnode.empty() ? std::string_view{"<unknown>"} : e.devnode,
+              id_str, ours ? " (active connector)" : "");
+        });
   }
   // Built here rather than when the task runner arrives, so it is never null on
   // a live backend -- a null one would make every tick a silent no-op, which a
