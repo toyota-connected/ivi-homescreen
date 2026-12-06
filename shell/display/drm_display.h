@@ -166,6 +166,15 @@ class DrmDisplay final : public IDisplay {
   // backends (this display is shared and destroyed after them).
   [[nodiscard]] drm::Device* SharedDevice();
 
+  // Whether a card fd the seat handed over is DRM master, with the refusal
+  // logged when it is not. The seat is enabled by the time it hands a device
+  // over, so an fd without master then means something outside the seat holds
+  // the card: a compositor started on its own VT, say. Commits from such an fd
+  // are refused or accepted and dropped, and no page-flip event ever comes
+  // back, which leaves a shell that looks started and shows nothing.
+  [[nodiscard]] static bool SeatDeviceHasMaster(int fd,
+                                                const std::string& device_path);
+
   // drmModeEventContext.page_flip_handler signature. Each backend registers its
   // dispatcher (DrmBackend::UnifiedPageFlipHandler) here; user_data carries the
   // committing backend, so a single reader on the shared fd routes every flip.

@@ -774,6 +774,30 @@ class DrmBackendVkmsBase : public ::testing::Test {
 // path, where a platform view's own buffer goes on a KMS plane and the
 // compositor never touches its pixels. Needs overlay planes, same as the framed
 // fixture.
+// A seat can hand over a card that something outside it already holds: a
+// compositor on its own VT keeps master, the seat's own attempt to take it is
+// refused, and the fd still comes back. The display has to refuse that fd
+// rather than run on it, because nothing it commits would be shown and no flip
+// event would return. Two fds on one card stand in for the two parties.
+TEST(DrmDisplaySeatMaster, AnFdWithoutMasterIsRefused) {
+  const VkmsCard card = FindVkms();
+  if (card.path.empty()) {
+    GTEST_SKIP() << "no vkms card on this host (sudo modprobe vkms)";
+  }
+  DrmDisplay holder(0, 0, 0.0, card.path, /*no_seat=*/true);
+  drm::Device* held = holder.SharedDevice();
+  if (held == nullptr) {
+    GTEST_SKIP() << "no DRM master on " << card.path;
+  }
+  EXPECT_TRUE(DrmDisplay::SeatDeviceHasMaster(held->fd(), card.path));
+
+  const int second = ::open(card.path.c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_GE(second, 0);
+  EXPECT_FALSE(DrmDisplay::SeatDeviceHasMaster(second, card.path))
+      << "a second open of a card that already has a master is not master";
+  ::close(second);
+}
+
 class DrmBackendVkmsScene : public DrmBackendVkmsBase {
  protected:
   void Configure(DrmConfig& cfg) override {
