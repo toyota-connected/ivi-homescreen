@@ -975,7 +975,9 @@ struct VulkanDrmBackend::CompositorState {
   // KMS is still reading.
   std::vector<size_t> plane_scanning_slots;
   std::vector<size_t> plane_pending_slots;
-  uint32_t period_ns = 16'666'667U;  // connector refresh period (from setup)
+  // Connector refresh period: from setup, then any refresh-only change. Read
+  // by the flip reader as well as the raster thread.
+  std::atomic<uint32_t> period_ns{16'666'667U};
   // The last flip's vblank timestamp (reader thread writes, raster reads), and
   // how far before the next vblank a present composites and commits (0 = at
   // once). See repaint_window.h.
@@ -1600,14 +1602,19 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // 59.94Hz mode would report 60 and give a budget 16.6us short (#762). One
   // computation feeding both the reported rate and the pacing period, so the
   // two cannot disagree -- the invariant #758 built.
-  mode_period_ns_ = ModeRefreshPeriodNs(target.mode.clock, target.mode.htotal,
-                                        target.mode.vtotal);
+  const uint32_t timing_ns = ModeRefreshPeriodNs(
+      target.mode.clock, target.mode.htotal, target.mode.vtotal);
+  mode_period_ns_.store(timing_ns, std::memory_order_release);
   // Kept so a later reconfigure has something to compare against (#765).
-  scanout_mode_ = target.mode;
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    scanout_mode_ = target.mode;
+  }
   scanout_fourcc_ = scanout_fourcc;
   scanout_connector_id_ = target.connector_id;
-  const uint32_t period_ns =
-      mode_period_ns_ > 0 ? mode_period_ns_ : 16'666'667U;
+  scanout_connector_name_ = target.connector_name;
+  scanout_crtc_id_ = target.crtc_id;
+  const uint32_t period_ns = timing_ns > 0 ? timing_ns : 16'666'667U;
   compositor_->period_ns = period_ns;
   const uint64_t window_base = RepaintWindowNsFromEnv(kDefaultRepaintWindowNs);
   compositor_->repaint_window_base_ns.store(window_base,
@@ -2564,7 +2571,8 @@ bool VulkanDrmBackend::RecordHud(VkCommandBuffer cmd,
   }
   stats.dmabuf_present = true;  // DRM Vulkan always scans out the dma-buf slot
   stats.explicit_sync = true;   // this path is explicit-sync only
-  const uint32_t refresh_ns = compositor_ ? compositor_->period_ns : 0;
+  const uint32_t refresh_ns =
+      compositor_ ? compositor_->period_ns.load(std::memory_order_acquire) : 0;
   stats.target_fps =
       refresh_ns > 0 ? 1e9f / static_cast<float>(refresh_ns) : 60.0f;
 
@@ -4140,6 +4148,10 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
        ++spin_ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+  // No flip is in flight now, which is when a latched mode change can go in.
+  if (mode_change_pending_.load(std::memory_order_acquire)) {
+    ApplyPendingModeChange();
+  }
   // That flip completed, so the slots it carried are the ones now scanning and
   // whatever they displaced is free to be handed out again.
   if (!c.plane_pending_slots.empty()) {
@@ -4182,6 +4194,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   // The plane path waits for no window: its flips are not judged.
   c.commit_target_ns.store(0, std::memory_order_release);
   if (auto report = c.scene->commit(flags, this); !report) {
+    SettleModeChange(false, IsMasterRevoked(report.error()));
     // Same EACCES reasoning as the ring path below.
     if (IsMasterRevoked(report.error())) {
       if (!session_paused_.load(std::memory_order_acquire)) {
@@ -4212,6 +4225,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
         assigned);
   }
   c.plane_topology_changed = false;
+  SettleModeChange(true, false);
 #if defined(UNIT_TEST)
   // The commit is in flight; on the pre-fix ordering the serial still names the
   // previous frame at this point, which is exactly what the flip event would
@@ -4269,6 +4283,10 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   for (; spin_ms < 100 && c.flip_pending.load(std::memory_order_acquire);
        ++spin_ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  // No flip is in flight now, which is when a latched mode change can go in.
+  if (mode_change_pending_.load(std::memory_order_acquire)) {
+    ApplyPendingModeChange();
   }
   const bool stalled =
       static_cast<uint32_t>(spin_ms) * 1'000'000U > c.period_ns;
@@ -4412,6 +4430,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   auto report = c.scene->commit(flags, this);
   if (!report) {
     c.commit_target_ns.store(0, std::memory_order_release);
+    SettleModeChange(false, IsMasterRevoked(report.error()));
     // EACCES is how a VT switch-out actually reaches us: master is revoked and
     // the commit already in flight fails before libseat's pause callback
     // arrives (drmIsMaster lags it). Expected, so not an error -- but warn
@@ -4440,6 +4459,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   }
 #endif
   pres.Commit();
+  SettleModeChange(true, false);
   if (!c.rotation_checked && c.rotation != DRM_MODE_ROTATE_0) {
     c.rotation_checked = true;
     c.rotation_on_plane = RotationReachedPlane(c.layer, c.rotation, *report);
@@ -5170,7 +5190,12 @@ FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
 }
 
 bool VulkanDrmBackend::OnOutputReconfigured() {
-  if (scanout_mode_.clock == 0) {
+  drmModeModeInfo driving{};
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    driving = scanout_mode_;
+  }
+  if (driving.clock == 0) {
     return false;  // nothing latched yet, so nothing to compare
   }
 
@@ -5187,35 +5212,180 @@ bool VulkanDrmBackend::OnOutputReconfigured() {
     ihs::log::warn(
         "[VulkanDrmBackend] reconfigure: cannot re-resolve connector {}: {}; "
         "keeping {}x{}",
-        scanout_connector_id_, err, scanout_mode_.hdisplay,
-        scanout_mode_.vdisplay);
+        scanout_connector_id_, err, driving.hdisplay, driving.vdisplay);
     return false;
   }
+  return RequestModeChange(target.mode) == ModeDivergence::kRefresh;
+}
 
-  const uint32_t now_ns = ModeRefreshPeriodNs(
-      target.mode.clock, target.mode.htotal, target.mode.vtotal);
-  const ModeDivergence diverged = ClassifyDivergence(
-      scanout_mode_.hdisplay, scanout_mode_.vdisplay, mode_period_ns_,
-      target.mode.hdisplay, target.mode.vdisplay, now_ns);
+VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
+    const drmModeModeInfo& mode) {
+  drmModeModeInfo driving{};
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    // Against a change already latched, if there is one: asking twice for the
+    // same mode before the raster thread has applied it is not a second change.
+    driving = mode_change_pending_.load(std::memory_order_acquire)
+                  ? pending_mode_
+                  : scanout_mode_;
+  }
+  const uint32_t driving_ns =
+      ModeRefreshPeriodNs(driving.clock, driving.htotal, driving.vtotal);
+  const uint32_t wanted_ns =
+      ModeRefreshPeriodNs(mode.clock, mode.htotal, mode.vtotal);
+  const ModeDivergence diverged =
+      ClassifyDivergence(driving.hdisplay, driving.vdisplay, driving_ns,
+                         mode.hdisplay, mode.vdisplay, wanted_ns);
 
   if (diverged == ModeDivergence::kNone) {
     ihs::log::debug(
         "[VulkanDrmBackend] reconfigure: connector {} still {}x{}@{}ns",
-        scanout_connector_id_, scanout_mode_.hdisplay, scanout_mode_.vdisplay,
-        mode_period_ns_);
-    return false;
+        scanout_connector_id_, driving.hdisplay, driving.vdisplay, driving_ns);
+    return diverged;
   }
 
-  // Said once per divergence and not adopted. drm-kms-egl takes a
-  // refresh-only change; here the flip reader is running and the swapchain is
-  // sized to the old extent, so adopting one means quiescing both. Whether
-  // that is worth building is what these lines are here to answer (#765).
-  ihs::log::warn(
-      "[VulkanDrmBackend] connector {} reports {}x{} at {} ns, we are driving "
-      "{}x{} at {} ns ({} changed); not adopted, still scanning out the mode "
-      "picked at startup",
-      scanout_connector_id_, target.mode.hdisplay, target.mode.vdisplay, now_ns,
-      scanout_mode_.hdisplay, scanout_mode_.vdisplay, mode_period_ns_,
-      diverged == ModeDivergence::kExtent ? "extent" : "refresh");
-  return false;
+  if (diverged == ModeDivergence::kExtent) {
+    // Not adopted: the scanout ring and every backing store are sized to the
+    // extent, and rebuilding them with frames in flight is a larger change
+    // than re-timing the CRTC. Said once per divergence (#765).
+    ihs::log::warn(
+        "[VulkanDrmBackend] connector {} reports {}x{} at {} ns, we are "
+        "driving {}x{} at {} ns (extent changed); not adopted, still scanning "
+        "out the mode we have",
+        scanout_connector_id_, mode.hdisplay, mode.vdisplay, wanted_ns,
+        driving.hdisplay, driving.vdisplay, driving_ns);
+    return diverged;
+  }
+
+  // Refresh only. Latch it for the raster thread, which is the one thread
+  // that touches the scene, and get a frame out so it has a commit to apply
+  // it on.
+  ihs::log::info(
+      "[VulkanDrmBackend] {}x{} timing changed, {} ns -> {} ns; re-modesetting "
+      "on the next present",
+      mode.hdisplay, mode.vdisplay, driving_ns, wanted_ns);
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    pending_mode_ = mode;
+    mode_change_pending_.store(true, std::memory_order_release);
+  }
+  // What the engine is told, now: the app re-reports the display as soon as
+  // this returns, which is before the raster thread has applied anything.
+  // Pacing follows when the modeset goes out.
+  mode_period_ns_.store(wanted_ns, std::memory_order_release);
+  KickFrameForModeChange();
+  return diverged;
+}
+
+void VulkanDrmBackend::KickFrameForModeChange() {
+  if (vsync_.DeliverParkedBaton()) {
+    return;
+  }
+  if (auto* engine = engine_handle_.load(std::memory_order_acquire)) {
+    LibFlutterEngine->ScheduleFrame(engine);
+  }
+}
+
+bool VulkanDrmBackend::ApplyPendingModeChange() {
+  drmModeModeInfo mode{};
+  drmModeModeInfo driving{};
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    if (!mode_change_pending_.exchange(false, std::memory_order_acq_rel)) {
+      return true;
+    }
+    mode = pending_mode_;
+    driving = scanout_mode_;
+  }
+  // Changed and changed back before a frame went out. The CRTC already has
+  // this timing, and a modeset for it would blank the panel for nothing.
+  if (mode.hdisplay == driving.hdisplay && mode.vdisplay == driving.vdisplay &&
+      ModeRefreshPeriodNs(mode.clock, mode.htotal, mode.vtotal) ==
+          ModeRefreshPeriodNs(driving.clock, driving.htotal, driving.vtotal)) {
+    return true;
+  }
+  if (!BindMode(mode)) {
+    return false;
+  }
+  // Until the modeset commit succeeds this is only what we asked for.
+  mode_before_change_ = driving;
+  mode_unconfirmed_ = true;
+  return true;
+}
+
+bool VulkanDrmBackend::BindMode(const drmModeModeInfo& mode) {
+  CompositorState& c = *compositor_;
+  // Same fd, same CRTC and connector, new MODE_ID blob. The scene drops what
+  // it cached about the old binding and makes its next commit carry
+  // ALLOW_MODESET.
+  auto report = c.scene->rebind(scanout_crtc_id_, scanout_connector_id_, mode);
+  if (!report) {
+    // Documented as leaving the scene part-rebound. Nothing here can rebuild
+    // it; say so, and let the commit that follows report what the kernel
+    // makes of it.
+    ihs::log::error(
+        "[VulkanDrmBackend] mode change: scene rebind failed ({}); still "
+        "driving the old timing",
+        report.error().message());
+    mode_period_ns_.store(c.period_ns.load(std::memory_order_acquire),
+                          std::memory_order_release);
+    return false;
+  }
+  if (!report->empty()) {
+    ihs::log::warn(
+        "[VulkanDrmBackend] mode change: the scene flagged {} layer(s) for "
+        "the new mode; the next present rebuilds them",
+        report->incompatibilities.size());
+  }
+  // The commit this runs ahead of is the modeset: blocking, with no flip
+  // event, exactly as the first commit and the one after a resume are.
+  c.first_commit = true;
+  c.plane_topology_changed = true;
+
+  const uint32_t timing_ns =
+      ModeRefreshPeriodNs(mode.clock, mode.htotal, mode.vtotal);
+  const uint32_t period_ns = timing_ns > 0 ? timing_ns : 16'666'667U;
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    scanout_mode_ = mode;
+    // Unless something newer is latched, in which case that is what the
+    // engine has been told and what the next commit applies.
+    if (!mode_change_pending_.load(std::memory_order_acquire)) {
+      mode_period_ns_.store(timing_ns, std::memory_order_release);
+    }
+  }
+  c.period_ns.store(period_ns, std::memory_order_release);
+  vsync_.SetPeriodNs(period_ns);
+  PublishLatchLead();
+  return true;
+}
+
+void VulkanDrmBackend::SettleModeChange(const bool committed,
+                                        const bool master_revoked) {
+  if (!mode_unconfirmed_) {
+    return;
+  }
+  CompositorState& c = *compositor_;
+  if (committed) {
+    mode_unconfirmed_ = false;
+    ihs::log::info(
+        "[VulkanDrmBackend] mode changed to {}x{}, refresh period now {} ns",
+        scanout_mode_.hdisplay, scanout_mode_.vdisplay,
+        c.period_ns.load(std::memory_order_acquire));
+    return;
+  }
+  if (master_revoked) {
+    return;  // says nothing about the mode; resume modesets with it again
+  }
+  // The display refused the timing. A failed atomic commit changes nothing,
+  // so the CRTC is still on the old one: bind the scene back to it, or every
+  // commit from here would be the same refused modeset.
+  mode_unconfirmed_ = false;
+  ihs::log::error(
+      "[VulkanDrmBackend] the display refused the new timing ({} ns); going "
+      "back to {} ns",
+      c.period_ns.load(std::memory_order_acquire),
+      ModeRefreshPeriodNs(mode_before_change_.clock, mode_before_change_.htotal,
+                          mode_before_change_.vtotal));
+  (void)BindMode(mode_before_change_);
 }

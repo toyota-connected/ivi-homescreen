@@ -98,6 +98,8 @@ struct VkmsCard {
   uint32_t mode_h{0};
   int connectors{0};
   int connected{0};
+  // False for a real card named by IHS_TEST_DRM_CARD.
+  bool is_vkms{true};
 
   [[nodiscard]] bool ok() const { return !path.empty() && mode_w != 0; }
 };
@@ -105,10 +107,17 @@ struct VkmsCard {
 // Same discovery as the EGL vkms fixture: match drmGetVersion, then take the
 // first connected connector that has a mode. Duplicated rather than shared
 // because the two fixtures are separate binaries with no common header.
+//
+// IHS_TEST_DRM_CARD names a card to use instead, vkms or not. That is how this
+// fixture is run on a board: against the real display controller and the real
+// Vulkan driver, with nothing else holding DRM master.
 VkmsCard FindVkms() {
   VkmsCard out;
-  for (int i = 0; i < 8; ++i) {
-    const std::string path = "/dev/dri/card" + std::to_string(i);
+  const char* forced = std::getenv("IHS_TEST_DRM_CARD");
+  const bool use_forced = forced != nullptr && *forced != '\0';
+  for (int i = 0; i < (use_forced ? 1 : 8); ++i) {
+    const std::string path =
+        use_forced ? std::string(forced) : "/dev/dri/card" + std::to_string(i);
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) {
       continue;
@@ -119,10 +128,11 @@ VkmsCard FindVkms() {
     if (v != nullptr) {
       drmFreeVersion(v);
     }
-    if (!is_vkms) {
+    if (!is_vkms && !use_forced) {
       ::close(fd);
       continue;
     }
+    out.is_vkms = is_vkms;
     out.path = path;
     if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
       for (int c = 0; c < res->count_connectors; ++c) {
@@ -178,10 +188,14 @@ class VulkanDrmVkms : public ::testing::Test {
     // master itself, which is the --drm-no-seat arrangement. Handing it a
     // DrmDisplay's device instead would mean master was already held, and
     // Create would refuse against our own handle.
+    // IHS_TEST_DRM_MODE picks the mode, as --drm-mode does ("1280x720"): on a
+    // real monitor the preferred mode may be the one extent with a single
+    // timing, which leaves the mode-change cases nothing to change to.
+    const char* mode_spec = std::getenv("IHS_TEST_DRM_MODE");
     backend_ = VulkanDrmBackend::Create(
         card_.path, /*enable_validation=*/false, /*session=*/nullptr,
-        /*shared_device=*/nullptr, /*mode_spec=*/"", /*connector_name=*/"",
-        Rotation());
+        /*shared_device=*/nullptr, mode_spec != nullptr ? mode_spec : "",
+        /*connector_name=*/"", Rotation());
     if (backend_ == nullptr) {
       // No Vulkan loader, or no device that can import dma-buf at all. A skip,
       // not a failure: the host simply cannot run this backend.
@@ -700,6 +714,285 @@ TEST_F(VulkanDrmVkms, AVtSwitchLeavesTheBackendAbleToPresent) {
   EXPECT_TRUE(PresentOneFrame()) << "nothing presented after the switch back";
   EXPECT_GT(backend_->PresentedFramesForTest(), before)
       << "the backend returned true but committed nothing after resume";
+}
+
+// #765: a refresh-only mode change is adopted. The platform thread latches it
+// and the raster thread applies it at its next commit, which becomes a
+// blocking modeset; the scanout buffers are untouched because the extent is.
+class VulkanDrmVkmsModeChange : public VulkanDrmVkms {
+ protected:
+  // What the kernel says the CRTC is driving.
+  [[nodiscard]] std::optional<drmModeModeInfo> KernelMode() const {
+    drmModeCrtc* crtc = drmModeGetCrtc(backend_->DrmFdForTest(),
+                                       backend_->ScanoutCrtcForTest());
+    if (crtc == nullptr) {
+      return std::nullopt;
+    }
+    std::optional<drmModeModeInfo> mode;
+    if (crtc->mode_valid != 0) {
+      mode = crtc->mode;
+    }
+    drmModeFreeCrtc(crtc);
+    return mode;
+  }
+
+  // A mode with @p current's extent and a different period. One the connector
+  // lists when it has one, since that is a timing the card will really drive.
+  // vkms lists a single timing per extent and accepts any, so there a 1000/1001
+  // variant is made up; a real card gets a made-up timing only when asked.
+  [[nodiscard]] std::optional<drmModeModeInfo> ARefreshVariant(
+      const drmModeModeInfo& current) const {
+    const uint32_t current_ns =
+        ModeRefreshPeriodNs(current.clock, current.htotal, current.vtotal);
+    std::optional<drmModeModeInfo> found;
+    if (drmModeConnector* conn = drmModeGetConnector(
+            backend_->DrmFdForTest(), backend_->ScanoutConnectorForTest());
+        conn != nullptr) {
+      for (int m = 0; m < conn->count_modes && !found.has_value(); ++m) {
+        const drmModeModeInfo& cand = conn->modes[m];
+        if (cand.hdisplay == current.hdisplay &&
+            cand.vdisplay == current.vdisplay &&
+            (cand.flags & DRM_MODE_FLAG_INTERLACE) == 0 &&
+            ModeRefreshPeriodNs(cand.clock, cand.htotal, cand.vtotal) !=
+                current_ns) {
+          found = cand;
+        }
+      }
+      drmModeFreeConnector(conn);
+    }
+    // IHS_TEST_MADE_UP_TIMING=1 asks for it on a real card too: a panel with
+    // one mode has nothing else to change to.
+    const char* made_up = std::getenv("IHS_TEST_MADE_UP_TIMING");
+    if (!found.has_value() &&
+        (card_.is_vkms || (made_up != nullptr && *made_up == '1'))) {
+      drmModeModeInfo made = current;
+      made.clock = static_cast<uint32_t>(static_cast<uint64_t>(current.clock) *
+                                         1000U / 1001U);
+      found = made;
+    }
+    return found;
+  }
+
+  // A mode the connector lists at another extent.
+  [[nodiscard]] std::optional<drmModeModeInfo> AModeOfADifferentExtent(
+      const drmModeModeInfo& current) const {
+    std::optional<drmModeModeInfo> found;
+    if (drmModeConnector* conn = drmModeGetConnector(
+            backend_->DrmFdForTest(), backend_->ScanoutConnectorForTest());
+        conn != nullptr) {
+      for (int m = 0; m < conn->count_modes && !found.has_value(); ++m) {
+        if (conn->modes[m].hdisplay != current.hdisplay ||
+            conn->modes[m].vdisplay != current.vdisplay) {
+          found = conn->modes[m];
+        }
+      }
+      drmModeFreeConnector(conn);
+    }
+    return found;
+  }
+};
+
+TEST_F(VulkanDrmVkmsModeChange, ARefreshOnlyChangeIsAppliedOnTheNextPresent) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+  ASSERT_TRUE(PresentOneFrame()) << "and a steady-state flip after it";
+  const drmModeModeInfo before = backend_->ScanoutModeForTest();
+  const uint32_t before_ns = backend_->RefreshPeriodNs();
+  const auto other = ARefreshVariant(before);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector lists one timing at " << before.hdisplay
+                 << "x" << before.vdisplay << "; nothing to change to";
+  }
+  const uint32_t other_ns =
+      ModeRefreshPeriodNs(other->clock, other->htotal, other->vtotal);
+  ASSERT_NE(other_ns, before_ns);
+
+  // Latched, not applied: the scene is the raster thread's. The reported
+  // period moves at once, because the app re-reports the display right away.
+  EXPECT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  EXPECT_TRUE(backend_->ModeChangePendingForTest());
+  EXPECT_EQ(backend_->RefreshPeriodNs(), other_ns);
+  {
+    const auto still = KernelMode();
+    ASSERT_TRUE(still.has_value());
+    EXPECT_EQ(still->clock, before.clock) << "applied off the raster thread";
+  }
+
+  const uint32_t w = backend_->width();
+  const uint32_t h = backend_->height();
+  ASSERT_TRUE(PresentOneFrame()) << "the present carrying the modeset failed";
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+  EXPECT_EQ(backend_->RefreshPeriodNs(), other_ns)
+      << "the engine would be paced to the old timing";
+  EXPECT_EQ(backend_->width(), w);
+  EXPECT_EQ(backend_->height(), h);
+
+  // Not just our bookkeeping: the CRTC itself.
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->clock, other->clock);
+  EXPECT_EQ(kernel->htotal, other->htotal);
+  EXPECT_EQ(kernel->vtotal, other->vtotal);
+  EXPECT_EQ(kernel->hdisplay, before.hdisplay);
+  EXPECT_EQ(kernel->vdisplay, before.vdisplay);
+
+  // And frames keep coming: flips after the modeset complete, so the latch
+  // the modeset commit must not raise is not standing.
+  const uint64_t presented = backend_->PresentedFramesForTest();
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_TRUE(PresentOneFrame()) << "frame " << i << " after the change";
+  }
+  EXPECT_GE(backend_->PresentedFramesForTest(), presented + 6);
+}
+
+// There and back again, several times: each change is a rebind of the same
+// scene, so anything it leaks or leaves stale shows up on a later round.
+TEST_F(VulkanDrmVkmsModeChange, TheTimingCanChangeBackAndForth) {
+  ASSERT_TRUE(PresentOneFrame());
+  const drmModeModeInfo first = backend_->ScanoutModeForTest();
+  const auto other = ARefreshVariant(first);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector lists one timing at this extent";
+  }
+  for (int round = 0; round < 6; ++round) {
+    const drmModeModeInfo& want = (round % 2 == 0) ? *other : first;
+    ASSERT_EQ(backend_->RequestModeChange(want),
+              VulkanDrmBackend::ModeDivergence::kRefresh)
+        << "round " << round;
+    ASSERT_TRUE(PresentOneFrame()) << "round " << round;
+    ASSERT_TRUE(PresentOneFrame()) << "round " << round;
+    const auto kernel = KernelMode();
+    ASSERT_TRUE(kernel.has_value());
+    EXPECT_EQ(kernel->clock, want.clock) << "round " << round;
+    EXPECT_EQ(kernel->vtotal, want.vtotal) << "round " << round;
+  }
+}
+
+// A uevent storm asks for the same mode over and over. Only the first is a
+// change, whether or not the raster thread has got to it yet.
+TEST_F(VulkanDrmVkmsModeChange, AskingAgainForTheSameModeIsNoChange) {
+  ASSERT_TRUE(PresentOneFrame());
+  const auto other = ARefreshVariant(backend_->ScanoutModeForTest());
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector lists one timing at this extent";
+  }
+  ASSERT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  EXPECT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kNone)
+      << "still latched, and asked for again";
+  ASSERT_TRUE(PresentOneFrame());
+  EXPECT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kNone)
+      << "applied, and asked for again";
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+}
+
+// Changed and changed back before a frame went out: the commit applies the
+// last one asked for, and that is the mode already on the CRTC.
+TEST_F(VulkanDrmVkmsModeChange, TheLastModeAskedForIsTheOneApplied) {
+  ASSERT_TRUE(PresentOneFrame());
+  const drmModeModeInfo first = backend_->ScanoutModeForTest();
+  const auto other = ARefreshVariant(first);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector lists one timing at this extent";
+  }
+  ASSERT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  ASSERT_EQ(backend_->RequestModeChange(first),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  ASSERT_TRUE(PresentOneFrame());
+  EXPECT_EQ(backend_->RefreshPeriodNs(),
+            ModeRefreshPeriodNs(first.clock, first.htotal, first.vtotal));
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->clock, first.clock);
+  EXPECT_TRUE(PresentOneFrame());
+}
+
+// An extent change is reported and nothing else: no latch, no new period, and
+// the next present is an ordinary one at the old extent.
+TEST_F(VulkanDrmVkmsModeChange, AnExtentChangeIsNotAdopted) {
+  ASSERT_TRUE(PresentOneFrame());
+  const drmModeModeInfo before = backend_->ScanoutModeForTest();
+  const uint32_t before_ns = backend_->RefreshPeriodNs();
+  const auto other = AModeOfADifferentExtent(before);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector offers one extent";
+  }
+  EXPECT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+  EXPECT_EQ(backend_->RefreshPeriodNs(), before_ns);
+  EXPECT_TRUE(PresentOneFrame());
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->hdisplay, before.hdisplay);
+  EXPECT_EQ(kernel->vdisplay, before.vdisplay);
+}
+
+// A timing the display refuses must not be the end of the picture: the
+// modeset fails, the scene goes back to the mode still on the CRTC, and the
+// next present is shown. The mode asked for is one the kernel's own validation
+// rejects, so no panel is ever driven at it; a real card still only gets it
+// when made-up timings were asked for.
+TEST_F(VulkanDrmVkmsModeChange, ARefusedTimingGoesBackToTheOldOne) {
+  const char* made_up = std::getenv("IHS_TEST_MADE_UP_TIMING");
+  if (!card_.is_vkms && (made_up == nullptr || *made_up != '1')) {
+    GTEST_SKIP() << "no made-up timings on a real card";
+  }
+  ASSERT_TRUE(PresentOneFrame());
+  ASSERT_TRUE(PresentOneFrame());
+  const drmModeModeInfo before = backend_->ScanoutModeForTest();
+  // Same extent, different period, and not a mode at all: the sync pulse ends
+  // after the line does, which the kernel's basic validation rejects.
+  drmModeModeInfo bad = before;
+  bad.clock = before.clock / 2;
+  bad.hsync_end = static_cast<uint16_t>(before.htotal + 8);
+  ASSERT_EQ(backend_->RequestModeChange(bad),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  EXPECT_FALSE(PresentOneFrame()) << "the kernel took a mode it should refuse";
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+
+  EXPECT_TRUE(PresentOneFrame()) << "nothing presented after the refusal";
+  EXPECT_TRUE(PresentOneFrame());
+  const drmModeModeInfo after = backend_->ScanoutModeForTest();
+  EXPECT_EQ(after.clock, before.clock);
+  EXPECT_EQ(backend_->RefreshPeriodNs(),
+            ModeRefreshPeriodNs(before.clock, before.htotal, before.vtotal));
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->clock, before.clock);
+}
+
+// The connector still lists the mode we picked, so the re-resolve the app
+// runs on a hotplug finds nothing to do.
+TEST_F(VulkanDrmVkmsModeChange, AnUnchangedConnectorAdoptsNothing) {
+  ASSERT_TRUE(PresentOneFrame());
+  const uint32_t before_ns = backend_->RefreshPeriodNs();
+  EXPECT_FALSE(backend_->OnOutputReconfigured());
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+  EXPECT_EQ(backend_->RefreshPeriodNs(), before_ns);
+}
+
+// A change latched across a VT switch is still applied: resume re-modesets
+// anyway, and it must do so with the new mode rather than drop it.
+TEST_F(VulkanDrmVkmsModeChange, AChangeLatchedAcrossAVtSwitchIsStillApplied) {
+  ASSERT_TRUE(PresentOneFrame());
+  const auto other = ARefreshVariant(backend_->ScanoutModeForTest());
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector lists one timing at this extent";
+  }
+  backend_->OnSessionPaused();
+  ASSERT_EQ(backend_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kRefresh);
+  backend_->OnSessionResumed(backend_->DrmFdForTest());
+  ASSERT_TRUE(PresentOneFrame());
+  EXPECT_FALSE(backend_->ModeChangePendingForTest());
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->clock, other->clock);
+  EXPECT_TRUE(PresentOneFrame());
 }
 
 // Resume has to release the plane-layer path's slots too, not just the

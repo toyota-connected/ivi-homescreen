@@ -30,6 +30,8 @@ namespace drm_kms_vulkan {
 // modifier negotiation intersects against.
 struct ScanoutTarget {
   uint32_t connector_id = 0;
+  // "HDMI-A-1": the form an output is named by everywhere else in the shell.
+  std::string connector_name;
   uint32_t crtc_id = 0;
   uint32_t primary_plane_id = 0;
   // Planes this CRTC can drive, cursor included: what a plane-per-layer
