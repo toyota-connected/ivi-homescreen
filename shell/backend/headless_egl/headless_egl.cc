@@ -32,6 +32,7 @@
 #include "asio/bind_executor.hpp"
 #include "asio/post.hpp"
 
+#include "backend/common/egl_native_gbm.h"
 #include "backend/gl_process_resolver.h"
 #include "engine.h"
 #include "logging/logging.h"
@@ -580,6 +581,8 @@ void HeadlessEglBackend::Teardown() {
   // part-way and dpy_ is still EGL_NO_DISPLAY -- otherwise a partial init leaks
   // the fd. Handles are reset as they go so this is safe to call more than
   // once.
+  // Asked before eglTerminate, which is the last moment it can be.
+  const bool egl_destroys_gbm_device = ihs::egl::DestroysGbmDeviceAtExit(dpy_);
   if (dpy_ != EGL_NO_DISPLAY) {
     // glDelete* needs a current context. If MakeCurrent fails (or was never
     // established) skip the explicit deletes -- eglTerminate below frees them.
@@ -621,7 +624,11 @@ void HeadlessEglBackend::Teardown() {
     gbm_surface_ = nullptr;
   }
   if (gbm_ != nullptr) {
-    gbm_device_destroy(gbm_);
+    // An EGL that destroys the device itself at process exit must not have it
+    // destroyed here too: the second destroy writes into freed memory.
+    if (!egl_destroys_gbm_device) {
+      gbm_device_destroy(gbm_);
+    }
     gbm_ = nullptr;
   }
   if (render_fd_ >= 0) {

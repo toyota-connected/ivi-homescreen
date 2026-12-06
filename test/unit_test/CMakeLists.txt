@@ -266,6 +266,11 @@ endif ()
 if (TARGET PkgConfig::DRM)
     add_subdirectory(drm_render_node-test)
 endif ()
+# Which EGL vendors destroy the application's GBM device at exit. Header-only;
+# the string match needs no display.
+if (TARGET PkgConfig::EGL)
+    add_subdirectory(egl_native_gbm-test)
+endif ()
 # The same race through the real DrmDisplay: DrainReadyFlips and WakeFlipDrain
 # with the card's reader thread running. Needs the display sources and drm-cxx,
 # which exist once a DRM-KMS backend is configured; the mechanism test above

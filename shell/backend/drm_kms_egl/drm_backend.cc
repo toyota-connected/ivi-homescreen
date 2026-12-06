@@ -15,6 +15,7 @@
  */
 
 #include "backend/drm_kms_egl/drm_backend.h"
+#include "backend/common/egl_native_gbm.h"
 #include "backend/common/flip_arm.h"
 #include "display/drm_display.h"    // DrainReadyFlips from WaitForPendingFlip
 #include "display/drm_mode_list.h"  // ConnectorTypeName, PrintDrmModes (shared)
@@ -483,6 +484,10 @@ DrmBackend::~DrmBackend() {
     RunDeferredDestroys();
   }
 
+  // Asked before eglTerminate, which is the last moment it can be.
+  const bool egl_destroys_gbm_device =
+      ihs::egl::DestroysGbmDeviceAtExit(egl_display_);
+
   if (egl_display_ != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display_, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    EGL_NO_CONTEXT);
@@ -520,7 +525,15 @@ DrmBackend::~DrmBackend() {
     gbm_surface_destroy(gbm_surface_);
   }
   if (gbm_device_) {
-    gbm_device_destroy(gbm_device_);
+    if (egl_destroys_gbm_device) {
+      // This EGL destroys the device itself when the process exits. Destroying
+      // it here too has that write into freed memory.
+      ihs::log::debug(
+          "[DrmBackend] leaving the GBM device to EGL, which destroys it at "
+          "exit");
+    } else {
+      gbm_device_destroy(gbm_device_);
+    }
   }
 
   // The shared card + master are owned by DrmDisplay (the device-context),
