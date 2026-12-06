@@ -386,6 +386,22 @@ the window together. `test/unit_test/drm_backend_vkms_vk-test` measures the
 effect on vkms: a present 1 ms after each flip, a producer submitting at 2 ms,
 and each submit timed to the vblank that shows it.
 
+### Mode changes
+
+When the connector being driven is reconfigured (a hotplug uevent, say a
+monitor swapped for one with a different preferred timing), the mode is
+resolved again the way it was at startup and compared with the one on the
+CRTC:
+
+| The new mode differs by | What happens |
+|-------------------------|--------------|
+| Nothing | Nothing. |
+| Timing only (same extent) | Adopted. The next present is a blocking modeset to the new timing, pacing moves to it, and the engine is told the new refresh rate. The scanout buffers are kept. |
+| Extent | Not adopted, and a warning says so. The mode in use stays on the CRTC. |
+
+If the display refuses the new timing, the modeset fails for that one frame
+and the backend goes back to the timing it had.
+
 ### Env vars
 
 | Env | Default | Effect |

@@ -276,13 +276,39 @@ class VulkanDrmBackend final : public Backend {
                                           : ModeDivergence::kNone;
   }
 
-  // |Backend| Re-resolve the connector's mode and say whether it moved. This
-  // tier does not adopt the change -- see scanout_mode_ -- so it always
-  // returns false; the point is that a mode change stops being silent.
+  // |Backend| The connector being scanned out, by name. Without it the app
+  // cannot tell that a reconfigured output is this view's, and never asks
+  // (#765). Empty until the compositor is set up.
+  [[nodiscard]] std::optional<std::string> BoundOutputName() const override {
+    if (scanout_connector_name_.empty()) {
+      return std::nullopt;
+    }
+    return scanout_connector_name_;
+  }
+
+  // |Backend| Re-resolve the connector's mode and adopt it if only the timing
+  // moved (RequestModeChange). Returns true when it did, so the app re-reports
+  // the display to the engine; an extent change is reported and not adopted.
   bool OnOutputReconfigured() override;
 
+  // Ask for @p mode on the connector being driven, and say what kind of change
+  // that is. Platform thread.
+  //
+  // A refresh-only change (same extent, different timing) is latched here and
+  // applied by the raster thread at its next commit, which is the only thread
+  // that touches the scene: it rebinds the scene to the new mode and makes
+  // that commit a blocking modeset. The scanout buffers are sized to the
+  // extent, so none are reallocated. A frame is asked for so the commit
+  // happens on an idle UI too. RefreshPeriodNs reports the new timing from
+  // here on, because the caller re-reports the display to the engine as soon
+  // as this returns; pacing switches with the modeset.
+  //
+  // An extent change is not adopted: it means rebuilding the scanout ring and
+  // every backing store with frames in flight. kNone is a mode already driven.
+  ModeDivergence RequestModeChange(const drmModeModeInfo& mode);
+
   [[nodiscard]] uint32_t RefreshPeriodNs() const override {
-    return mode_period_ns_;
+    return mode_period_ns_.load(std::memory_order_acquire);
   }
   // Scanout rotation in degrees (0|90|180|270). FlutterView forwards it to the
   // seat so the HW cursor sprite is transformed from render space (where the
@@ -419,6 +445,19 @@ class VulkanDrmBackend final : public Backend {
   /// CompositorState is only complete in the implementation.
   [[nodiscard]] bool FlipPendingForTest() const;
   [[nodiscard]] int DrmFdForTest() const;
+  // The mode being driven and the CRTC it is on, for a test to compare with
+  // what the kernel reports.
+  [[nodiscard]] drmModeModeInfo ScanoutModeForTest() const {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    return scanout_mode_;
+  }
+  [[nodiscard]] uint32_t ScanoutCrtcForTest() const { return scanout_crtc_id_; }
+  [[nodiscard]] uint32_t ScanoutConnectorForTest() const {
+    return scanout_connector_id_;
+  }
+  [[nodiscard]] bool ModeChangePendingForTest() const {
+    return mode_change_pending_.load(std::memory_order_acquire);
+  }
   /// The last flip's vblank timestamp (CLOCK_MONOTONIC ns, 0 before one),
   /// and the repaint window a case runs under (0 = composite at once).
   [[nodiscard]] uint64_t LastFlipNsForTest() const;
@@ -481,19 +520,42 @@ class VulkanDrmBackend final : public Backend {
 
   // Scanout mode selector ("<W>x<H>[@<R>]"); empty = connector preferred mode.
   std::string mode_spec_;
-  // What SetupCompositor selected, kept so a reconfigure can be compared
-  // against it. The mode itself is not re-committed: this tier reports a
-  // divergence and keeps driving what it has (#765). drm-kms-egl adopts a
-  // refresh-only change; doing the same here needs the flip reader quiesced
-  // and the swapchain reallocated, which is why the two tiers differ for now.
+  // The mode being driven: what SetupCompositor selected, then whatever a
+  // refresh-only change adopted since (#765). Read on the platform thread to
+  // classify a reconfigure and written by the raster thread when it applies
+  // one, so both go through mode_mu_.
   drmModeModeInfo scanout_mode_{};
   uint32_t scanout_fourcc_{0};
   uint32_t scanout_connector_id_{0};
+  // Written once by SetupCompositor, before the app can ask.
+  std::string scanout_connector_name_;
+  uint32_t scanout_crtc_id_{0};
+  // A refresh-only change waiting for the raster thread's next commit.
+  // mode_change_pending_ is the cheap per-commit check; the mode itself is
+  // under mode_mu_.
+  mutable std::mutex mode_mu_;
+  drmModeModeInfo pending_mode_{};
+  std::atomic<bool> mode_change_pending_{false};
+  // Raster thread, at the start of a commit with no flip in flight: rebind the
+  // scene to the latched mode and make this commit the modeset. Returns false
+  // only when the rebind failed.
+  bool ApplyPendingModeChange();
+  // Rebind the scene to @p mode and move the pacing to it. Raster thread.
+  bool BindMode(const drmModeModeInfo& mode);
+  // After the commit that followed a BindMode: confirm the change, or bind
+  // back to the mode before it when the display refused the modeset.
+  void SettleModeChange(bool committed, bool master_revoked);
+  // Raster thread only.
+  bool mode_unconfirmed_{false};
+  drmModeModeInfo mode_before_change_{};
+  // Ask the engine for a frame: return a parked baton, else schedule one.
+  void KickFrameForModeChange();
 
   // The selected mode's exact refresh period in ns, latched by
   // SetupCompositor; 0 until a mode is set. Reported to the engine via
   // RefreshPeriodNs (#732) and derived from the timings, not vrefresh (#762).
-  uint32_t mode_period_ns_{0};
+  // Atomic: a refresh-only change rewrites it on the raster thread.
+  std::atomic<uint32_t> mode_period_ns_{0};
   // --drm-connector / view.backend.drm.connector. Empty = first connected
   // connector with a mode. Unused on the leased tier, which pins by id.
   std::string connector_name_;
