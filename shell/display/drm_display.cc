@@ -318,6 +318,9 @@ drm::Device* DrmDisplay::SharedDevice() {
                       device_path_);
       return nullptr;
     }
+    if (!SeatDeviceHasMaster(fd, device_path_)) {
+      return nullptr;
+    }
     drm_dev_.emplace(drm::Device::from_fd(fd));
     ihs::log::info("[DrmDisplay] opened {} via libseat (fd={})", device_path_,
                    fd);
@@ -365,6 +368,22 @@ drm::Device* DrmDisplay::SharedDevice() {
     ihs::log::info("[DrmDisplay] DRM master on {}", device_path_);
   }
   return &*drm_dev_;
+}
+
+bool DrmDisplay::SeatDeviceHasMaster(const int fd,
+                                     const std::string& device_path) {
+  if (drmIsMaster(fd) != 0) {
+    return true;
+  }
+  ihs::log::error(
+      "[DrmDisplay] the seat handed over {} without DRM master: another "
+      "display server holds the device outside this seat (a compositor "
+      "running on its own VT, for one). Nothing committed from here would "
+      "reach the display. Stop it, or run this shell as its client "
+      "(--backend wayland-egl / wayland-vulkan, or a DRM lease). Refusing to "
+      "drive {}.",
+      device_path, device_path);
+  return false;
 }
 
 void DrmDisplay::SetFlipHandler(PageFlipHandler handler) {
