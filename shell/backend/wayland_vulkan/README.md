@@ -116,7 +116,12 @@ internal wall-clock scheduler. The decision is logged once at startup.
   platform-view producers, via the embedder's
   `get_instance_proc_address_callback` proc-swap contract. `vkDeviceWaitIdle`
   holds every queue lock registered for the device, the engine's shutdown idle
-  and the backend's own included.
+  and the backend's own included. `vkQueueWaitIdle` does not hold the lock
+  while it waits: it submits a fence with no batches under the lock and waits
+  on the fence outside it, so a producer that idles the queue every frame does
+  not park the engine's submits behind a full GPU idle.
+  `IVI_VK_QUEUE_IDLE=locked` goes back to the driver's own idle under the
+  lock.
 - **Compositor (`BUILD_COMPOSITOR`).** `wl_vulkan::LayerCompositor`
   src-over-blends the Flutter layer stack into a slot image so platform-view
   layers under transparent Flutter overlays compose correctly;
@@ -210,6 +215,7 @@ emitted at `info` level.
 | `IVI_VK_PRESENT_MODE` | `fifo` | One of `fifo`, `fifo_relaxed`, `mailbox`, `immediate`. Selects the swapchain present mode if the compositor advertises it; otherwise falls back to FIFO with a warn. See "Present-mode interaction" below — `mailbox` is the only setting where `vsync_callback`'s contribution becomes large. |
 | `IVI_VK_DMABUF` | (off) | **Experimental** zero-copy dma-buf present path (see below). When set, and the compositor advertises a DRM format modifier this GPU can render into, the compositor path bypasses the WSI swapchain entirely: it blits the engine's frame into a modifier-tiled, dma-buf-exported `VkImage` and commits it as a `wl_buffer` (via `zwp_linux_dmabuf_v1`) directly on the `wl_surface`, so the compositor can promote the surface to a hardware plane. Off by default; falls back to the swapchain when unset or when no renderable modifier is shared. |
 | `IVI_VK_NO_EXPLICIT_SYNC` | (off) | On the dma-buf path, force the CPU-fence producer sync instead of `wp_linux_drm_syncobj` explicit sync (see below). For bisecting / A-B'ing the timeline path; no effect on the swapchain path. |
+| `IVI_VK_QUEUE_IDLE` | (fence) | `locked` makes an interposed `vkQueueWaitIdle` hold the queue lock across the driver's own idle, as it did before, instead of waiting on a fence outside the lock. For a driver that mishandles a fence submitted with no batches. Applies to every Vulkan backend. |
 
 ---
 

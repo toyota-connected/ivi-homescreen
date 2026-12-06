@@ -61,6 +61,14 @@ namespace ihs::vulkan {
  * The engine idles the device during shutdown while platform-view producers
  * may still be submitting; without this, that call races them.
  *
+ * vkQueueWaitIdle is the one call that does not hold the mutex for its whole
+ * duration. It lasts until the GPU has finished, and holding the mutex that
+ * long parks every other user of the queue. The trampoline submits a fence
+ * with no batches under the mutex, which signals once everything submitted
+ * before it has completed, and waits on the fence with the mutex released.
+ * It falls back to the driver's vkQueueWaitIdle under the mutex if the fence
+ * cannot be made or submitted, or with IVI_VK_QUEUE_IDLE=locked.
+ *
  * Calls on a queue that was never registered (or was unregistered) pass
  * through to the real proc without locking.
  */
