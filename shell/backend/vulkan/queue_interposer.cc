@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -40,6 +41,15 @@ std::mutex g_registry_mutex;
 std::unordered_map<VkQueue, QueueEntry>& Registry() {
   static auto* registry = new std::unordered_map<VkQueue, QueueEntry>();
   return *registry;
+}
+
+// The queue's registration, or a null mutex when it has none.
+QueueEntry LookupQueue(VkQueue queue) {
+  const std::lock_guard<std::mutex> lock(g_registry_mutex);
+  const auto& registry = Registry();
+  const auto it = registry.find(queue);
+  return it != registry.end() ? it->second
+                              : QueueEntry{VK_NULL_HANDLE, nullptr};
 }
 
 std::mutex* LookupQueueMutex(VkQueue queue) {
@@ -107,6 +117,14 @@ struct RealProcs {
       QueueInsertDebugUtilsLabelEXT{nullptr};
   std::atomic<PFN_vkDeviceWaitIdle> DeviceWaitIdle{nullptr};
   std::atomic<PFN_vkGetDeviceProcAddr> GetDeviceProcAddr{nullptr};
+  // For the queue idle that waits on a fence; see InterposedQueueWaitIdle.
+  // Resolved together when vkQueueWaitIdle is, and used only if all four are
+  // there. IdleSubmit is vkQueueSubmit, kept apart from QueueSubmit so it is
+  // set even when the engine only ever asks for vkQueueSubmit2.
+  std::atomic<PFN_vkQueueSubmit> IdleSubmit{nullptr};
+  std::atomic<PFN_vkCreateFence> CreateFence{nullptr};
+  std::atomic<PFN_vkWaitForFences> WaitForFences{nullptr};
+  std::atomic<PFN_vkDestroyFence> DestroyFence{nullptr};
 };
 
 RealProcs g_real;
@@ -146,9 +164,62 @@ InterposedQueueSubmit2KHR(VkQueue queue,
       queue, submitCount, pSubmits, fence);
 }
 
+// IVI_VK_QUEUE_IDLE=locked keeps the queue mutex across the driver's own
+// vkQueueWaitIdle, as before: a way back for a driver that mishandles a fence
+// submitted with no batches.
+bool IdleByFence() {
+  static const bool by_fence = [] {
+    const char* mode = std::getenv("IVI_VK_QUEUE_IDLE");
+    return mode == nullptr || std::strcmp(mode, "locked") != 0;
+  }();
+  return by_fence;
+}
+
+// vkQueueWaitIdle must be externally synchronized with every other use of the
+// queue, and it lasts until the GPU has finished: holding the queue mutex
+// across it parks every other user of the queue behind a full GPU idle. A
+// producer that idles the queue each frame (one with no acquire fence to wait
+// on instead) does that to the engine's submits every frame (#638).
+//
+// So the wait is taken out of the lock. A fence submitted with no batches
+// signals once every command earlier in the queue's submission order has
+// completed, which is what vkQueueWaitIdle waits for. Only that empty submit
+// touches the queue and needs the mutex; vkWaitForFences does not.
 VKAPI_ATTR VkResult VKAPI_CALL InterposedQueueWaitIdle(VkQueue queue) {
-  const QueueLock lock(queue);
-  return g_real.QueueWaitIdle.load(std::memory_order_relaxed)(queue);
+  const auto real_idle = g_real.QueueWaitIdle.load(std::memory_order_relaxed);
+  const QueueEntry entry = LookupQueue(queue);
+  if (entry.mutex == nullptr) {
+    return real_idle(queue);  // not ours to synchronize
+  }
+  const auto submit = g_real.IdleSubmit.load(std::memory_order_relaxed);
+  const auto create = g_real.CreateFence.load(std::memory_order_relaxed);
+  const auto wait = g_real.WaitForFences.load(std::memory_order_relaxed);
+  const auto destroy = g_real.DestroyFence.load(std::memory_order_relaxed);
+  VkFence fence = VK_NULL_HANDLE;
+  if (IdleByFence() && submit != nullptr && create != nullptr &&
+      wait != nullptr && destroy != nullptr) {
+    VkFenceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (create(entry.device, &info, nullptr, &fence) != VK_SUCCESS) {
+      fence = VK_NULL_HANDLE;
+    }
+  }
+  if (fence != VK_NULL_HANDLE) {
+    VkResult result;
+    {
+      const std::lock_guard<std::mutex> lock(*entry.mutex);
+      result = submit(queue, 0, nullptr, fence);
+    }
+    if (result == VK_SUCCESS) {
+      result = wait(entry.device, 1, &fence, VK_TRUE, UINT64_MAX);
+      destroy(entry.device, fence, nullptr);
+      return result;
+    }
+    // The fence was never submitted; idle the queue the driver's way.
+    destroy(entry.device, fence, nullptr);
+  }
+  const std::lock_guard<std::mutex> lock(*entry.mutex);
+  return real_idle(queue);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -215,6 +286,24 @@ PFN_vkVoidFunction InterposeQueueProc(const char* name,
                              std::memory_order_relaxed);
     return reinterpret_cast<PFN_vkVoidFunction>(InterposedQueueSubmit);
   }
+  if (std::strcmp(name, "vkQueueWaitIdle") == 0) {
+    g_real.QueueWaitIdle.store(reinterpret_cast<PFN_vkQueueWaitIdle>(real),
+                               std::memory_order_relaxed);
+    // What the fence-based idle needs, from the same resolver.
+    g_real.IdleSubmit.store(
+        reinterpret_cast<PFN_vkQueueSubmit>(resolve("vkQueueSubmit")),
+        std::memory_order_relaxed);
+    g_real.CreateFence.store(
+        reinterpret_cast<PFN_vkCreateFence>(resolve("vkCreateFence")),
+        std::memory_order_relaxed);
+    g_real.WaitForFences.store(
+        reinterpret_cast<PFN_vkWaitForFences>(resolve("vkWaitForFences")),
+        std::memory_order_relaxed);
+    g_real.DestroyFence.store(
+        reinterpret_cast<PFN_vkDestroyFence>(resolve("vkDestroyFence")),
+        std::memory_order_relaxed);
+    return reinterpret_cast<PFN_vkVoidFunction>(InterposedQueueWaitIdle);
+  }
   if (std::strcmp(name, "vkQueueSubmit2") == 0) {
     g_real.QueueSubmit2.store(reinterpret_cast<PFN_vkQueueSubmit2>(real),
                               std::memory_order_relaxed);
@@ -224,11 +313,6 @@ PFN_vkVoidFunction InterposeQueueProc(const char* name,
     g_real.QueueSubmit2KHR.store(reinterpret_cast<PFN_vkQueueSubmit2KHR>(real),
                                  std::memory_order_relaxed);
     return reinterpret_cast<PFN_vkVoidFunction>(InterposedQueueSubmit2KHR);
-  }
-  if (std::strcmp(name, "vkQueueWaitIdle") == 0) {
-    g_real.QueueWaitIdle.store(reinterpret_cast<PFN_vkQueueWaitIdle>(real),
-                               std::memory_order_relaxed);
-    return reinterpret_cast<PFN_vkVoidFunction>(InterposedQueueWaitIdle);
   }
   if (std::strcmp(name, "vkQueuePresentKHR") == 0) {
     g_real.QueuePresentKHR.store(reinterpret_cast<PFN_vkQueuePresentKHR>(real),

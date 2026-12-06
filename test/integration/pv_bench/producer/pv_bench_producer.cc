@@ -302,13 +302,80 @@ class BenchView {
     }
 
     running_.store(true, std::memory_order_release);
+    StartQueueIdler();
     thread_ = std::thread([this] { Run(); });
     return true;
   }
 
+  /*
+   * PV_BENCH_QUEUE_IDLE=1: idle the shell's Vulkan queue once a frame from a
+   * thread of our own, as a Vulkan producer does when it has no acquire fence
+   * to wait on instead (its renderer's flush-and-wait). The call goes through
+   * the resolver the shell hands plugins, so it is the shell's interposed
+   * vkQueueWaitIdle, on the queue the engine is submitting to. It measures
+   * what that costs the shell: run it against IVI_VK_QUEUE_IDLE=locked, which
+   * holds the queue lock for the whole idle.
+   *
+   * The handles are declared here rather than taken from vulkan.h, which this
+   * producer otherwise has no use for: both are dispatchable handles, which
+   * are pointers, and VkResult is an int.
+   */
+  using VoidFn = void (*)();
+  using GetInstanceProcAddrFn = VoidFn (*)(void* instance, const char* name);
+  using QueueWaitIdleFn = int (*)(void* queue);
+
+  void StartQueueIdler() {
+    const char* env = ::getenv("PV_BENCH_QUEUE_IDLE");
+    if (env == nullptr || env[0] == '0' || env[0] == '\0') {
+      return;
+    }
+    IhsVulkanContext vk{};
+    vk.struct_size = sizeof(vk);
+    if (ihs_pv_vulkan_context(&vk) != IHS_PV_OK || vk.queue == nullptr ||
+        vk.get_instance_proc_addr == nullptr) {
+      Log("PV_BENCH_QUEUE_IDLE: no Vulkan context from this backend; ignored");
+      return;
+    }
+    const auto gipa =
+        reinterpret_cast<GetInstanceProcAddrFn>(vk.get_instance_proc_addr);
+    const auto idle =
+        reinterpret_cast<QueueWaitIdleFn>(gipa(vk.instance, "vkQueueWaitIdle"));
+    if (idle == nullptr) {
+      Log("PV_BENCH_QUEUE_IDLE: vkQueueWaitIdle did not resolve; ignored");
+      return;
+    }
+    Log("PV_BENCH_QUEUE_IDLE: idling the shell's queue once a frame");
+    idler_ = std::thread([this, idle, queue = vk.queue] {
+      auto next = std::chrono::steady_clock::now();
+      while (running_.load(std::memory_order_acquire)) {
+        next += kFramePeriod;
+        const auto began = std::chrono::steady_clock::now();
+        const int result = idle(queue);
+        const auto ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - began)
+                .count());
+        idles_.fetch_add(1, std::memory_order_relaxed);
+        idle_ns_.fetch_add(ns, std::memory_order_relaxed);
+        uint64_t worst = idle_max_ns_.load(std::memory_order_relaxed);
+        while (ns > worst && !idle_max_ns_.compare_exchange_weak(
+                                 worst, ns, std::memory_order_relaxed)) {
+        }
+        if (result != 0) {
+          idle_errors_.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::this_thread::sleep_until(next);
+      }
+    });
+  }
+
   void Stop() {
-    if (running_.exchange(false, std::memory_order_acq_rel) &&
-        thread_.joinable()) {
+    const bool was_running =
+        running_.exchange(false, std::memory_order_acq_rel);
+    if (idler_.joinable()) {
+      idler_.join();
+    }
+    if (was_running && thread_.joinable()) {
       thread_.join();
     }
     for (Slot& s : slots_) {
@@ -812,6 +879,20 @@ class BenchView {
             static_cast<unsigned long long>(window_timeouts),
             static_cast<unsigned long long>(
                 submitted_.load(std::memory_order_relaxed)));
+        if (idler_.joinable()) {
+          const uint64_t n = idles_.exchange(0, std::memory_order_relaxed);
+          const uint64_t total =
+              idle_ns_.exchange(0, std::memory_order_relaxed);
+          const uint64_t worst =
+              idle_max_ns_.exchange(0, std::memory_order_relaxed);
+          Log("%.1f queue idles/s, mean %.2f ms, longest %.2f ms, %llu failed",
+              static_cast<double>(n) / secs,
+              n ? static_cast<double>(total) / static_cast<double>(n) / 1e6
+                : 0.0,
+              static_cast<double>(worst) / 1e6,
+              static_cast<unsigned long long>(
+                  idle_errors_.load(std::memory_order_relaxed)));
+        }
         window = now;
         window_frames = 0;
         window_wait_ns = 0;
@@ -840,6 +921,13 @@ class BenchView {
   gbm_device* gbm_ = nullptr;
   std::vector<Slot> slots_;
   std::thread thread_;
+  // PV_BENCH_QUEUE_IDLE: the thread idling the shell's queue, and what it has
+  // seen since the last report.
+  std::thread idler_;
+  std::atomic<uint64_t> idles_{0};
+  std::atomic<uint64_t> idle_ns_{0};
+  std::atomic<uint64_t> idle_max_ns_{0};
+  std::atomic<uint64_t> idle_errors_{0};
   std::atomic<bool> running_{false};
   std::atomic<bool> suspended_{false};
   std::atomic<uint64_t> submitted_{0};
