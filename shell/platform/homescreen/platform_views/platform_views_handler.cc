@@ -197,8 +197,18 @@ void PlatformViewsHandler::HandleMethodCall(
     std::vector<uint8_t> params_storage;
     if (const auto req = ParseCreateRequest(arguments, params_storage);
         !req.view_type.empty() && registry_->HasFactory(req.view_type)) {
-      registry_->CreateViaFactory(req);
-      result->Success(flutter::EncodableValue(req.id));
+      bool created = false;
+      registry_->CreateViaFactory(req, &created);
+      if (created) {
+        result->Success(flutter::EncodableValue(req.id));
+      } else {
+        // The factory refused (no grant it could honor, say): tell the app,
+        // which otherwise waits on a view that never attaches.
+        result->Error("create_failed",
+                      "The platform-view factory for '" + req.view_type +
+                          "' refused to create the view; the shell log says "
+                          "why");
+      }
     } else {
 #if ENABLE_PLUGINS
       PluginsAoiPlatformViewCreate(engine_, engine_->flutter_asset_directory,

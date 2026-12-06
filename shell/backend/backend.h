@@ -198,6 +198,16 @@ class Backend {
   [[nodiscard]] virtual uint64_t GetKmsDevice() const { return 0; }
 
   /**
+   * @brief The dev_t of the device a Wayland compositor prefers buffers on
+   *        (linux-dmabuf feedback's main_device, v4+), or 0 when it has not
+   *        said or this backend is not a Wayland client.
+   *
+   * The platform-view host's next fallback after GetKmsDevice, for a Wayland
+   * backend whose context cannot name its GPU.
+   */
+  [[nodiscard]] virtual uint64_t GetCompositorDevice() const { return 0; }
+
+  /**
    * @brief How long before each vblank this backend takes platform views'
    *        newest frames for the next refresh, or 0 when it cannot say.
    *

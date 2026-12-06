@@ -26,7 +26,8 @@
  *   0. The plugin asks which surface kinds the active backend can grant
  *      (ihs_pv_query_capabilities) and picks its render strategy. The available
  *      set is backend-dependent and is offered from what the active backend
- *      exposes: SOFTWARE_SHM always, TEXTURE_DMABUF_IMPORT when there is a
+ *      exposes: SOFTWARE_SHM wherever the host has a device to allocate its
+ *      buffers on (nearly always), TEXTURE_DMABUF_IMPORT when there is a
  *      Vulkan or EGL context, DRM_PLANE only when that EGL context also has a
  *      GBM device (see the kind matrix in
  *      docs/PLATFORM_VIEW_NEGOTIATION.md). Only SOFTWARE_SHM is universal, so
@@ -292,7 +293,8 @@ typedef enum IhsPvResult {
  * clients as linux-dmabuf feedback's main_device) -- or 0 when the backend
  * cannot tell. When its Vulkan or EGL context cannot name the GPU's node, a
  * DRM backend reports the render node of the KMS device it displays on, if
- * that has one. Added in 1.14; written only when @struct_size covers it.
+ * that has one, and a Wayland backend that of the compositor's main_device.
+ * Added in 1.14; written only when @struct_size covers it.
  *
  * @latch_lead_ns is how long before each vblank the shell takes a view's
  * newest submitted frame for the next refresh, or 0 when it cannot say. On

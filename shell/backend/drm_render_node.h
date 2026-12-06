@@ -57,4 +57,31 @@ inline uint64_t Of(const uint64_t dev) {
   return node;
 }
 
+// The lowest-numbered render node in /dev/dri, as a dev_t, or 0 when there is
+// none: a guess for when nothing names the GPU, the same one the wayland-egl
+// backend makes when EGL will not say. On a single-GPU system it is the GPU.
+inline uint64_t First() {
+  DIR* const d = ::opendir("/dev/dri");
+  if (d == nullptr) {
+    return 0;
+  }
+  std::string best;
+  while (const dirent* e = ::readdir(d)) {
+    if (std::strncmp(e->d_name, "renderD", 7) != 0) {
+      continue;
+    }
+    // renderD128 sorts before renderD129; the names are all one length.
+    if (best.empty() || std::strcmp(e->d_name, best.c_str()) < 0) {
+      best = e->d_name;
+    }
+  }
+  ::closedir(d);
+  struct stat st{};
+  if (best.empty() || ::stat(("/dev/dri/" + best).c_str(), &st) != 0 ||
+      !S_ISCHR(st.st_mode)) {
+    return 0;
+  }
+  return static_cast<uint64_t>(st.st_rdev);
+}
+
 }  // namespace drm_render_node

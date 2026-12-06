@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -97,4 +98,15 @@ TEST(DrmRenderNode, ARenderNodeIsItsOwn) {
 TEST(DrmRenderNode, NoneForNonDrm) {
   EXPECT_EQ(drm_render_node::Of(0), 0U);
   EXPECT_EQ(drm_render_node::Of(DevOf("/dev/null")), 0U);
+}
+
+// First() is the lowest-numbered render node, or none when there is none.
+TEST(DrmRenderNode, FirstIsTheLowestRenderNode) {
+  std::vector<std::string> nodes = Nodes("renderD");
+  if (nodes.empty()) {
+    EXPECT_EQ(drm_render_node::First(), 0u);
+    return;
+  }
+  std::sort(nodes.begin(), nodes.end());
+  EXPECT_EQ(drm_render_node::First(), DevOf(nodes.front()));
 }

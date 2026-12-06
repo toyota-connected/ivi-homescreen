@@ -2678,10 +2678,54 @@ uint64_t VulkanRenderDevice(const BackendVulkanContext& vk) {
 bool SamplesImageLayers();
 bool SamplesVkImageLayers();
 
+// The backend's own GBM device, when it has one (drm-kms-egl, and wayland-egl
+// when it opened an allocator), or null.
+void* BackendGbmDevice(void* user_data) {
+#if IVI_HAVE_EGL
+  if (Backend* backend = BackendOf(user_data); backend != nullptr) {
+    BackendEglContext egl{};
+    if (backend->GetEglContext(&egl)) {
+      return egl.gbm_device;
+    }
+  }
+#else
+  (void)user_data;
+#endif
+  return nullptr;
+}
+
+// Where SOFTWARE_SHM buffers are allocated: GBM on @p render_device, else on
+// the backend's GBM device (*gbm), else on the first render node there is --
+// the guess wayland-egl makes for its own allocator, and the only one left to
+// a Vulkan backend whose driver cannot name its GPU (no
+// VK_EXT_physical_device_drm) on a compositor that sends no main_device.
+// Returns the render node to allocate on, 0 with *gbm set to use the
+// backend's, or 0 with *gbm null when there is nowhere to allocate.
+uint64_t ShmDevice(void* user_data, const uint64_t render_device, void** gbm) {
+  *gbm = nullptr;
+  if (render_device != 0) {
+    return render_device;
+  }
+  *gbm = BackendGbmDevice(user_data);
+  if (*gbm != nullptr) {
+    return 0;
+  }
+  const uint64_t guess = drm_render_node::First();
+  if (guess != 0) {
+    static std::once_flag warned;
+    std::call_once(warned, [guess] {
+      ihs::log::warn(
+          "[ihs_pv] no render node named for SOFTWARE_SHM; using the first "
+          "one, {}:{}",
+          major(guess), minor(guess));
+    });
+  }
+  return guess;
+}
+
 int HostQueryCapabilities(void* user_data, IhsPvCapabilities* out) {
   out->backend_key = "";
-  out->kinds =
-      IHS_PV_KIND_SOFTWARE_SHM;  // the universal floor is always offered
+  out->kinds = 0;
   Backend* backend = BackendOf(user_data);
   uint64_t render_device = 0;
   if (backend != nullptr) {
@@ -2753,6 +2797,20 @@ int HostQueryCapabilities(void* user_data, IhsPvCapabilities* out) {
         (out->kinds & IHS_PV_KIND_TEXTURE_DMABUF_IMPORT) != 0U) {
       render_device = drm_render_node::Of(backend->GetKmsDevice());
     }
+    // Nor a KMS device (a Wayland client): the device the compositor prefers
+    // buffers on, when its dma-buf feedback names one.
+    if (render_device == 0 &&
+        (out->kinds & IHS_PV_KIND_TEXTURE_DMABUF_IMPORT) != 0U) {
+      render_device = drm_render_node::Of(backend->GetCompositorDevice());
+    }
+  }
+  // SOFTWARE_SHM is the floor every producer can fall back to, but its buffers
+  // come from GBM. Offer it only when there is a device to allocate them on,
+  // so a producer learns that here rather than from a refused grant.
+  void* shm_gbm = nullptr;
+  if (ShmDevice(user_data, render_device, &shm_gbm) != 0 ||
+      shm_gbm != nullptr) {
+    out->kinds |= IHS_PV_KIND_SOFTWARE_SHM;
   }
   // Added in 1.14: a caller built against an older header has no room for it.
   if (out->struct_size >=
@@ -2896,23 +2954,16 @@ int HostGrant(void* user_data,
       IhsPvCapabilities caps{};
       caps.struct_size = sizeof(caps);
       HostQueryCapabilities(user_data, &caps);
-      // With no render node, the backend's own GBM device, if it has one.
       void* backend_gbm = nullptr;
-#if IVI_HAVE_EGL
-      if (Backend* backend = BackendOf(user_data); backend != nullptr) {
-        BackendEglContext egl{};
-        if (backend->GetEglContext(&egl)) {
-          backend_gbm = egl.gbm_device;
-        }
-      }
-#endif
-      slots = ShmSlots::Allocate(caps.render_device, backend_gbm, v->shm_width,
+      const uint64_t shm_device =
+          ShmDevice(user_data, caps.render_device, &backend_gbm);
+      slots = ShmSlots::Allocate(shm_device, backend_gbm, v->shm_width,
                                  v->shm_height, format->fourcc);
       if (slots == nullptr) {
         ihs::log::warn(
             "[ihs_pv] SOFTWARE_SHM grant refused: no {}x{} buffers on render "
             "device {:#x}{}",
-            v->shm_width, v->shm_height, caps.render_device,
+            v->shm_width, v->shm_height, shm_device,
             backend_gbm != nullptr ? " or the backend's GBM device" : "");
         return IHS_PV_ERR_UNSUPPORTED;
       }
