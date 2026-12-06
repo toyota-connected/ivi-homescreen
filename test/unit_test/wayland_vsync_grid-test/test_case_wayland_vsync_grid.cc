@@ -61,6 +61,15 @@ class WaylandVsyncGrid : public ::testing::Test {
     vsync_.OnPresented(at, kPeriod, 0, 0, &fb);
   }
 
+  // A commit whose views were taken at `take` is shown at `at`, on a refresh
+  // of `period`.
+  void PresentTaken(uint64_t take, uint64_t at, uint32_t period = kPeriod) {
+    now_ = at;
+    ivi::WpFeedbackHandler fb(&vsync_);
+    fb.take_ns_.store(take);
+    vsync_.OnPresented(at, period, 0, 0, &fb);
+  }
+
   // The engine asks for a frame at `at`; true when it was answered at once.
   bool Request(uint64_t at) {
     now_ = at;
@@ -368,4 +377,48 @@ TEST_F(WaylandVsyncGrid, OffTheGridThePhaseDoesNotApply) {
   vsync_.SetGridPacing(true);
   Present(kVblank);  // the grid starts with the first refresh period
   EXPECT_EQ(vsync_.PaceHandOutPhaseNs(), -5 * kMs);
+}
+
+TEST_F(WaylandVsyncGrid, NoTakeToDisplayBeforeATakeIsPresented) {
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), 0U);
+  Present(kVblank);  // a commit that took no view's frame
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), 0U);
+}
+
+TEST_F(WaylandVsyncGrid, TheFramesEarliestTakeWaitsForItsCommit) {
+  vsync_.NoteLatch(kVblank + 3 * kMs);
+  vsync_.NoteLatch(kVblank + 5 * kMs);  // another view, same frame
+  EXPECT_EQ(vsync_.PendingTakeNsForTest(), kVblank + 3 * kMs);
+  vsync_.BindLatch(0);  // no feedback for this commit: the take is dropped
+  EXPECT_EQ(vsync_.PendingTakeNsForTest(), 0U);
+  vsync_.NoteLatch(kVblank + kPeriod + 4 * kMs);
+  EXPECT_EQ(vsync_.PendingTakeNsForTest(), kVblank + kPeriod + 4 * kMs)
+      << "the next frame's take starts over";
+}
+
+TEST_F(WaylandVsyncGrid, TakeToDisplayIsTheMedianOfPresentedTakes) {
+  // Taken 3 ms after a vblank and shown on the next: 13.7 ms.
+  const uint64_t one = kPeriod - 3 * kMs;
+  // Shown a refresh later, as a nested host may: 30.3 ms.
+  const uint64_t two = 2 * kPeriod - 3 * kMs;
+  PresentTaken(kVblank + 3 * kMs, kVblank + kPeriod);
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), one);
+  PresentTaken(kVblank + kPeriod + 3 * kMs, kVblank + 3 * kPeriod);
+  PresentTaken(kVblank + 3 * kPeriod + 3 * kMs, kVblank + 5 * kPeriod);
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), two) << "most frames take two refreshes";
+  // One odd frame does not move it.
+  PresentTaken(kVblank + 5 * kPeriod + 3 * kMs, kVblank + 6 * kPeriod);
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), two);
+}
+
+TEST_F(WaylandVsyncGrid, ANewRefreshPeriodStartsTakeToDisplayOver) {
+  PresentTaken(kVblank + 3 * kMs, kVblank + 2 * kPeriod);
+  PresentTaken(kVblank + 2 * kPeriod + 3 * kMs, kVblank + 4 * kPeriod);
+  ASSERT_EQ(vsync_.LatchToDisplayNs(), 2 * kPeriod - 3 * kMs);
+  constexpr uint32_t k30Hz = 33'333'333;
+  // The period is the one the host reported with this presentation, so the
+  // first sample on the new mode is the only one.
+  PresentTaken(kVblank + 4 * kPeriod + 3 * kMs, kVblank + 4 * kPeriod + k30Hz,
+               k30Hz);
+  EXPECT_EQ(vsync_.LatchToDisplayNs(), k30Hz - 3 * kMs);
 }

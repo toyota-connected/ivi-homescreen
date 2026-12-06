@@ -1378,6 +1378,11 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
 #if BUILD_HUD
   MaybeRenderHud(layers, count);
 #endif
+  // The views were taken above, after the feedback was minted: tie the take to
+  // this commit before the swap makes it.
+  if (vsync_ != nullptr) {
+    vsync_->BindLatch(feedback);
+  }
   const bool swapped = SwapBuffers();
   FinishPresentation(feedback, swapped);
   return swapped && ok;

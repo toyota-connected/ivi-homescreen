@@ -2823,6 +2823,12 @@ int HostQueryCapabilities(void* user_data, IhsPvCapabilities* out) {
                               sizeof(out->latch_lead_ns)) {
     out->latch_lead_ns = backend->PlatformViewLatchLeadNs();
   }
+  // Added in 1.25, under the same rule.
+  if (backend != nullptr &&
+      out->struct_size >= offsetof(IhsPvCapabilities, latch_to_display_ns) +
+                              sizeof(out->latch_to_display_ns)) {
+    out->latch_to_display_ns = backend->PlatformViewLatchToDisplayNs();
+  }
   // Name the formats behind the dma-buf kinds. Only when one was actually
   // offered: advertising formats for a capability the backend does not have
   // would hand a plugin a format it can never submit.

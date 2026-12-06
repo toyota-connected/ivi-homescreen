@@ -108,6 +108,12 @@ class WaylandVulkanBackend final : public Backend {
     return vsync_ != nullptr ? vsync_->LatchLeadNs() : 0;
   }
 
+  /// From the host's presentation feedback for commits that took views'
+  /// frames; see WaylandVsyncProvider::LatchToDisplayNs.
+  [[nodiscard]] uint32_t PlatformViewLatchToDisplayNs() const override {
+    return vsync_ != nullptr ? vsync_->LatchToDisplayNs() : 0;
+  }
+
   /// The compositor's dma-buf feedback main_device (v4+), or 0 without one.
   [[nodiscard]] uint64_t GetCompositorDevice() const override {
     std::lock_guard<std::mutex> lock(fb_mu_);

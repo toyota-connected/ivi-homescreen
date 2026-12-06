@@ -311,6 +311,17 @@ typedef enum IhsPvResult {
  * own thread posts the query with ihs_pv_post_platform_task and hands the
  * value across. It describes the backend's primary output. Added in 1.23;
  * written only when @struct_size covers it.
+ *
+ * @latch_to_display_ns is how long a view's frame takes from that moment, when
+ * the shell takes it, to being shown, as the host compositor reports the
+ * shell's frames shown: the median over the last 32 presented frames that
+ * took a view's frame. It is what the latch lead does not say. A nested
+ * Wayland shell's frame can be shown a refresh after the vblank the lead aims
+ * at, when the host composites it a refresh later, and this includes that.
+ * It is 0 until such a frame has been presented, and 0 on backends that do not
+ * measure it (only the Wayland backends do). It changes as the host's timing
+ * does; query it as for @latch_lead_ns. Added in 1.25; written only when
+ * @struct_size covers it.
  */
 typedef struct IhsPvCapabilities {
   size_t struct_size;
@@ -320,8 +331,9 @@ typedef struct IhsPvCapabilities {
   uint8_t reserved[3];   /* pad; must be 0 */
   const IhsFormatModifier* formats;
   size_t format_count;
-  uint64_t render_device; /* dev_t; 0 when unknown (1.14) */
-  uint32_t latch_lead_ns; /* before the vblank; 0 when unknown (1.23) */
+  uint64_t render_device;       /* dev_t; 0 when unknown (1.14) */
+  uint32_t latch_lead_ns;       /* before the vblank; 0 when unknown (1.23) */
+  uint32_t latch_to_display_ns; /* take to shown; 0 when unknown (1.25) */
 } IhsPvCapabilities;
 
 /*

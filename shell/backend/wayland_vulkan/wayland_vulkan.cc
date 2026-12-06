@@ -2842,6 +2842,11 @@ bool WaylandVulkanBackend::PresentLayersImpl(const FlutterLayer** layers,
   // Mint wp_presentation_feedback before the commit baked into
   // vkQueuePresentKHR. See PresentCallback for rationale.
   const uint64_t feedback = RequestPresentationFeedback();
+  // The views were taken when the frame was composited, before this: tie the
+  // take to this commit.
+  if (vsync_ != nullptr) {
+    vsync_->BindLatch(feedback);
+  }
   // Likewise the pacing callback the next frame waits on.
   ArmFrameCallback(wl_surface_.load(std::memory_order_acquire));
   VkResult result;
@@ -3931,6 +3936,10 @@ bool WaylandVulkanBackend::PresentLayersDmabuf(const FlutterLayer** layers,
   frame_acquire_waits_.clear();
 
   const uint64_t feedback = RequestPresentationFeedback();
+  // The views were taken when the frame was composited, before this.
+  if (vsync_ != nullptr) {
+    vsync_->BindLatch(feedback);
+  }
 
   wl_surface* surface = wl_surface_.load(std::memory_order_acquire);
   // Arm the pacing callback for this commit, so the next frame's present waits

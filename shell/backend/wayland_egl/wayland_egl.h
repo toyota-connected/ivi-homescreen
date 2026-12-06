@@ -172,6 +172,12 @@ class WaylandEglBackend : public Egl, public Backend {
     return vsync_ != nullptr ? vsync_->LatchLeadNs() : 0;
   }
 
+  /// From the host's presentation feedback for commits that took views'
+  /// frames; see WaylandVsyncProvider::LatchToDisplayNs.
+  [[nodiscard]] uint32_t PlatformViewLatchToDisplayNs() const override {
+    return vsync_ != nullptr ? vsync_->LatchToDisplayNs() : 0;
+  }
+
   /**
    * @brief Stash the engine handle for the wp_presentation_feedback
    * path. Captured atomically because dispatch may read it from a

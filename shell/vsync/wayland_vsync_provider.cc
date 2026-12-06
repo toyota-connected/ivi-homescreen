@@ -206,6 +206,12 @@ void WaylandVsyncProvider::SetGridDepth(const size_t depth) {
 }
 
 void WaylandVsyncProvider::NoteLatch(const uint64_t take_ns) {
+  // The frame's earliest take waits for BindLatch, which ties it to the
+  // commit that shows it. Several views may be taken in one frame, on
+  // several rasterizer threads; the first is the one a producer aims at.
+  uint64_t none = 0;
+  pending_take_ns_.compare_exchange_strong(none, take_ns,
+                                           std::memory_order_acq_rel);
   static const bool disabled = [] {
     const char* env = std::getenv("IVI_WL_LATCH_LEAD");
     return env != nullptr && std::string_view(env) == "0";
@@ -235,6 +241,65 @@ void WaylandVsyncProvider::NoteLatch(const uint64_t take_ns) {
       (cur == 0 || lead >= cur) ? lead : cur - (cur - lead) / kLatchLeadDecay;
   latch_lead_ns_.store(static_cast<uint32_t>(std::min<uint64_t>(next, period)),
                        std::memory_order_release);
+}
+
+void WaylandVsyncProvider::BindLatch(const uint64_t serial) {
+  const uint64_t take_ns =
+      pending_take_ns_.exchange(0, std::memory_order_acq_rel);
+  if (serial == 0 || take_ns == 0) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(feedback_mu_);
+  for (const auto& fb : feedback_in_flight_) {
+    if (fb->serial_ == serial) {
+      fb->take_ns_.store(take_ns, std::memory_order_release);
+      return;
+    }
+  }
+}
+
+void WaylandVsyncProvider::RecordLatchToDisplay(const uint64_t sample_ns) {
+  // A second or more is no frame's latency: a clock step, or a host that held
+  // the window while it was hidden.
+  if (sample_ns == 0 || sample_ns >= 1'000'000'000ULL) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(latch_display_mu_);
+  const uint64_t period = PeriodNs();
+  if (period != latch_display_period_ns_) {
+    // A new mode: what was measured no longer holds.
+    latch_display_period_ns_ = period;
+    latch_display_count_ = 0;
+    latch_display_next_ = 0;
+  }
+  latch_display_samples_[latch_display_next_] =
+      static_cast<uint32_t>(sample_ns);
+  latch_display_next_ = (latch_display_next_ + 1) % kLatchToDisplaySamples;
+  latch_display_count_ =
+      std::min(latch_display_count_ + 1, kLatchToDisplaySamples);
+  // The median: steady across the odd late commit, and it moves when the
+  // host's timing really changes.
+  std::array<uint32_t, kLatchToDisplaySamples> sorted = latch_display_samples_;
+  const auto end =
+      sorted.begin() + static_cast<std::ptrdiff_t>(latch_display_count_);
+  const auto mid =
+      sorted.begin() + static_cast<std::ptrdiff_t>(latch_display_count_ / 2);
+  std::nth_element(sorted.begin(), mid, end);
+  latch_to_display_ns_.store(*mid, std::memory_order_release);
+
+  // With IVI_VSYNC_PROFILE, both figures a producer is given, every 60
+  // samples: what it aims at, and how long its frames really take.
+  static const bool profile =
+      profiling::FrameProfile::Enabled("IVI_VSYNC_PROFILE");
+  if (profile && ++latch_display_logged_ % 60 == 0) {
+    ihs::log::info(
+        "[WaylandVsync] latch lead {:.2f} ms, take to display {:.2f} ms "
+        "(median of {}, period {:.2f} ms)",
+        static_cast<double>(latch_lead_ns_.load(std::memory_order_acquire)) /
+            1e6,
+        static_cast<double>(*mid) / 1e6, latch_display_count_,
+        static_cast<double>(period) / 1e6);
+  }
 }
 
 // SetEngine + SubmitBaton are inherited from IVsyncProvider (the shared
@@ -335,6 +400,10 @@ void WaylandVsyncProvider::OnPresented(const uint64_t present_ns,
   // fb.
   const uint64_t cutoff_ns = fb->cutoff_ns_;
   const uint64_t serial = fb->serial_;
+  const uint64_t take_ns = fb->take_ns_.load(std::memory_order_acquire);
+  if (take_ns != 0 && present_ns > take_ns) {
+    RecordLatchToDisplay(present_ns - take_ns);
+  }
   RetireFeedback(
       fb);  // clears feedback_pending_ once the last feedback retires
   // Motion-to-photon: this scanout timestamp closes out the input events this
@@ -400,6 +469,13 @@ void WaylandVsyncProvider::Stop() {
     latch_period_ns_ = 0;
   }
   latch_lead_ns_.store(0, std::memory_order_release);
+  pending_take_ns_.store(0, std::memory_order_release);
+  {
+    const std::lock_guard<std::mutex> lock(latch_display_mu_);
+    latch_display_count_ = 0;
+    latch_display_next_ = 0;
+  }
+  latch_to_display_ns_.store(0, std::memory_order_release);
 
   // Base drops the parked baton, clears engine/runner, and logs the session
   // cadence summary.
