@@ -292,13 +292,24 @@ bool FlutterDesktopMessengerSendWithReply(FlutterDesktopMessengerRef messenger,
     return message_result == kSuccess;
   }
 
-  // Off the platform thread: post, and wait for the result -- but not past
-  // teardown.  ~FlutterView detaches the engine before it stops the engine;
-  // from then on the platform thread is busy tearing down and may never run
-  // the post, and a caller blocked here (a GStreamer bus thread holding a
-  // plugin lock, say) stalls everything waiting on it in turn.
+  // Off the platform thread: post.  The posted task owns copies of the
+  // channel and the message, so a send that wants no reply (an EventSink's
+  // events, for one) returns as soon as it is posted.  Waiting for it here
+  // deadlocks whenever the platform thread is itself waiting on the sender:
+  // a plugin that holds a lock while it sends, and whose platform-thread
+  // handler takes that lock (video_player_linux's event stream cancel at
+  // dispose), or a streaming thread that sends while the platform thread
+  // stops its pipeline.  The posts run in order on the platform thread, so
+  // the messages keep their order.
   auto f = PostMessengerSendWithReply(messenger, engine, channel, message,
                                       message_size, reply, user_data);
+  if (reply == nullptr) {
+    return true;
+  }
+  // A reply was asked for: wait for the result -- but not past teardown.
+  // ~FlutterView detaches the engine before it stops the engine; from then
+  // on the platform thread is busy tearing down and may never run the post,
+  // and a caller blocked here stalls everything waiting on it in turn.
   return WaitForPostedSend(
       f,
       [messenger] {
