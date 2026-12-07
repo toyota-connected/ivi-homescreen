@@ -24,9 +24,8 @@
 
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -95,32 +94,31 @@ enum Mode {
 
 extension on Mode {
   String get label => switch (this) {
-        Mode.keyDown => 'Key down event',
-        Mode.keyUp => 'Key up event',
-        Mode.keyRepeat => 'Key repeat event',
-        Mode.modShift => 'Shift modifier seen',
-        Mode.modCtrl => 'Ctrl modifier seen',
-        Mode.modAlt => 'Alt modifier seen',
-        Mode.modCapsLock => 'Caps Lock modifier seen',
-        Mode.modNumLock => 'Num Lock modifier seen',
-        Mode.modLogo => 'Logo / Meta modifier seen',
-        Mode.letterTyped => 'Printable ASCII letter typed',
-        Mode.nonAsciiTyped => 'Non-ASCII character typed',
-        Mode.backspace => 'Backspace deleted a character',
-        Mode.deleteKey => 'Delete removed a character',
-        Mode.arrowLeftRight => 'Left/Right arrow moved cursor',
-        Mode.arrowUpDownAcrossLines =>
-          'Up/Down arrow moved cursor across lines',
-        Mode.homeEnd => 'Home/End moved cursor',
-        Mode.pageUpDown => 'Page Up / Page Down received',
-        Mode.functionKey => 'Function key (F1..F24) received',
-        Mode.tabKey => 'Tab key received',
-        Mode.escapeKey => 'Escape key received',
-        Mode.enterAction => 'Enter triggered TextInputAction',
-        Mode.multilineNewline => 'Enter inserted newline (multiline)',
-        Mode.shiftSelection => 'Shift+Arrow extended selection',
-        Mode.ctrlShortcut => 'Ctrl+letter shortcut intercepted',
-      };
+    Mode.keyDown => 'Key down event',
+    Mode.keyUp => 'Key up event',
+    Mode.keyRepeat => 'Key repeat event',
+    Mode.modShift => 'Shift modifier seen',
+    Mode.modCtrl => 'Ctrl modifier seen',
+    Mode.modAlt => 'Alt modifier seen',
+    Mode.modCapsLock => 'Caps Lock modifier seen',
+    Mode.modNumLock => 'Num Lock modifier seen',
+    Mode.modLogo => 'Logo / Meta modifier seen',
+    Mode.letterTyped => 'Printable ASCII letter typed',
+    Mode.nonAsciiTyped => 'Non-ASCII character typed',
+    Mode.backspace => 'Backspace deleted a character',
+    Mode.deleteKey => 'Delete removed a character',
+    Mode.arrowLeftRight => 'Left/Right arrow moved cursor',
+    Mode.arrowUpDownAcrossLines => 'Up/Down arrow moved cursor across lines',
+    Mode.homeEnd => 'Home/End moved cursor',
+    Mode.pageUpDown => 'Page Up / Page Down received',
+    Mode.functionKey => 'Function key (F1..F24) received',
+    Mode.tabKey => 'Tab key received',
+    Mode.escapeKey => 'Escape key received',
+    Mode.enterAction => 'Enter triggered TextInputAction',
+    Mode.multilineNewline => 'Enter inserted newline (multiline)',
+    Mode.shiftSelection => 'Shift+Arrow extended selection',
+    Mode.ctrlShortcut => 'Ctrl+letter shortcut intercepted',
+  };
 }
 
 class CoverageState extends ChangeNotifier {
@@ -143,15 +141,16 @@ class CoverageState extends ChangeNotifier {
 
   /// JSON summary suitable for CI assertion or logging.
   Map<String, dynamic> toJson() => {
-        'covered': _observed.map((m) => m.name).toList()..sort(),
-        'missing': Mode.values
+    'covered': _observed.map((m) => m.name).toList()..sort(),
+    'missing':
+        Mode.values
             .where((m) => !_observed.contains(m))
             .map((m) => m.name)
             .toList()
           ..sort(),
-        'total': Mode.values.length,
-        'coveredCount': _observed.length,
-      };
+    'total': Mode.values.length,
+    'coveredCount': _observed.length,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -170,8 +169,9 @@ class _HomeState extends State<_Home> {
   final List<_KeyEventRecord> _eventLog = <_KeyEventRecord>[];
   static const int _maxLogEntries = 32;
 
-  final TextEditingController _singleLineController =
-      TextEditingController(text: 'edit me');
+  final TextEditingController _singleLineController = TextEditingController(
+    text: 'edit me',
+  );
   final TextEditingController _multiLineController = TextEditingController(
     text: 'line one\nsecond line\nthird line with é and ö\nfinal line',
   );
@@ -309,8 +309,10 @@ class _HomeState extends State<_Home> {
 
     // Detect Up/Down by line change without text change.
     if (selection.isCollapsed && _previousMultiSelection.isCollapsed) {
-      final prevLine =
-          _lineOfOffset(_previousMulti, _previousMultiSelection.baseOffset);
+      final prevLine = _lineOfOffset(
+        _previousMulti,
+        _previousMultiSelection.baseOffset,
+      );
       final newLine = _lineOfOffset(text, selection.baseOffset);
       if (prevLine != newLine && text == _previousMulti) {
         _coverage.mark(Mode.arrowUpDownAcrossLines);
@@ -376,10 +378,7 @@ class _HomeState extends State<_Home> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    flex: 2,
-                    child: _LiveLogPanel(events: _eventLog),
-                  ),
+                  Expanded(flex: 2, child: _LiveLogPanel(events: _eventLog)),
                   const SizedBox(height: 12),
                   Expanded(
                     flex: 1,
@@ -393,10 +392,7 @@ class _HomeState extends State<_Home> {
               ),
             ),
             const SizedBox(width: 12),
-            Expanded(
-              flex: 2,
-              child: _ChecklistPanel(coverage: _coverage),
-            ),
+            Expanded(flex: 2, child: _ChecklistPanel(coverage: _coverage)),
           ],
         ),
       ),
@@ -416,11 +412,11 @@ class _KeyEventRecord {
   final DateTime timestamp;
 
   String get typeLabel => switch (event) {
-        KeyDownEvent _ => 'DOWN',
-        KeyUpEvent _ => 'UP  ',
-        KeyRepeatEvent _ => 'RPT ',
-        _ => '?   ',
-      };
+    KeyDownEvent _ => 'DOWN',
+    KeyUpEvent _ => 'UP  ',
+    KeyRepeatEvent _ => 'RPT ',
+    _ => '?   ',
+  };
 
   String get modifierString {
     final mods = HardwareKeyboard.instance;
@@ -457,15 +453,13 @@ class _LiveLogPanel extends StatelessWidget {
               itemBuilder: (context, i) {
                 final r = events[i];
                 final ev = r.event;
-                final char =
-                    (ev.character?.isNotEmpty ?? false) ? ev.character : '—';
+                final char = (ev.character?.isNotEmpty ?? false)
+                    ? ev.character
+                    : '—';
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: DefaultTextStyle.merge(
-                    style: const TextStyle(
-                      fontFamily: 'AppMono',
-                      fontSize: 12,
-                    ),
+                    style: const TextStyle(fontFamily: 'AppMono', fontSize: 12),
                     child: Text(
                       '${r.typeLabel}  '
                       'phys=0x${ev.physicalKey.usbHidUsage.toRadixString(16).padLeft(8, '0')}  '
@@ -614,7 +608,7 @@ class _Card extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.04),
+        color: Colors.white.withValues(alpha: 0.04),
         border: Border.all(color: Colors.white12),
         borderRadius: BorderRadius.circular(8),
       ),

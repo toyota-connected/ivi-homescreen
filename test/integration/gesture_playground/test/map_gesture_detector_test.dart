@@ -6,7 +6,6 @@
 import 'dart:math';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_playground/map_gesture_detector/_double_finger_gesture_recognizer.dart';
 import 'package:gesture_playground/map_gesture_detector/_pinch_gesture_recognizer.dart';
@@ -14,6 +13,7 @@ import 'package:gesture_playground/map_gesture_detector/_pitch_gesture_recognize
 import 'package:gesture_playground/map_gesture_detector/_rotate_gesture_detector.dart';
 import 'package:gesture_playground/map_gesture_detector/_scroll_gesture_recognizer.dart';
 import 'package:gesture_playground/map_gesture_detector/_three_finger_swipe_gesture_recognizer.dart';
+import 'package:material_ui/material_ui.dart';
 
 //Needs to be static so that all newly added pointers are unique.
 int nextPointer = 1813534;
@@ -48,10 +48,11 @@ void _threeFingerSwipeGestureRecognizerTests() {
         gestures: <Type, GestureRecognizerFactory>{
           ThreeFingerSwipeGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<
-                  ThreeFingerSwipeGestureRecognizer>(
-            () => recognizer,
-            (ThreeFingerSwipeGestureRecognizer instance) {},
-          ),
+                ThreeFingerSwipeGestureRecognizer
+              >(
+                () => recognizer,
+                (ThreeFingerSwipeGestureRecognizer instance) {},
+              ),
         },
         child: const SizedBox(width: 200, height: 200),
       ),
@@ -59,8 +60,9 @@ void _threeFingerSwipeGestureRecognizerTests() {
     return recognizer;
   }
 
-  testWidgets('arms on the third pointer and reports centroid delta',
-      (WidgetTester tester) async {
+  testWidgets('arms on the third pointer and reports centroid delta', (
+    WidgetTester tester,
+  ) async {
     final deltas = <Offset>[];
     final endPositions = <Offset>[];
     final recognizer = await pumpRecognizer(
@@ -186,53 +188,56 @@ class _TestDetectorState extends State<TestDetector> {
           if (widget.decoy)
             DecoyGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<DecoyGestureRecognizer>(
-              () => decoy = DecoyGestureRecognizer(),
-              (DecoyGestureRecognizer instance) {},
-            ),
+                  () => decoy = DecoyGestureRecognizer(),
+                  (DecoyGestureRecognizer instance) {},
+                ),
           if (widget.testRecognizer != null)
             TestDoubleFingerGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<
-                    TestDoubleFingerGestureRecognizer>(
-              () => test = widget.testRecognizer!(),
-              (TestDoubleFingerGestureRecognizer instance) {},
-            ),
+                  TestDoubleFingerGestureRecognizer
+                >(
+                  () => test = widget.testRecognizer!(),
+                  (TestDoubleFingerGestureRecognizer instance) {},
+                ),
           if (widget.tracker.scroll != null || widget.tracker.scrollEnd != null)
             ScrollGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<ScrollGestureRecognizer>(
-              () => scroll = ScrollGestureRecognizer(slop: widget.scrollSlop),
-              (ScrollGestureRecognizer instance) {
-                instance
-                  ..onScroll = widget.tracker.scroll
-                  ..onScrollEnd = widget.tracker.scrollEnd;
-              },
-            ),
+                  () =>
+                      scroll = ScrollGestureRecognizer(slop: widget.scrollSlop),
+                  (ScrollGestureRecognizer instance) {
+                    instance
+                      ..onScroll = widget.tracker.scroll
+                      ..onScrollEnd = widget.tracker.scrollEnd;
+                  },
+                ),
           if (widget.tracker.pinch != null)
             PinchGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<PinchGestureRecognizer>(
-              () => pinch = PinchGestureRecognizer(slop: widget.pinchSlop),
-              (PinchGestureRecognizer instance) {
-                instance.onPinch = widget.tracker.pinch;
-              },
-            ),
+                  () => pinch = PinchGestureRecognizer(slop: widget.pinchSlop),
+                  (PinchGestureRecognizer instance) {
+                    instance.onPinch = widget.tracker.pinch;
+                  },
+                ),
           if (widget.tracker.rotate != null)
             RotateGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<RotateGestureRecognizer>(
-              () => rotate = RotateGestureRecognizer(slop: widget.rotateSlop),
-              (RotateGestureRecognizer instance) {
-                instance.onRotate = widget.tracker.rotate;
-              },
-            ),
+                  () =>
+                      rotate = RotateGestureRecognizer(slop: widget.rotateSlop),
+                  (RotateGestureRecognizer instance) {
+                    instance.onRotate = widget.tracker.rotate;
+                  },
+                ),
           if (widget.tracker.pitch != null)
             PitchGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<PitchGestureRecognizer>(
-              () => pitch = PitchGestureRecognizer(
-                slop: widget.pitchSlop,
-                tolerance: widget.pitchTolerance,
-              ),
-              (PitchGestureRecognizer instance) {
-                instance.onPitch = widget.tracker.pitch;
-              },
-            ),
+                  () => pitch = PitchGestureRecognizer(
+                    slop: widget.pitchSlop,
+                    tolerance: widget.pitchTolerance,
+                  ),
+                  (PitchGestureRecognizer instance) {
+                    instance.onPitch = widget.tracker.pitch;
+                  },
+                ),
         },
       ),
     );
@@ -254,9 +259,9 @@ class DecoyGestureRecognizer extends DoubleFingerGestureRecognizer {
 
 class TestDoubleFingerGestureRecognizer extends DoubleFingerGestureRecognizer {
   TestDoubleFingerGestureRecognizer.loseMoreThanTwo()
-      : super(loseWhenMoreThanTwoPointers: true);
+    : super(loseWhenMoreThanTwoPointers: true);
   TestDoubleFingerGestureRecognizer.allowMoreThanTwo()
-      : super(loseWhenMoreThanTwoPointers: false);
+    : super(loseWhenMoreThanTwoPointers: false);
 
   final List<PointerState> states = [];
   final List<PointerCancelEvent> cancels = [];
@@ -331,7 +336,7 @@ class CallbackTracker {
     this.scroll = scroll ? (delta) => scrolls.add(ScrollCallback(delta)) : null;
     this.scrollEnd = scrollEnd
         ? (position, velocityEstimate) =>
-            scrollEnds.add(ScrollEndCallback(position, velocityEstimate))
+              scrollEnds.add(ScrollEndCallback(position, velocityEstimate))
         : null;
     this.pinch = pinch
         ? (center, scaleDelta) => pinches.add(PinchCallback(center, scaleDelta))
@@ -339,8 +344,9 @@ class CallbackTracker {
     this.pitch = pitch
         ? (verticalDelta) => pitches.add(PitchCallback(verticalDelta))
         : null;
-    this.rotate =
-        rotate ? (angleDelta) => rotates.add(RotateCallback(angleDelta)) : null;
+    this.rotate = rotate
+        ? (angleDelta) => rotates.add(RotateCallback(angleDelta))
+        : null;
   }
 
   final List<ScrollCallback> scrolls = [];
@@ -398,8 +404,9 @@ PointerSnapshot _generateSnapshot(Offset o1, Offset o2) {
 }
 
 void _doubleFingerGestureRecognizerTests() {
-  testWidgets('registers first and second pointer down',
-      (WidgetTester tester) async {
+  testWidgets('registers first and second pointer down', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -445,8 +452,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(twoFingerState.startSnapshot.second.localPosition == o2);
   });
 
-  testWidgets('third pointer is ignored by recognizer when configured',
-      (WidgetTester tester) async {
+  testWidgets('third pointer is ignored by recognizer when configured', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -469,8 +477,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('third pointer loses recognizer when configured',
-      (WidgetTester tester) async {
+  testWidgets('third pointer loses recognizer when configured', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -495,8 +504,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('manually losing pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('manually losing pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -516,8 +526,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.cancels.isEmpty);
     assert(key.testRecognizer.moves.isEmpty);
   });
-  testWidgets('externally losing pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('externally losing pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -539,8 +550,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('up event on pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('up event on pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -558,8 +570,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.cancels.isEmpty);
     assert(key.testRecognizer.moves.isEmpty);
   });
-  testWidgets('cancel event on pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('cancel event on pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -578,8 +591,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('manually losing first pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('manually losing first pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -602,8 +616,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('externally losing first pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('externally losing first pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -627,8 +642,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('up event on first pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('up event on first pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -648,8 +664,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.cancels.isEmpty);
     assert(key.testRecognizer.moves.isEmpty);
   });
-  testWidgets('cancel event on first pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('cancel event on first pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -669,8 +686,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.cancels.length == 1);
     assert(key.testRecognizer.moves.isEmpty);
   });
-  testWidgets('manually losing second pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('manually losing second pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -693,8 +711,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('externally losing second pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('externally losing second pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -717,8 +736,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.isEmpty);
   });
 
-  testWidgets('up event on second pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('up event on second pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -739,8 +759,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.cancels.isEmpty);
     assert(key.testRecognizer.moves.isEmpty);
   });
-  testWidgets('cancel event on second pointer cancels gesture',
-      (WidgetTester tester) async {
+  testWidgets('cancel event on second pointer cancels gesture', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -782,8 +803,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.length == 1);
   });
 
-  testWidgets('move event called for first pointer',
-      (WidgetTester tester) async {
+  testWidgets('move event called for first pointer', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -804,8 +826,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.length == 1);
   });
 
-  testWidgets('move event called for second pointer',
-      (WidgetTester tester) async {
+  testWidgets('move event called for second pointer', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -826,8 +849,9 @@ void _doubleFingerGestureRecognizerTests() {
     assert(key.testRecognizer.moves.length == 1);
   });
 
-  testWidgets('gesture does not restart until all pointers are removed',
-      (WidgetTester tester) async {
+  testWidgets('gesture does not restart until all pointers are removed', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     await tester.pumpWidget(
       TestDetector(
@@ -860,14 +884,18 @@ void _doubleFingerGestureRecognizerTests() {
   });
 
   test('snapshot distance calculation', () async {
-    final snapshot =
-        _generateSnapshot(const Offset(50, -50), const Offset(100, -100));
+    final snapshot = _generateSnapshot(
+      const Offset(50, -50),
+      const Offset(100, -100),
+    );
     final distance = sqrt(pow(50, 2) + pow(-50, 2));
     assert(snapshot.distance == distance);
   });
   test('snapshot center calculation', () async {
-    final snapshot =
-        _generateSnapshot(const Offset(50, -50), const Offset(100, -100));
+    final snapshot = _generateSnapshot(
+      const Offset(50, -50),
+      const Offset(100, -100),
+    );
     assert(snapshot.center == const Offset(75, -75));
   });
   test('snapshot angle calculation', () async {
@@ -889,8 +917,9 @@ void _pinchGestureRecognizerTests() {
   testWidgets('normal pinch and up', (WidgetTester tester) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(pinch: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     final p1 = centerOffset + const Offset(-10, 0);
     final p2 = centerOffset + const Offset(10, 0);
@@ -929,12 +958,7 @@ void _pinchGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(pinch: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        pinchSlop: 10,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, pinchSlop: 10),
     );
 
     final p1 = centerOffset + const Offset(-10, 0);
@@ -964,8 +988,9 @@ void _rotateGestureRecognizerTests() {
   testWidgets('normal rotate and up', (WidgetTester tester) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(rotate: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     final p1 = centerOffset + const Offset(-10, 0);
     final p2 = centerOffset + const Offset(10, 0);
@@ -1002,12 +1027,7 @@ void _rotateGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(rotate: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        rotateSlop: 90,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, rotateSlop: 90),
     );
 
     final p1 = centerOffset + const Offset(-10, 0);
@@ -1037,8 +1057,9 @@ void _pitchGestureRecognizerTests() {
   testWidgets('normal pitch and up', (WidgetTester tester) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(pitch: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     const p1 = centerOffset;
     final p2 = centerOffset + const Offset(10, 0);
@@ -1075,12 +1096,7 @@ void _pitchGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(pitch: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        pitchTolerance: 45,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, pitchTolerance: 45),
     );
 
     const p1 = centerOffset;
@@ -1104,12 +1120,7 @@ void _pitchGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(pitch: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        pitchTolerance: 45,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, pitchTolerance: 45),
     );
 
     const p1 = centerOffset;
@@ -1128,12 +1139,7 @@ void _pitchGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(pitch: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        pitchSlop: 10,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, pitchSlop: 10),
     );
 
     const p1 = centerOffset;
@@ -1160,12 +1166,14 @@ void _pitchGestureRecognizerTests() {
 }
 
 void _scrollGestureRecognizerTests() {
-  testWidgets('normal scroll and up (one pointer)',
-      (WidgetTester tester) async {
+  testWidgets('normal scroll and up (one pointer)', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     //Tap Down
     assert(key.scrollRecognizer.scrollState is ScrollStateIdle);
@@ -1191,12 +1199,14 @@ void _scrollGestureRecognizerTests() {
     );
   });
 
-  testWidgets('mouse pointer drives scroll (device-kind agnostic)',
-      (WidgetTester tester) async {
+  testWidgets('mouse pointer drives scroll (device-kind agnostic)', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     // A mouse drag was previously rejected by the touch-only filter; it now
     // activates the recognizer like any other pointer kind.
@@ -1220,8 +1230,9 @@ void _scrollGestureRecognizerTests() {
   testWidgets('cancel scroll', (WidgetTester tester) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     //Tap Down
     assert(key.scrollRecognizer.scrollState is ScrollStateIdle);
@@ -1237,12 +1248,14 @@ void _scrollGestureRecognizerTests() {
     assert(tracker.scrollEnds.isEmpty);
   });
 
-  testWidgets('normal scroll and up (two pointers)',
-      (WidgetTester tester) async {
+  testWidgets('normal scroll and up (two pointers)', (
+    WidgetTester tester,
+  ) async {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
-    await tester
-        .pumpWidget(TestDetector(key: key, decoy: true, tracker: tracker));
+    await tester.pumpWidget(
+      TestDetector(key: key, decoy: true, tracker: tracker),
+    );
 
     final p1 = centerOffset + const Offset(-10, 0);
     final p2 = centerOffset + const Offset(10, 0);
@@ -1283,12 +1296,7 @@ void _scrollGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        scrollSlop: 10,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, scrollSlop: 10),
     );
 
     //Tap Down
@@ -1315,12 +1323,7 @@ void _scrollGestureRecognizerTests() {
     final key = GlobalKey();
     final tracker = CallbackTracker(scroll: true, scrollEnd: true);
     await tester.pumpWidget(
-      TestDetector(
-        key: key,
-        decoy: true,
-        tracker: tracker,
-        scrollSlop: 10,
-      ),
+      TestDetector(key: key, decoy: true, tracker: tracker, scrollSlop: 10),
     );
 
     final p1 = centerOffset + const Offset(-10, 0);

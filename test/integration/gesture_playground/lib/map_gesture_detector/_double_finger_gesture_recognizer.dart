@@ -81,15 +81,20 @@ abstract class DoubleFingerGestureRecognizer extends GestureRecognizer {
   }
 
   void _startTracking(PointerTracker tracker) {
-    GestureBinding.instance.pointerRouter
-        .addRoute(tracker.pointer, _onUpdate, tracker.downEvent.transform);
+    GestureBinding.instance.pointerRouter.addRoute(
+      tracker.pointer,
+      _onUpdate,
+      tracker.downEvent.transform,
+    );
     _currentPointers[tracker.pointer] = tracker;
   }
 
   void _stopTracking(PointerTracker tracker) {
     _currentPointers.remove(tracker.pointer)!;
-    GestureBinding.instance.pointerRouter
-        .removeRoute(tracker.pointer, _onUpdate);
+    GestureBinding.instance.pointerRouter.removeRoute(
+      tracker.pointer,
+      _onUpdate,
+    );
   }
 
   @override
@@ -100,15 +105,19 @@ abstract class DoubleFingerGestureRecognizer extends GestureRecognizer {
 
     final pointerState = this.pointerState;
     if (_currentPointers.isEmpty && pointerState is PointerStateIdle) {
-      final entry =
-          GestureBinding.instance.gestureArena.add(event.pointer, this);
+      final entry = GestureBinding.instance.gestureArena.add(
+        event.pointer,
+        this,
+      );
       tracker = PointerTracker(event, entry, TrackerState.pending);
       _startTracking(tracker);
       _update(pointerState.addFinger(tracker));
     } else if (_currentPointers.length == 1 &&
         pointerState is PointerStateOneFinger) {
-      final entry =
-          GestureBinding.instance.gestureArena.add(event.pointer, this);
+      final entry = GestureBinding.instance.gestureArena.add(
+        event.pointer,
+        this,
+      );
       tracker = PointerTracker(event, entry, TrackerState.pending);
       _startTracking(tracker);
       _update(pointerState.addFinger(tracker));
@@ -178,7 +187,7 @@ abstract class DoubleFingerGestureRecognizer extends GestureRecognizer {
 class PointerTracker {
   ///
   PointerTracker(this.downEvent, this._entry, this._state)
-      : _lastEvent = downEvent;
+    : _lastEvent = downEvent;
 
   /// The initial down event for the pointer
   final PointerDownEvent downEvent;
@@ -286,10 +295,7 @@ class PointerStateOneFinger extends PointerState {
       PointerStateTwoFingers(
         first,
         second,
-        PointerSnapshot._(
-          first._lastEvent,
-          second._lastEvent,
-        ),
+        PointerSnapshot._(first._lastEvent, second._lastEvent),
       );
 }
 
@@ -325,10 +331,8 @@ class PointerStateTwoFingers extends PointerState {
   }
 
   /// Retreives the current snapshot of the two pointers.
-  PointerSnapshot get snapshot => PointerSnapshot._(
-        first._lastEvent,
-        second._lastEvent,
-      );
+  PointerSnapshot get snapshot =>
+      PointerSnapshot._(first._lastEvent, second._lastEvent);
 }
 
 /// Represents a snapshot of the latest positions of the two pointers.

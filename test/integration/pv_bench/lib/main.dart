@@ -61,10 +61,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 const String _viewType = 'pv_bench';
 
@@ -77,7 +77,8 @@ typedef _VoidDart = void Function();
 /// runs there, which is the same assumption every other ihs_pv producer makes.
 bool registerProducer() {
   final String path =
-      Platform.environment['PV_BENCH_PRODUCER'] ?? 'lib/libpv_bench_producer.so';
+      Platform.environment['PV_BENCH_PRODUCER'] ??
+      'lib/libpv_bench_producer.so';
   try {
     final ffi.DynamicLibrary lib = ffi.DynamicLibrary.open(path);
     lib.lookupFunction<_VoidNative, _VoidDart>('pv_bench_register')();
@@ -173,16 +174,24 @@ class _PvBenchPageState extends State<PvBenchPage>
         total.reduce((a, b) => a + b) / total.length / 1000.0;
 
     final StringBuffer out = StringBuffer()
-      ..writeln('[pv_bench] frames=${t.length} '
-          'platform_view=${widget.showPlatformView} '
-          'views=${widget.showPlatformView ? _pvViews : 0}')
+      ..writeln(
+        '[pv_bench] frames=${t.length} '
+        'platform_view=${widget.showPlatformView} '
+        'views=${widget.showPlatformView ? _pvViews : 0}',
+      )
       ..writeln('[pv_bench] fps=${(1000.0 / meanTotal).toStringAsFixed(2)}')
-      ..writeln('[pv_bench] build  p50=${pct(build, 0.5) / 1000.0} '
-          'p90=${pct(build, 0.9) / 1000.0} p99=${pct(build, 0.99) / 1000.0} ms')
-      ..writeln('[pv_bench] raster p50=${pct(raster, 0.5) / 1000.0} '
-          'p90=${pct(raster, 0.9) / 1000.0} p99=${pct(raster, 0.99) / 1000.0} ms')
-      ..writeln('[pv_bench] total  p50=${pct(total, 0.5) / 1000.0} '
-          'p90=${pct(total, 0.9) / 1000.0} p99=${pct(total, 0.99) / 1000.0} ms');
+      ..writeln(
+        '[pv_bench] build  p50=${pct(build, 0.5) / 1000.0} '
+        'p90=${pct(build, 0.9) / 1000.0} p99=${pct(build, 0.99) / 1000.0} ms',
+      )
+      ..writeln(
+        '[pv_bench] raster p50=${pct(raster, 0.5) / 1000.0} '
+        'p90=${pct(raster, 0.9) / 1000.0} p99=${pct(raster, 0.99) / 1000.0} ms',
+      )
+      ..writeln(
+        '[pv_bench] total  p50=${pct(total, 0.5) / 1000.0} '
+        'p90=${pct(total, 0.9) / 1000.0} p99=${pct(total, 0.99) / 1000.0} ms',
+      );
     // print, not debugPrint: debugPrint throttles to roughly a kilobyte a
     // second and queues the rest, and the exit below throws that queue away --
     // which is a report that runs, says nothing, and exits 0.
@@ -192,9 +201,11 @@ class _PvBenchPageState extends State<PvBenchPage>
     if (file != null) {
       final StringBuffer csv = StringBuffer('build_us,raster_us,total_us\n');
       for (final FrameTiming f in t) {
-        csv.writeln('${f.buildDuration.inMicroseconds},'
-            '${f.rasterDuration.inMicroseconds},'
-            '${f.totalSpan.inMicroseconds}');
+        csv.writeln(
+          '${f.buildDuration.inMicroseconds},'
+          '${f.rasterDuration.inMicroseconds},'
+          '${f.totalSpan.inMicroseconds}',
+        );
       }
       File(file).writeAsStringSync(csv.toString());
       print('[pv_bench] wrote $file');
@@ -230,8 +241,10 @@ class _PvBenchPageState extends State<PvBenchPage>
             Positioned.fill(child: _wrapped(const _BenchPlatformView()))
           else
             const Center(
-              child: Text('no platform view',
-                  style: TextStyle(color: Colors.white54)),
+              child: Text(
+                'no platform view',
+                style: TextStyle(color: Colors.white54),
+              ),
             ),
           // Flutter content over the view, so the engine has something to
           // raster every frame. A static overlay would let the engine idle and
@@ -246,8 +259,11 @@ class _PvBenchPageState extends State<PvBenchPage>
 }
 
 // Every view gets the same mutations, in the same order.
-Widget _wrapped(Widget view) => _faded(_rounded(
-    _clipped(_rotated(_mirrored(_tilted(_scaled(_innerRounded(view))))))));
+Widget _wrapped(Widget view) => _faded(
+  _rounded(
+    _clipped(_rotated(_mirrored(_tilted(_scaled(_innerRounded(view)))))),
+  ),
+);
 
 class _Spinner extends StatelessWidget {
   const _Spinner({required this.turns});
@@ -277,8 +293,10 @@ class _Spinner extends StatelessWidget {
 // views overlap, and each spinner but the last sits on the left edge of the
 // next view, half under it, which gives each view an overlay of its own.
 final int _pvViews =
-    (int.tryParse(Platform.environment['PV_BENCH_VIEWS'] ?? '') ?? 1)
-        .clamp(1, 8);
+    (int.tryParse(Platform.environment['PV_BENCH_VIEWS'] ?? '') ?? 1).clamp(
+      1,
+      8,
+    );
 
 class _ViewStack extends StatelessWidget {
   const _ViewStack({required this.spin});
@@ -304,18 +322,22 @@ class _ViewStack extends StatelessWidget {
           final double cx = last ? left + viewW / 2 : left + stepX;
           final double cy = top + viewH / 2;
           children
-            ..add(Positioned(
-              left: left,
-              top: top,
-              width: viewW,
-              height: viewH,
-              child: _wrapped(const _BenchPlatformView()),
-            ))
-            ..add(Positioned(
-              left: cx - half,
-              top: cy - half,
-              child: _Spinner(turns: spin),
-            ));
+            ..add(
+              Positioned(
+                left: left,
+                top: top,
+                width: viewW,
+                height: viewH,
+                child: _wrapped(const _BenchPlatformView()),
+              ),
+            )
+            ..add(
+              Positioned(
+                left: cx - half,
+                top: cy - half,
+                child: _Spinner(turns: spin),
+              ),
+            );
         }
         return Stack(children: children);
       },
@@ -414,8 +436,7 @@ Widget _rounded(Widget child) {
 // once they turn or tilt it, and with PV_BENCH_RADIUS the view has two, so a
 // run can check that each backend draws its clips as they are (#885).
 final double _pvInnerRadius =
-    double.tryParse(Platform.environment['PV_BENCH_INNER_RADIUS'] ?? '') ??
-        0.0;
+    double.tryParse(Platform.environment['PV_BENCH_INNER_RADIUS'] ?? '') ?? 0.0;
 
 Widget _innerRounded(Widget child) {
   if (_pvInnerRadius <= 0.0) {
@@ -454,7 +475,10 @@ Widget _mirrored(Widget child) {
   return Transform(
     alignment: Alignment.center,
     transform: Matrix4.diagonal3Values(
-        _pvMirror == 'x' ? -1.0 : 1.0, _pvMirror == 'y' ? -1.0 : 1.0, 1.0),
+      _pvMirror == 'x' ? -1.0 : 1.0,
+      _pvMirror == 'y' ? -1.0 : 1.0,
+      1.0,
+    ),
     child: child,
   );
 }
@@ -508,7 +532,11 @@ class _SpinningState extends State<_Spinning>
 class _MiddleClipper extends CustomClipper<Rect> {
   @override
   Rect getClip(Size size) => Rect.fromLTWH(
-      size.width / 4, size.height / 4, size.width / 2, size.height / 2);
+    size.width / 4,
+    size.height / 4,
+    size.width / 2,
+    size.height / 2,
+  );
 
   @override
   bool shouldReclip(_MiddleClipper oldClipper) => false;
@@ -569,7 +597,8 @@ class _BenchPlatformView extends StatelessWidget {
             return PlatformViewSurface(
               controller: c,
               hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-              gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+              gestureRecognizers:
+                  const <Factory<OneSequenceGestureRecognizer>>{},
             );
           },
           onCreatePlatformView: (PlatformViewCreationParams params) {
@@ -578,9 +607,11 @@ class _BenchPlatformView extends StatelessWidget {
               width: constraints.maxWidth * dpr,
               height: constraints.maxHeight * dpr,
             );
-            unawaited(controller.create().then((_) {
-              params.onPlatformViewCreated(params.id);
-            }));
+            unawaited(
+              controller.create().then((_) {
+                params.onPlatformViewCreated(params.id);
+              }),
+            );
             return controller;
           },
         );
@@ -640,7 +671,9 @@ class _BenchViewController extends PlatformViewController {
     if (!_created) {
       return;
     }
-    await SystemChannels.platform_views
-        .invokeMethod<void>('dispose', <String, Object>{'id': id});
+    await SystemChannels.platform_views.invokeMethod<void>(
+      'dispose',
+      <String, Object>{'id': id},
+    );
   }
 }

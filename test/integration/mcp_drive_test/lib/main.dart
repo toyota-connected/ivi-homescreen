@@ -23,7 +23,7 @@
 
 import 'dart:ui' show FlutterView;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 // CustomSemanticsAction is not exported by material.dart.
 import 'package:flutter/semantics.dart';
 import 'package:ihs_mcp_app_tools/ihs_mcp_app_tools.dart';
@@ -48,8 +48,11 @@ class McpDriveTestApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<FlutterView> views =
-        WidgetsBinding.instance.platformDispatcher.views.toList();
+    final List<FlutterView> views = WidgetsBinding
+        .instance
+        .platformDispatcher
+        .views
+        .toList();
     return ViewCollection(
       views: <Widget>[
         for (final FlutterView view in views)
@@ -94,8 +97,9 @@ class _DriveTestPageState extends State<DriveTestPage> {
   double _temperature = 21.0;
   String _mode = 'manual';
 
-  final TextEditingController _destination =
-      TextEditingController(text: 'unset');
+  final TextEditingController _destination = TextEditingController(
+    text: 'unset',
+  );
 
   // Reported so the driver can aim ui_tap_at without hard-coding a layout.
   // A fixture that encodes its own geometry breaks the first time a font or a
@@ -205,7 +209,7 @@ class _DriveTestPageState extends State<DriveTestPage> {
     final String geometry = r == null
         ? 'opaque=unknown'
         : 'opaque=${r.left.toStringAsFixed(1)},${r.top.toStringAsFixed(1)},'
-            '${r.width.toStringAsFixed(1)},${r.height.toStringAsFixed(1)}';
+              '${r.width.toStringAsFixed(1)},${r.height.toStringAsFixed(1)}';
     // Semicolon separated, not space: one of the fields is text a driver
     // chose, and the realistic case for set_text has a space in it. A
     // separator the payload can contain makes the fixture pass only for
@@ -279,10 +283,10 @@ class _DriveTestPageState extends State<DriveTestPage> {
                   identifier: 'climate',
                   label: 'Climate',
                   customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
-                    const CustomSemanticsAction(label: 'Set to Auto'):
-                        () => _setMode('auto'),
-                    const CustomSemanticsAction(label: 'Set to Manual'):
-                        () => _setMode('manual'),
+                    const CustomSemanticsAction(label: 'Set to Auto'): () =>
+                        _setMode('auto'),
+                    const CustomSemanticsAction(label: 'Set to Manual'): () =>
+                        _setMode('manual'),
                   },
                   child: Container(
                     padding: const EdgeInsets.all(12),

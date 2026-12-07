@@ -58,19 +58,27 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-const int kExpectFingers =
-    int.fromEnvironment('EXPECT_FINGERS', defaultValue: 10);
-const int kExpectChurnIds =
-    int.fromEnvironment('EXPECT_CHURN_IDS', defaultValue: 24);
+const int kExpectFingers = int.fromEnvironment(
+  'EXPECT_FINGERS',
+  defaultValue: 10,
+);
+const int kExpectChurnIds = int.fromEnvironment(
+  'EXPECT_CHURN_IDS',
+  defaultValue: 24,
+);
 // Dart has no double.fromEnvironment; read it as a string and parse.
-const String _kExpectBatchMeanRaw =
-    String.fromEnvironment('EXPECT_BATCH_MEAN', defaultValue: '6.0');
+const String _kExpectBatchMeanRaw = String.fromEnvironment(
+  'EXPECT_BATCH_MEAN',
+  defaultValue: '6.0',
+);
 final double kExpectBatchMean = double.tryParse(_kExpectBatchMeanRaw) ?? 6.0;
 // 0 disables the self-check timer (manual runs).
-const int kSelfCheckAfterS =
-    int.fromEnvironment('SELFCHECK_AFTER_S', defaultValue: 0);
+const int kSelfCheckAfterS = int.fromEnvironment(
+  'SELFCHECK_AFTER_S',
+  defaultValue: 0,
+);
 
 void main() {
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -140,8 +148,10 @@ class _TouchProbePageState extends State<TouchProbePage> {
   void initState() {
     super.initState();
     if (kSelfCheckAfterS > 0) {
-      _selfCheckTimer =
-          Timer(Duration(seconds: kSelfCheckAfterS), _printVerdict);
+      _selfCheckTimer = Timer(
+        const Duration(seconds: kSelfCheckAfterS),
+        _printVerdict,
+      );
     }
   }
 
@@ -256,8 +266,10 @@ class _TouchProbePageState extends State<TouchProbePage> {
           .toList();
       if (stuck.isNotEmpty) {
         _cancelViolations += stuck.length;
-        debugPrint('MTT-VIOLATION: contacts still down 500ms after cancel: '
-            '$stuck');
+        debugPrint(
+          'MTT-VIOLATION: contacts still down 500ms after cancel: '
+          '$stuck',
+        );
         setState(() {});
       }
     });
@@ -281,25 +293,26 @@ class _TouchProbePageState extends State<TouchProbePage> {
   // The flags are the part a reader cannot reconstruct; a missing counter is
   // merely inconvenient.
   Map<String, dynamic> _summary() => <String, dynamic>{
-        'c1_concurrency': _c1,
-        'c2_legality': _c2,
-        'c3_churn': _c3,
-        'c4_frame_batch': _c4,
-        'c5_cancel': _c5,
-        'peak_simultaneous': _peakSimultaneous,
-        'peak_distinct_ids': _peakDistinctAtPeak,
-        'distinct_ids_total': _everSeenIds.length,
-        'legality_violations': _legalityViolations,
-        'move_groups': _groupCount,
-        'mean_batch': double.parse(_meanBatch.toStringAsFixed(2)),
-        'largest_batch': _largestGroup,
-        'cancel_observed': _cancelObserved,
-        'cancel_violations': _cancelViolations,
-      };
+    'c1_concurrency': _c1,
+    'c2_legality': _c2,
+    'c3_churn': _c3,
+    'c4_frame_batch': _c4,
+    'c5_cancel': _c5,
+    'peak_simultaneous': _peakSimultaneous,
+    'peak_distinct_ids': _peakDistinctAtPeak,
+    'distinct_ids_total': _everSeenIds.length,
+    'legality_violations': _legalityViolations,
+    'move_groups': _groupCount,
+    'mean_batch': double.parse(_meanBatch.toStringAsFixed(2)),
+    'largest_batch': _largestGroup,
+    'cancel_observed': _cancelObserved,
+    'cancel_violations': _cancelViolations,
+  };
 
   // The five checks on one short line, well under any record cap, so a scrape
   // never has to parse a JSON line that may have been clipped.
-  String _checksLine() => 'MTT-CHECKS: '
+  String _checksLine() =>
+      'MTT-CHECKS: '
       'c1=${_c1 ? 'pass' : 'FAIL'} '
       'c2=${_c2 ? 'pass' : 'FAIL'} '
       'c3=${_c3 ? 'pass' : 'FAIL'} '
@@ -343,14 +356,22 @@ class _TouchProbePageState extends State<TouchProbePage> {
         : (advisory ? Colors.amberAccent : Colors.redAccent);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(children: [
-        Icon(ok ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: color, size: 18),
-        const SizedBox(width: 8),
-        Expanded(
-            child: Text('$label — $detail',
-                style: TextStyle(color: color, fontSize: 13))),
-      ]),
+      child: Row(
+        children: [
+          Icon(
+            ok ? Icons.check_circle : Icons.radio_button_unchecked,
+            color: color,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '$label — $detail',
+              style: TextStyle(color: color, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -366,95 +387,124 @@ class _TouchProbePageState extends State<TouchProbePage> {
         onPointerMove: _onMove,
         onPointerUp: _onUp,
         onPointerCancel: _onCancel,
-        child: Stack(children: [
-          // Contact dots
-          for (final e in active)
-            Positioned(
-              left: e.value.last.dx - 28,
-              top: e.value.last.dy - 28,
-              child: IgnorePointer(
-                child: Container(
-                  width: 56,
-                  height: 56,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.primaries[e.key % Colors.primaries.length]
-                        .withOpacity(0.6),
-                  ),
-                  child: Text('${e.key}',
+        child: Stack(
+          children: [
+            // Contact dots
+            for (final e in active)
+              Positioned(
+                left: e.value.last.dx - 28,
+                top: e.value.last.dy - 28,
+                child: IgnorePointer(
+                  child: Container(
+                    width: 56,
+                    height: 56,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.primaries[e.key % Colors.primaries.length]
+                          .withValues(alpha: 0.6),
+                    ),
+                    child: Text(
+                      '${e.key}',
                       style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 16)),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          // Scoreboard
-          Positioned(
-            left: 12,
-            top: 12,
-            child: IgnorePointer(
-              child: Container(
-                width: 460,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.65),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+            // Scoreboard
+            Positioned(
+              left: 12,
+              top: 12,
+              child: IgnorePointer(
+                child: Container(
+                  width: 460,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
                         'down: $_downCount   peak: $_peakSimultaneous '
-                        '(distinct ${_peakDistinctAtPeak})   '
+                        '(distinct $_peakDistinctAtPeak)   '
                         'ids ever: ${_everSeenIds.length}',
                         style: const TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.bold)),
-                    const Divider(height: 12),
-                    _check(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Divider(height: 12),
+                      _check(
                         'C1 concurrency',
                         _c1,
                         'peak $_peakSimultaneous/$kExpectFingers, '
-                            'distinct $_peakDistinctAtPeak'),
-                    _check(
-                        'C2 legality', _c2, '$_legalityViolations violations'),
-                    _check('C3 churn', _c3,
-                        '${_everSeenIds.length}/$kExpectChurnIds ids'),
-                    _check(
+                            'distinct $_peakDistinctAtPeak',
+                      ),
+                      _check(
+                        'C2 legality',
+                        _c2,
+                        '$_legalityViolations violations',
+                      ),
+                      _check(
+                        'C3 churn',
+                        _c3,
+                        '${_everSeenIds.length}/$kExpectChurnIds ids',
+                      ),
+                      _check(
                         'C4 frame batch',
                         _c4,
                         'mean ${_meanBatch.toStringAsFixed(2)} '
                             '(>= $kExpectBatchMean), max $_largestGroup, '
-                            '$_groupCount groups'),
-                    _check(
+                            '$_groupCount groups',
+                      ),
+                      _check(
                         'C5 cancel',
                         _c5,
                         _cancelObserved
                             ? '$_cancelViolations stuck after cancel'
                             : 'no cancel observed (advisory)',
-                        advisory: !_cancelObserved),
-                    if (_violationLog.isNotEmpty) ...[
-                      const Divider(height: 12),
-                      Text(_violationLog.take(4).join('\n'),
+                        advisory: !_cancelObserved,
+                      ),
+                      if (_violationLog.isNotEmpty) ...[
+                        const Divider(height: 12),
+                        Text(
+                          _violationLog.take(4).join('\n'),
                           style: const TextStyle(
-                              color: Colors.redAccent, fontSize: 11)),
+                            color: Colors.redAccent,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
-          // Buttons (small corner targets; the injector never lands here)
-          Positioned(
-            right: 12,
-            top: 12,
-            child: Column(children: [
-              FilledButton.tonal(
-                  onPressed: _printVerdict, child: const Text('Self-check')),
-              const SizedBox(height: 8),
-              FilledButton.tonal(onPressed: _reset, child: const Text('Reset')),
-            ]),
-          ),
-        ]),
+            // Buttons (small corner targets; the injector never lands here)
+            Positioned(
+              right: 12,
+              top: 12,
+              child: Column(
+                children: [
+                  FilledButton.tonal(
+                    onPressed: _printVerdict,
+                    child: const Text('Self-check'),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.tonal(
+                    onPressed: _reset,
+                    child: const Text('Reset'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

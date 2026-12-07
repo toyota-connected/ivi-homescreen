@@ -1,11 +1,12 @@
 name: gesture_playground
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.11.0
   collection: ^1.15.0
 
 dev_dependencies:

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Toyota Connected North America
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_playground/text_input_panel.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   testWidgets('typing updates the readout', (WidgetTester tester) async {

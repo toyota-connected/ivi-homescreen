@@ -98,16 +98,17 @@ class _MouseTestFrameState extends State<MouseTestFrame> {
   }
 
   _PointerSample _sampleFrom(PointerEvent event) => _PointerSample(
-        kind: event.kind,
-        position: event.localPosition,
-        pressure: event.pressure,
-        tilt: event.tilt,
-        orientation: event.orientation,
-        buttons: event.buttons,
-      );
+    kind: event.kind,
+    position: event.localPosition,
+    pressure: event.pressure,
+    tilt: event.tilt,
+    orientation: event.orientation,
+    buttons: event.buttons,
+  );
 
   void _onPointerDown(PointerDownEvent event, BoxConstraints constraints) {
-    final secondary = event.kind == PointerDeviceKind.mouse &&
+    final secondary =
+        event.kind == PointerDeviceKind.mouse &&
         event.buttons & kSecondaryMouseButton != 0;
     setState(() {
       _pointers[event.pointer] = _sampleFrom(event);
@@ -132,7 +133,8 @@ class _MouseTestFrameState extends State<MouseTestFrame> {
   // Reconstruct a two-finger gesture from a single right-button mouse drag so
   // pinch / pitch / rotate can be driven without a touchscreen.
   void _simulateTwoFinger(PointerMoveEvent event, BoxConstraints constraints) {
-    final secondary = event.kind == PointerDeviceKind.mouse &&
+    final secondary =
+        event.kind == PointerDeviceKind.mouse &&
         event.buttons & kSecondaryMouseButton != 0;
     if (!secondary) {
       return;
@@ -277,8 +279,9 @@ class _MouseTestFrameState extends State<MouseTestFrame> {
   }
 
   Widget _buildHud() {
-    final ratio =
-        _frameworkMoves == 0 ? 0.0 : _rawMoveSamples / _frameworkMoves;
+    final ratio = _frameworkMoves == 0
+        ? 0.0
+        : _rawMoveSamples / _frameworkMoves;
     final buffer = StringBuffer()
       ..writeln('active pointers: ${_pointers.length}')
       ..writeln('last gesture:    $_lastGesture');

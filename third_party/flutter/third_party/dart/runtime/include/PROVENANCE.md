@@ -4,9 +4,9 @@ Source: https://github.com/dart-lang/sdk — `runtime/include/`
 
 | | |
 |---|---|
-| Dart SDK revision | `fa8c1270c374c1346931583a17c3b7f278d3822d` |
-| Pinned by | `flutter/flutter` tag `3.50.1`, `DEPS` → `dart_revision` |
-| Matches | `.flutter-version` (3.50.1) |
+| Dart SDK revision | `00891b1a251ec6b56a9819c6e2fedad7a9de5372` |
+| Pinned by | `flutter/flutter` tag `3.50.2`, `DEPS` → `dart_revision` |
+| Matches | `.flutter-version` (3.50.2) |
 | `DART_API_DL` ABI | major 2, minor 7 (`dart_version.h`) |
 
 ## Files
@@ -30,19 +30,15 @@ alongside it did not define — it had the older `DART_WARN_UNUSED_RESULT`
 spelling. Every re-pin therefore refreshes all seven files, including any that
 happen to be byte-identical.
 
-## This refresh (3.47.2 → 3.50.1)
+## This refresh (3.50.1 → 3.50.2)
 
-Three files changed and four came back identical, among them `dart_api_dl.c`
-and `internal/dart_api_dl_impl.h`.
+All seven files came back identical: the Dart revision moved
+(`fa8c1270` → `00891b1a`) and nothing under `runtime/include/` did. The
+`DART_API_DL` ABI stays at major 2, minor 7.
 
-- `dart_version.h`: the `DART_API_DL` ABI goes from minor 6 to minor 7, major
-  unchanged.  A minor bump is additive, and the 3.50.1 engine reports the same
-  version, so `Dart_InitializeApiDL()`'s runtime check passes.
-- `dart_api_dl.h`: the one addition behind that bump, a
-  `Dart_NewConcurrentNativePort` entry in the DL function table.  The OSGi
-  bridge (`shell/osgi/bridge_registry.cc`), the only consumer, does not call it.
-- `dart_api.h`: drops `DART_FLAGS_CURRENT_VERSION`, among others.  Nothing in
-  the tree includes it.
+The refresh before it (3.47.2 → 3.50.1) took the ABI from minor 6 to 7 with
+one additive entry, `Dart_NewConcurrentNativePort`, which the OSGi bridge
+(`shell/osgi/bridge_registry.cc`), the only consumer, does not call.
 
 ## Updating
 
