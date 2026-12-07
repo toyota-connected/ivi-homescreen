@@ -85,7 +85,7 @@ class VkExternalTextureTest : public ::testing::Test {
 
   void TearDown() override {
     // Every frame a test resolved must have been released by it.
-    EXPECT_EQ(OutstandingVkImageFramesForTesting(), 0u);
+    EXPECT_EQ(OutstandingPerFrameFramesForTesting(), 0u);
   }
 
   static FlutterVulkanExternalTexture EngineTexture() {
@@ -102,7 +102,7 @@ class VkExternalTextureTest : public ::testing::Test {
   }
 
   // What the engine's unregister does to a registered texture: drop the map
-  // entry, then retire it. Returns RetireVkImageTexture's result.
+  // entry, then retire it. Returns RetirePerFrameTexture's result.
   bool Unregister(Completion* done) {
     std::shared_ptr<VkImageTexture> removed;
     {
@@ -110,8 +110,8 @@ class VkExternalTextureTest : public ::testing::Test {
       removed = registrar_.texture_registry[kId]->vk_image;
       registrar_.texture_registry.erase(kId);
     }
-    return done ? RetireVkImageTexture(removed, &Completion::Fire, done)
-                : RetireVkImageTexture(removed, nullptr, nullptr);
+    return done ? RetirePerFrameTexture(removed, &Completion::Fire, done)
+                : RetirePerFrameTexture(removed, nullptr, nullptr);
   }
 
   FlutterDesktopTextureRegistrar registrar_;
@@ -323,7 +323,7 @@ TEST_F(VkExternalTextureTest, RetiredTextureIsNeverResolvedAgain) {
   producer_.image.image = 1;
   // A resolve that raced the unregister and already holds the texture.
   Completion done;
-  RetireVkImageTexture(texture_, &Completion::Fire, &done);
+  RetirePerFrameTexture(texture_, &Completion::Fire, &done);
   auto out = EngineTexture();
   EXPECT_FALSE(ResolveVkImageTexture(texture_, 0, 0, &out));
   EXPECT_EQ(producer_.calls, 0);
@@ -413,6 +413,227 @@ TEST_F(VkExternalTextureTest, UnregisterFromInsideTheCallbackDoesNotDeadlock) {
   producer_.during_callback = [&] { Unregister(&done); };
 
   auto out = EngineTexture();
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 1);
+  EXPECT_EQ(done.count, 1);
+}
+
+// --- per-frame GL textures --------------------------------------------------
+//
+// kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame shares the VkImage path's
+// bookkeeping -- who is inside the callback, which frames the engine holds,
+// when an unregistration may complete -- and differs in what is handed over:
+// a GL texture name and its size. No GL is needed to test that.
+
+struct GlProducer {
+  uint32_t name = 0;  // the GLuint the descriptor's handle points at
+  FlutterDesktopGpuSurfaceDescriptor descriptor{};
+  bool return_null = false;
+  std::atomic<int> calls{0};
+  std::atomic<int> releases{0};
+  size_t requested_width = 0;
+  size_t requested_height = 0;
+  std::function<void()> during_callback;
+
+  GlProducer() {
+    descriptor.struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
+    descriptor.handle = &name;
+    descriptor.width = 64;
+    descriptor.height = 32;
+    descriptor.release_callback = &GlProducer::Release;
+    descriptor.release_context = this;
+  }
+
+  static const FlutterDesktopGpuSurfaceDescriptor* Callback(size_t width,
+                                                            size_t height,
+                                                            void* user_data) {
+    auto* self = static_cast<GlProducer*>(user_data);
+    ++self->calls;
+    self->requested_width = width;
+    self->requested_height = height;
+    if (self->during_callback) {
+      self->during_callback();
+    }
+    return self->return_null ? nullptr : &self->descriptor;
+  }
+
+  static void Release(void* user_data) {
+    ++static_cast<GlProducer*>(user_data)->releases;
+  }
+};
+
+class GlPerFrameTextureTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    texture_ = std::make_shared<PerFrameTexture>();
+    texture_->callback = &GlProducer::Callback;
+    texture_->user_data = &producer_;
+  }
+
+  void TearDown() override {
+    // Every frame a test resolved must have been released by it.
+    EXPECT_EQ(OutstandingPerFrameFramesForTesting(), 0u);
+  }
+
+  bool Resolve(FlutterOpenGLTexture* out, size_t width = 0, size_t height = 0) {
+    return ResolveGlPerFrameTexture(texture_, width, height, out);
+  }
+
+  std::shared_ptr<PerFrameTexture> texture_;
+  GlProducer producer_;
+};
+
+TEST_F(GlPerFrameTextureTest, ResolvesTheNameAndSizeTheProducerHandsOver) {
+  producer_.name = 42;
+  producer_.descriptor.width = 1280;
+  producer_.descriptor.height = 720;
+
+  FlutterOpenGLTexture out{};
+  ASSERT_TRUE(Resolve(&out, 640, 360));
+
+  EXPECT_EQ(producer_.calls, 1);
+  EXPECT_EQ(producer_.requested_width, 640u);
+  EXPECT_EQ(producer_.requested_height, 360u);
+  EXPECT_EQ(out.name, 42u);
+  EXPECT_EQ(out.target, 0x0DE1u) << "GL_TEXTURE_2D";
+  EXPECT_EQ(out.format, 0x8058u) << "GL_RGBA8";
+  EXPECT_EQ(out.width, 1280u);
+  EXPECT_EQ(out.height, 720u);
+  ASSERT_NE(out.destruction_callback, nullptr);
+
+  EXPECT_EQ(producer_.releases, 0) << "released before the engine let go";
+  out.destruction_callback(out.user_data);
+  EXPECT_EQ(producer_.releases, 1);
+}
+
+// What the older GL type cannot do: another texture, at another size, under
+// the same registration.
+TEST_F(GlPerFrameTextureTest, TheNameAndTheSizeMayChangeEachFrame) {
+  producer_.name = 7;
+  FlutterOpenGLTexture first{};
+  ASSERT_TRUE(Resolve(&first));
+
+  producer_.name = 8;
+  producer_.descriptor.width = 800;
+  producer_.descriptor.height = 600;
+  FlutterOpenGLTexture second{};
+  ASSERT_TRUE(Resolve(&second));
+
+  EXPECT_EQ(first.name, 7u);
+  EXPECT_EQ(first.width, 64u);
+  EXPECT_EQ(second.name, 8u);
+  EXPECT_EQ(second.width, 800u);
+  EXPECT_EQ(second.height, 600u);
+  EXPECT_NE(first.user_data, second.user_data);
+
+  first.destruction_callback(first.user_data);
+  second.destruction_callback(second.user_data);
+  EXPECT_EQ(producer_.releases, 2);
+}
+
+// The same name twice in a row is two frames to the engine, and each gets its
+// release; an engine that reports one frame twice gets one.
+TEST_F(GlPerFrameTextureTest, EachHandingOverGetsExactlyOneRelease) {
+  producer_.name = 5;
+  FlutterOpenGLTexture first{};
+  FlutterOpenGLTexture second{};
+  ASSERT_TRUE(Resolve(&first));
+  ASSERT_TRUE(Resolve(&second));
+
+  first.destruction_callback(first.user_data);
+  EXPECT_EQ(producer_.releases, 1);
+  first.destruction_callback(first.user_data);
+  EXPECT_EQ(producer_.releases, 1) << "one frame was released twice";
+
+  second.destruction_callback(second.user_data);
+  EXPECT_EQ(producer_.releases, 2);
+}
+
+TEST_F(GlPerFrameTextureTest, NoFrameFromTheProducerIsRefused) {
+  producer_.return_null = true;
+  FlutterOpenGLTexture out{};
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.calls, 1);
+  EXPECT_EQ(producer_.releases, 0);
+}
+
+// A frame the engine cannot be given goes straight back, so the producer is
+// not left waiting on a release that would never come.
+TEST_F(GlPerFrameTextureTest, AnUnusableFrameIsGivenStraightBack) {
+  FlutterOpenGLTexture out{};
+
+  producer_.name = 0;  // not a texture
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 1);
+
+  producer_.name = 3;
+  producer_.descriptor.width = 0;
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 2);
+
+  producer_.descriptor.width = 64;
+  producer_.descriptor.height = static_cast<size_t>(0x7fffffff) + 1;
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 3);
+
+  producer_.descriptor.height = 32;
+  producer_.descriptor.handle = nullptr;
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 4);
+}
+
+// A descriptor of another size is not read at all, its release callback
+// included: there is no telling where that field is.
+TEST_F(GlPerFrameTextureTest, ADescriptorOfTheWrongSizeIsNotRead) {
+  producer_.name = 3;
+  producer_.descriptor.struct_size =
+      sizeof(FlutterDesktopGpuSurfaceDescriptor) - 1;
+  FlutterOpenGLTexture out{};
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.releases, 0);
+}
+
+TEST_F(GlPerFrameTextureTest,
+       UnregisterCompletesOnlyAfterEveryFrameIsReleased) {
+  producer_.name = 9;
+  FlutterOpenGLTexture first{};
+  FlutterOpenGLTexture second{};
+  ASSERT_TRUE(Resolve(&first));
+  ASSERT_TRUE(Resolve(&second));
+
+  Completion done;
+  EXPECT_TRUE(RetirePerFrameTexture(texture_, &Completion::Fire, &done));
+  EXPECT_EQ(done.count, 0) << "completed while the engine held two frames";
+
+  first.destruction_callback(first.user_data);
+  EXPECT_EQ(done.count, 0) << "completed while the engine held one frame";
+  second.destruction_callback(second.user_data);
+  EXPECT_EQ(done.count, 1);
+  EXPECT_EQ(producer_.releases, 2)
+      << "a release must not run again at unregistration";
+}
+
+TEST_F(GlPerFrameTextureTest, NothingResolvesAfterUnregister) {
+  producer_.name = 9;
+  Completion done;
+  EXPECT_TRUE(RetirePerFrameTexture(texture_, &Completion::Fire, &done));
+  EXPECT_EQ(done.count, 1);
+
+  FlutterOpenGLTexture out{};
+  EXPECT_FALSE(Resolve(&out));
+  EXPECT_EQ(producer_.calls, 0) << "the producer was called after unregister";
+}
+
+// The producer may unregister its own texture from inside its callback. The
+// frame it then returns is handed straight back and the completion still runs.
+TEST_F(GlPerFrameTextureTest, UnregisterFromInsideTheCallbackDoesNotDeadlock) {
+  producer_.name = 9;
+  Completion done;
+  producer_.during_callback = [&] {
+    RetirePerFrameTexture(texture_, &Completion::Fire, &done);
+  };
+
+  FlutterOpenGLTexture out{};
   EXPECT_FALSE(Resolve(&out));
   EXPECT_EQ(producer_.releases, 1);
   EXPECT_EQ(done.count, 1);

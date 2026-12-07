@@ -261,9 +261,96 @@ bool ResolveVkImageTexture(const std::shared_ptr<VkImageTexture>& texture,
 
 #undef IHS_VK_TEX_HAS
 
-bool RetireVkImageTexture(const std::shared_ptr<VkImageTexture>& texture,
-                          void (*callback)(void*),
-                          void* user_data) {
+namespace {
+
+// The two values a per-frame GL texture is always handed over with. Spelled
+// out so this file needs no GL header, and builds without a GL backend.
+constexpr uint32_t kGlTexture2D = 0x0DE1;  // GL_TEXTURE_2D
+constexpr uint32_t kGlRgba8 = 0x8058;      // GL_RGBA8
+
+// The engine takes a texture's size as size_t and the GL calls behind it as
+// GLsizei. A size that would not survive that is not a texture.
+constexpr size_t kMaxGlDimension = 0x7fffffff;
+
+}  // namespace
+
+bool ResolveGlPerFrameTexture(const std::shared_ptr<PerFrameTexture>& texture,
+                              size_t width,
+                              size_t height,
+                              FlutterOpenGLTexture* texture_out) {
+  if (!texture || !texture_out) {
+    return false;
+  }
+
+  FlutterDesktopGpuSurfaceTextureCallback callback;
+  void* user_data;
+  {
+    std::scoped_lock lock(texture->mu);
+    if (texture->retired || !texture->callback) {
+      return false;
+    }
+    ++texture->in_flight;
+    texture->resolving_thread = std::this_thread::get_id();
+    callback = texture->callback;
+    user_data = texture->user_data;
+  }
+
+  // No lock is held here, as on the VkImage path: the producer may register
+  // or unregister textures from inside the call.
+  const FlutterDesktopGpuSurfaceDescriptor* surface =
+      callback(width, height, user_data);
+
+  void (*release)(void*) = nullptr;
+  void* release_context = nullptr;
+  uint32_t name = 0;
+  if (surface && surface->struct_size == sizeof(*surface)) {
+    release = surface->release_callback;
+    release_context = surface->release_context;
+    if (surface->handle != nullptr) {
+      name = *static_cast<const uint32_t*>(surface->handle);
+    }
+  }
+  const bool usable =
+      name != 0 && surface->width != 0 && surface->height != 0 &&
+      surface->width <= kMaxGlDimension && surface->height <= kMaxGlDimension;
+
+  bool handed_over = false;
+  {
+    std::scoped_lock lock(texture->mu);
+    --texture->in_flight;
+    if (usable && !texture->retired) {
+      ++texture->outstanding;
+      handed_over = true;
+    }
+  }
+  texture->idle_cv.notify_all();
+
+  if (!handed_over) {
+    // No frame, an unusable one, or the texture was unregistered from inside
+    // the callback. Give a produced frame straight back so the producer is
+    // not left waiting on a release that never comes.
+    if (release) {
+      release(release_context);
+    }
+    MaybeFinishRetire(texture);
+    return false;
+  }
+
+  const uintptr_t token =
+      TrackFrame(FrameRelease{texture, release, release_context});
+  texture_out->target = kGlTexture2D;
+  texture_out->name = name;
+  texture_out->format = kGlRgba8;
+  texture_out->user_data = reinterpret_cast<void*>(token);
+  texture_out->destruction_callback = &OnEngineReleasedFrame;
+  texture_out->width = surface->width;
+  texture_out->height = surface->height;
+  return true;
+}
+
+bool RetirePerFrameTexture(const std::shared_ptr<PerFrameTexture>& texture,
+                           void (*callback)(void*),
+                           void* user_data) {
   if (!texture) {
     if (callback) {
       callback(user_data);
@@ -316,7 +403,7 @@ bool PopulateExternalVulkanTextureFrame(
   return ResolveVkImageTexture(texture, width, height, texture_out);
 }
 
-size_t OutstandingVkImageFramesForTesting() {
+size_t OutstandingPerFrameFramesForTesting() {
   auto& table = Frames();
   std::scoped_lock lock(table.mu);
   return table.frames.size();

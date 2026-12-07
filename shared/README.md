@@ -167,6 +167,13 @@ Module responsibilities:
   functions this library also exports. It is NULL with no running engine,
   during shutdown, and on a backend whose engine samples no textures (the
   software one).
+- **A GL texture named per frame.** `kFlutterDesktopGpuSurfaceTypeGlTexture2D`
+  reads its descriptor once, at registration, and is that one texture at that
+  one size from then on. `kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame`
+  (ABI 1.27) calls the producer back at each frame the engine resolves, as the
+  VkImage type does, so a producer can swap between textures and change size
+  under one stable texture id, and gets one release for each frame it handed
+  over. The contract is in `flutter_texture_registrar.h`.
 - **Config.** Snapshots are reference-counted with atomics; acquire/read/release
   are safe from any thread and a snapshot outlives a concurrent republish.
 

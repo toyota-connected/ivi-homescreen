@@ -42,8 +42,55 @@ typedef enum {
   kFlutterDesktopGpuSurfaceTypeGlTexture2D,
   // A |VkImage| (ivi-homescreen Vulkan backends). |handle| points to a
   // |FlutterDesktopVulkanImage|. See that type for the sampling contract.
-  kFlutterDesktopGpuSurfaceTypeVkImage
+  kFlutterDesktopGpuSurfaceTypeVkImage,
+  // A GL texture name the producer chooses again for each frame
+  // (ivi-homescreen EGL backends, ihs_shared ABI 1.27). |handle| points to a
+  // GLuint. See the contract below.
+  kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame
 } FlutterDesktopGpuSurfaceType;
+
+// |kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame|: a GL texture whose
+// GPU-surface callback runs per frame, as a VkImage texture's does, where
+// |kFlutterDesktopGpuSurfaceTypeGlTexture2D| reads its descriptor once at
+// registration and is fixed to that one name and size from then on.  The older
+// type is unchanged; this one is for a producer that swaps between textures
+// or changes size.
+//
+//  - Registration does not call the callback.  The texture id it returns is
+//    made up by the embedder, is not a GL name, and stays the same for the
+//    life of the registration whatever the producer hands over.
+//  - The callback runs on the raster thread, with the engine's GL context
+//    current and no registrar lock held, when the engine has no image for the
+//    texture: on the first paint after registration and on the first paint
+//    after each
+//    FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable. A repaint
+//    without a new mark samples the texture already handed over and does not
+//    call back.  If the callback returns no usable frame the engine holds
+//    nothing, and asks again at every paint.
+//  - It returns a descriptor whose |handle| points to the GLuint name of a
+//    complete GL_TEXTURE_2D, RGBA8 texture of |width| by |height|, in a context
+//    that shares with the engine's (see ihs_pv_egl_context in
+//    <ihs/platform_view.h>).  The name and the size may differ from one call
+//    to the next.  Keep the descriptor and the GLuint unchanged until the next
+//    call or the unregistration.
+//  - Everything written to the texture must be finished and flushed before
+//    the frame is marked available; the engine samples it with no further
+//    synchronization.  The callback blocks the raster thread.
+//  - The first row of the texture is the top of the picture.  The engine
+//    offers no flip, so a producer that renders bottom-up turns the picture
+//    itself or with a transform in the widget tree.
+//  - |release_callback| runs exactly once for each descriptor handed over,
+//    when the engine has stopped sampling that frame: after a later mark has
+//    replaced it, or after the unregistration.  It can run before the callback
+//    for the next frame does.  A name must not be reused for new content until
+//    its release has run; handing the same name over twice in a row is
+//    allowed, and each handing-over gets its own release.  It does not run
+//    again at unregistration, as the older type's does.
+//  - No resolve begins after
+//    FlutterDesktopTextureRegistrarUnregisterExternalTexture is called.  Its
+//    completion callback runs once every frame handed over has been released
+//    and no callback is running.
+//  - A Vulkan backend refuses the registration: -1, with no callback made.
 
 // The image a |kFlutterDesktopGpuSurfaceTypeVkImage| texture hands to the
 // engine. |FlutterDesktopGpuSurfaceDescriptor::handle| points to one of these.

@@ -72,6 +72,21 @@ class HeadlessEglBackend final : public Backend {
 
   bool TextureMakeCurrent() override;
   bool TextureClearCurrent() override;
+  // |Backend| The plugin texture context as a share context, with the
+  // display and config it was made on, so a producer can make its own context
+  // in the engine's share group (a per-frame GL texture's has to be). The gbm
+  // device is the render node's: an allocator, since nothing scans out here.
+  bool GetEglContext(BackendEglContext* out) const override {
+    if (out == nullptr || dpy_ == EGL_NO_DISPLAY ||
+        texture_ctx_ == EGL_NO_CONTEXT) {
+      return false;
+    }
+    out->display = dpy_;
+    out->config = config_;
+    out->share_context = texture_ctx_;
+    out->gbm_device = gbm_;
+    return true;
+  }
 
   FlutterRendererConfig GetRenderConfig() override;
   FlutterCompositor GetCompositorConfig() override;

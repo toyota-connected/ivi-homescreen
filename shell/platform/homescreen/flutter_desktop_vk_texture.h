@@ -14,18 +14,24 @@
 #include <flutter_texture_registrar.h>
 #include <shell/platform/embedder/embedder.h>
 
-// One registered |kFlutterDesktopGpuSurfaceTypeVkImage| texture.
+// One registered texture whose GPU-surface callback runs per frame: a
+// |kFlutterDesktopGpuSurfaceTypeVkImage| one, or a
+// |kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame| one. What the two hand
+// the engine differs; who is inside the callback, which frames the engine
+// still holds and when an unregistration may complete do not, and that
+// bookkeeping is all this holds.
 //
 // The registrar map owns it until unregistration; in-flight resolves and
 // every frame the engine still holds keep it alive through shared_ptr
 // copies, so it outlives the map entry for as long as the engine can call
 // back into it.
-struct VkImageTexture {
+struct PerFrameTexture {
   // Plugin GPU-surface callback, invoked on the raster thread per resolve.
   FlutterDesktopGpuSurfaceTextureCallback callback = nullptr;
   void* user_data = nullptr;
 
   // Validation limits captured from the backend's device at registration.
+  // VkImage textures only; a GL texture's limit is GL's own.
   bool allow_ycbcr = false;          // samplerYcbcrConversion enabled
   uint32_t max_image_dimension = 0;  // VkPhysicalDeviceLimits; 0 = unknown
 
@@ -36,13 +42,16 @@ struct VkImageTexture {
   std::thread::id resolving_thread;
   // Frames handed to the engine whose destruction callback has not fired.
   size_t outstanding = 0;
-  // Set once by RetireVkImageTexture; no resolve starts after it.
+  // Set once by RetirePerFrameTexture; no resolve starts after it.
   bool retired = false;
   // The plugin's unregister completion, fired once nothing is in flight or
   // outstanding.
   void (*on_retired)(void*) = nullptr;
   void* on_retired_user_data = nullptr;
 };
+
+// The name the Vulkan path has always used for it.
+using VkImageTexture = PerFrameTexture;
 
 // True if the engine can sample |vk_format| on both its Skia and Impeller
 // Vulkan paths. Multi-planar YCbCr formats additionally need |allow_ycbcr|.
@@ -64,6 +73,14 @@ bool ResolveVkImageTexture(const std::shared_ptr<VkImageTexture>& texture,
                            size_t height,
                            FlutterVulkanExternalTexture* texture_out);
 
+// The same for a |kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame| texture:
+// what comes back is a GL texture name and its size. Needs no GL itself, so
+// it is built and tested with or without a GL backend.
+bool ResolveGlPerFrameTexture(const std::shared_ptr<PerFrameTexture>& texture,
+                              size_t width,
+                              size_t height,
+                              FlutterOpenGLTexture* texture_out);
+
 // Unregistration, after the entry has left the registrar map. No resolve of
 // |texture| starts after this call. |callback| fires once the engine has
 // released every frame of the texture and no plugin callback is running:
@@ -74,10 +91,10 @@ bool ResolveVkImageTexture(const std::shared_ptr<VkImageTexture>& texture,
 // texture from inside the plugin callback is not waited on). Returns false in
 // that case if the engine still holds frames, whose release callbacks will
 // then run after the plugin was told the texture is gone.
-bool RetireVkImageTexture(const std::shared_ptr<VkImageTexture>& texture,
-                          void (*callback)(void*),
-                          void* user_data);
+bool RetirePerFrameTexture(const std::shared_ptr<PerFrameTexture>& texture,
+                           void (*callback)(void*),
+                           void* user_data);
 
-// Frames the engine has not yet released, across all VkImage textures.
+// Frames the engine has not yet released, across all per-frame textures.
 // For tests.
-size_t OutstandingVkImageFramesForTesting();
+size_t OutstandingPerFrameFramesForTesting();

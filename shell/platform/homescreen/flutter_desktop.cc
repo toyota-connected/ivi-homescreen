@@ -514,10 +514,57 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
       }
       return result;
     }
+    if (gpu_surface_config.type ==
+        kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame) {
+      if (!gpu_surface_config.callback) {
+        ihs::log::error(
+            "RegisterExternalTexture: gpu_surface_config.callback is null");
+        return result;
+      }
+      if (texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+        return result;
+      }
+      // The engine samples the texture in its own GL context, so only a
+      // backend that renders with OpenGL can resolve it. Refused before
+      // anything is recorded or the producer is called.
+      BackendVulkanContext vk{};
+      Backend* backend = RegistrarBackend(texture_registrar);
+      if (!backend || backend->GetVulkanContext(&vk) ||
+          !backend->SamplesExternalTextures()) {
+        ihs::log::error(
+            "RegisterExternalTexture: "
+            "kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame requires an "
+            "OpenGL backend");
+        return result;
+      }
+
+      // As with a VkImage texture, the callback is not invoked here: it runs
+      // at each engine resolve and names the texture current at that time.
+      auto texture = std::make_shared<PerFrameTexture>();
+      texture->callback = gpu_surface_config.callback;
+      texture->user_data = gpu_surface_config.user_data;
+
+      const int64_t id = g_next_embedder_texture_id.fetch_add(1);
+      auto desc = std::make_unique<GL_TEXTURE_2D_DESC>();
+      desc->gl_per_frame = std::move(texture);
+      texture_registrar->texture_registry[id] = std::move(desc);
+
+      IHS_TRACE("RegisterExternalTexture (GL per frame): {}, {}",
+                fmt::ptr(texture_registrar->engine->flutter_engine), id);
+      if (kSuccess == LibFlutterEngine->RegisterExternalTexture(
+                          texture_registrar->engine->flutter_engine, id)) {
+        result = id;
+      } else {
+        texture_registrar->texture_registry.erase(id);
+        ihs::log::error("Failed to Register Texture");
+      }
+      return result;
+    }
     if (gpu_surface_config.type != kFlutterDesktopGpuSurfaceTypeGlTexture2D) {
       ihs::log::error(
           "RegisterExternalTexture: only "
-          "kFlutterDesktopGpuSurfaceTypeGlTexture2D "
+          "kFlutterDesktopGpuSurfaceTypeGlTexture2D, "
+          "kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame "
           "and kFlutterDesktopGpuSurfaceTypeVkImage are supported");
       return result;
     }
@@ -592,16 +639,18 @@ void FlutterDesktopTextureRegistrarUnregisterExternalTexture(
     }
   }
 
-  if (removed && removed->vk_image) {
+  if (removed && (removed->vk_image || removed->gl_per_frame)) {
     // The engine may still be sampling this texture's last frame; complete
     // the unregistration once it has released every frame, so the plugin
     // does not free an image (or its release context) still in use.
-    if (!RetireVkImageTexture(removed->vk_image, callback, user_data)) {
+    const auto& per_frame =
+        removed->vk_image ? removed->vk_image : removed->gl_per_frame;
+    if (!RetirePerFrameTexture(per_frame, callback, user_data)) {
       ihs::log::warn(
-          "UnregisterExternalTexture: VkImage texture {} unregistered without "
+          "UnregisterExternalTexture: {} texture {} unregistered without "
           "a completion callback while the engine still holds its frames; "
           "their release callbacks will run after this call returns",
-          texture_id);
+          removed->vk_image ? "VkImage" : "per-frame GL", texture_id);
     }
     return;
   }

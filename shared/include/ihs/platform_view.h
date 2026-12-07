@@ -453,10 +453,11 @@ IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_is_platform_thread(void);
  * thread, mark-frame-available from any thread.
  *
  * Which kinds draw depends on the backend. An OpenGL backend takes pixel
- * buffers and GL textures; a Vulkan backend takes pixel buffers and VkImages,
- * and refuses a GL texture at registration. One case the shell cannot refuse:
- * an engine older than Flutter 3.50 has no Vulkan external textures, accepts
- * the registration anyway and reports nothing. The sign of it is the
+ * buffers and GL textures, of the kind fixed at registration or, from 1.27,
+ * the kind named again each frame; a Vulkan backend takes pixel buffers and
+ * VkImages, and refuses a GL texture at registration. One case the shell cannot
+ * refuse: an engine older than Flutter 3.50 has no Vulkan external textures,
+ * accepts the registration anyway and reports nothing. The sign of it is the
  * producer's own gpu-surface callback, which the engine calls each time it
  * resolves the texture for a frame: if frames have been marked available, the
  * view has presented, and that callback has never run, the engine is not
@@ -557,9 +558,12 @@ IHS_EXPORT int ihs_pv_vulkan_context(IhsVulkanContext* out);
 
 /*
  * The backend's EGL/GBM objects, for a GL plugin that renders into an FBO and
- * exports a dma-buf (on an EGL backend — wayland-egl or drm-kms-egl). Handles
+ * exports a dma-buf, or that hands the engine a GL texture and so needs a
+ * context in its share group (on an EGL backend — wayland-egl, drm-kms-egl
+ * and, from 1.27, headless-egl). Handles
  * are void* so this header stays free of EGL/gbm headers; cast to the matching
- * EGL or gbm type. @egl_context is the shared context the plugin makes current;
+ * EGL or gbm type. @egl_context is the shared context the plugin makes current,
+ * or names as the share_context of a context of its own;
  * @gbm_device is set on a DRM backend (allocate scanout-capable buffers there)
  * and NULL on wayland-egl (export via EGL_MESA_image_dma_buf_export instead).
  * All NULL on a Vulkan backend — use ihs_pv_vulkan_context there. A plugin that
