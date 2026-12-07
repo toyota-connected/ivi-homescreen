@@ -308,6 +308,13 @@ class FlutterView {
   // start-up did (#760).
   [[nodiscard]] homescreen::ViewExtent ResolveViewExtent() const;
 
+  // The pixel ratio this view runs at: [view] pixel_ratio when set, else the
+  // ratio ResolveAutoPixelRatio derived from reference_dpi, else 1.0.
+  [[nodiscard]] double PixelRatio() const;
+  // With [view] reference_dpi and no pixel_ratio: the output's pixel density
+  // over reference_dpi, from the physical size the backend reports.
+  void ResolveAutoPixelRatio();
+
  public:
   [[nodiscard]] bool IsSuspended() const { return m_suspended; }
 
@@ -459,6 +466,8 @@ class FlutterView {
   std::shared_ptr<AccessibilityTree> m_accessibility_tree;
 #endif
   const Configuration::Config m_config;
+  // Set by ResolveAutoPixelRatio (reference_dpi); see PixelRatio().
+  std::optional<double> m_auto_pixel_ratio;
   std::shared_ptr<PlatformChannel> m_platform_channel;
   size_t m_index;
   // Assigned by App; see the constructor.

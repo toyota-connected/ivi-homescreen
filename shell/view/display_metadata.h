@@ -16,8 +16,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 #include <shell/platform/embedder/embedder.h>
 
@@ -81,6 +83,59 @@ inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
       std::lround(static_cast<double>(extent.height) * extent.scale));
   display.device_pixel_ratio = pixel_ratio * extent.scale;
   return display;
+}
+
+// Whether a reported physical size is really an aspect ratio. Some TVs and
+// projectors put 16:9 or 16:10 in the EDID size fields (160x90 mm, say),
+// which would read as a tiny, very dense panel: a 1080p display "160x90 mm"
+// comes out at 305 dpi. These are the values GNOME's Mutter ignores for the
+// same reason, in either orientation.
+[[nodiscard]] inline bool IsAspectRatioAsSize(const uint32_t width_mm,
+                                              const uint32_t height_mm) {
+  const uint32_t w = std::max(width_mm, height_mm);
+  const uint32_t h = std::min(width_mm, height_mm);
+  return (w == 16 && (h == 9 || h == 10)) ||
+         (w == 160 && (h == 90 || h == 100)) ||
+         (w == 1600 && (h == 900 || h == 1000));
+}
+
+// An output's pixel density, in pixels per inch, from its mode and the
+// physical size it reports. Taken along the diagonal, so the result does not
+// depend on which way the panel is turned. nullopt when the size is unusable:
+// either side 0 -- a connector without EDID size, for one -- or an aspect
+// ratio in place of a size (IsAspectRatioAsSize).
+[[nodiscard]] inline std::optional<double> OutputDensityDpi(
+    const uint32_t width_px,
+    const uint32_t height_px,
+    const uint32_t width_mm,
+    const uint32_t height_mm) {
+  if (width_px == 0 || height_px == 0 || width_mm == 0 || height_mm == 0 ||
+      IsAspectRatioAsSize(width_mm, height_mm)) {
+    return std::nullopt;
+  }
+  const double diagonal_px =
+      std::hypot(static_cast<double>(width_px), static_cast<double>(height_px));
+  const double diagonal_in = std::hypot(static_cast<double>(width_mm),
+                                        static_cast<double>(height_mm)) /
+                             25.4;
+  return diagonal_px / diagonal_in;
+}
+
+// The pixel ratio [view] reference_dpi asks for: the output's density over
+// the reference density, so that a panel of the reference density runs at
+// 1.0 and a denser one proportionally larger. Rounded to hundredths, so
+// panels of the same density get the same ratio despite the millimeter
+// rounding in what they report, and kept within [0.25, 8]. nullopt when the
+// density is unknown or the reference is not positive.
+[[nodiscard]] inline std::optional<double> PixelRatioFromDensity(
+    const std::optional<double> density_dpi,
+    const double reference_dpi) {
+  if (!density_dpi.has_value() || !(reference_dpi > 0.0) ||
+      !(*density_dpi > 0.0)) {
+    return std::nullopt;
+  }
+  const double ratio = std::round(*density_dpi / reference_dpi * 100.0) / 100.0;
+  return std::clamp(ratio, 0.25, 8.0);
 }
 
 }  // namespace homescreen

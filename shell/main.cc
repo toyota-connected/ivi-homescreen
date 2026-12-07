@@ -126,6 +126,10 @@ void PublishIhsConfig(const std::vector<Configuration::Config>& configs) {
       ihs_config_builder_set_double(builder, view, "pixel_ratio",
                                     *v.pixel_ratio);
     }
+    if (v.reference_dpi.has_value()) {
+      ihs_config_builder_set_double(builder, view, "reference_dpi",
+                                    *v.reference_dpi);
+    }
     if (v.fullscreen.has_value()) {
       ihs_config_builder_set_bool(builder, view, "fullscreen",
                                   *v.fullscreen ? 1 : 0);

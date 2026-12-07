@@ -24,7 +24,10 @@
 #include "backend/backend.h"
 #include "view/display_metadata.h"
 
+using homescreen::IsAspectRatioAsSize;
 using homescreen::MakeDisplayMetadata;
+using homescreen::OutputDensityDpi;
+using homescreen::PixelRatioFromDensity;
 using homescreen::ViewExtent;
 
 namespace {
@@ -130,4 +133,67 @@ TEST(DisplayMetadata, ABackendsRateComesFromThePeriodItPacesTo) {
 
   const SilentBackend silent;
   EXPECT_DOUBLE_EQ(static_cast<const Backend&>(silent).RefreshRateHz(), 0.0);
+}
+
+// [view] reference_dpi: the pixel ratio from the output's density.
+
+TEST(PixelRatioFromDensity, DensityIsTakenAlongTheDiagonal) {
+  // A 12.1" 1280x800 panel that reports 261x163 mm (AUO G121EAN01).
+  const auto dpi = OutputDensityDpi(1280, 800, 261, 163);
+  ASSERT_TRUE(dpi.has_value());
+  EXPECT_NEAR(*dpi, 124.6, 0.1);
+}
+
+TEST(PixelRatioFromDensity, TurningThePanelChangesNothing) {
+  EXPECT_DOUBLE_EQ(*OutputDensityDpi(1280, 800, 261, 163),
+                   *OutputDensityDpi(800, 1280, 163, 261));
+}
+
+TEST(PixelRatioFromDensity, AnUnknownSizeHasNoDensity) {
+  EXPECT_FALSE(OutputDensityDpi(1280, 800, 0, 0).has_value());
+  EXPECT_FALSE(OutputDensityDpi(1280, 800, 261, 0).has_value());
+  EXPECT_FALSE(OutputDensityDpi(0, 0, 261, 163).has_value());
+}
+
+TEST(PixelRatioFromDensity, AnAspectRatioIsNotASize) {
+  // Some TVs and projectors report 16:9 or 16:10 instead of a size.
+  EXPECT_TRUE(IsAspectRatioAsSize(160, 90));
+  EXPECT_TRUE(IsAspectRatioAsSize(160, 100));
+  EXPECT_TRUE(IsAspectRatioAsSize(16, 9));
+  EXPECT_TRUE(IsAspectRatioAsSize(1600, 1000));
+  EXPECT_TRUE(IsAspectRatioAsSize(90, 160)) << "either orientation";
+  EXPECT_FALSE(IsAspectRatioAsSize(261, 163));
+  EXPECT_FALSE(IsAspectRatioAsSize(160, 120));
+  EXPECT_FALSE(OutputDensityDpi(1920, 1080, 160, 90).has_value())
+      << "would otherwise read as 305 dpi";
+}
+
+TEST(PixelRatioFromDensity, AReferenceDensityPanelRunsAtOne) {
+  EXPECT_DOUBLE_EQ(
+      *PixelRatioFromDensity(OutputDensityDpi(1280, 800, 261, 163), 124.7),
+      1.0);
+}
+
+TEST(PixelRatioFromDensity, ASmallerPanelOfTheSameResolutionRunsLarger) {
+  // 10.1" 1280x800 (AUO G101EAN02, 217x136 mm) against the 12.1" reference:
+  // the same UI comes out the same physical size.
+  EXPECT_DOUBLE_EQ(
+      *PixelRatioFromDensity(OutputDensityDpi(1280, 800, 217, 136), 124.7),
+      1.2);
+}
+
+TEST(PixelRatioFromDensity, TheRatioIsRoundedToHundredths) {
+  EXPECT_DOUBLE_EQ(*PixelRatioFromDensity(100.0, 96.0), 1.04);
+  EXPECT_DOUBLE_EQ(*PixelRatioFromDensity(160.0, 96.0), 1.67);
+}
+
+TEST(PixelRatioFromDensity, TheRatioStaysWithinItsBounds) {
+  EXPECT_DOUBLE_EQ(*PixelRatioFromDensity(10.0, 96.0), 0.25);
+  EXPECT_DOUBLE_EQ(*PixelRatioFromDensity(5000.0, 96.0), 8.0);
+}
+
+TEST(PixelRatioFromDensity, NoRatioWithoutADensityOrAReference) {
+  EXPECT_FALSE(PixelRatioFromDensity(std::nullopt, 96.0).has_value());
+  EXPECT_FALSE(PixelRatioFromDensity(124.6, 0.0).has_value());
+  EXPECT_FALSE(PixelRatioFromDensity(124.6, -1.0).has_value());
 }

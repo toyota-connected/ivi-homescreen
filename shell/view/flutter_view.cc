@@ -222,6 +222,7 @@ FlutterView::FlutterView(Configuration::Config config,
   ihs::engine_switches::SetImpellerActive(
       EngineSwitchesEnableImpeller(m_config.view.engine_args));
   m_backend = Backend::Create(m_config, display);
+  ResolveAutoPixelRatio();
 
   IHS_DEBUG("Width: {}, Height: {}",
             m_config.view.width.value_or(kDefaultViewWidth),
@@ -277,8 +278,7 @@ FlutterView::FlutterView(Configuration::Config config,
         wl_output_index, m_config.app_id,
         m_config.view.fullscreen.value_or(false),
         m_config.view.width.value_or(kDefaultViewWidth),
-        m_config.view.height.value_or(kDefaultViewHeight),
-        m_config.view.pixel_ratio.value_or(kDefaultPixelRatio),
+        m_config.view.height.value_or(kDefaultViewHeight), PixelRatio(),
         m_config.view.activation_area_x, m_config.view.activation_area_y,
         m_config.view.activation_area_width,
         m_config.view.activation_area_height, m_backend.get(),
@@ -452,6 +452,56 @@ FlutterView::~FlutterView() {
   if (m_backend) {
     m_backend->ReleaseRenderSurfaces();
   }
+}
+
+double FlutterView::PixelRatio() const {
+  if (m_config.view.pixel_ratio.has_value()) {
+    return *m_config.view.pixel_ratio;
+  }
+  return m_auto_pixel_ratio.value_or(kDefaultPixelRatio);
+}
+
+void FlutterView::ResolveAutoPixelRatio() {
+  if (!m_config.view.reference_dpi.has_value()) {
+    return;
+  }
+  const double reference = *m_config.view.reference_dpi;
+  if (m_config.view.pixel_ratio.has_value()) {
+    ihs::log::info(
+        "[FlutterView] pixel_ratio {} is set; reference_dpi {} not used",
+        *m_config.view.pixel_ratio, reference);
+    return;
+  }
+  if (!(reference > 0)) {
+    ihs::log::warn("[FlutterView] reference_dpi {} is not positive; ignored",
+                   reference);
+    return;
+  }
+  const auto size = m_backend ? m_backend->PhysicalSize() : std::nullopt;
+  if (!size.has_value()) {
+    ihs::log::warn(
+        "[FlutterView] reference_dpi {}: this backend does not report the "
+        "output's physical size; pixel ratio {}",
+        reference, kDefaultPixelRatio);
+    return;
+  }
+  const std::optional<double> dpi = homescreen::OutputDensityDpi(
+      size->width_px, size->height_px, size->width_mm, size->height_mm);
+  const std::optional<double> ratio =
+      homescreen::PixelRatioFromDensity(dpi, reference);
+  if (!ratio.has_value()) {
+    ihs::log::warn(
+        "[FlutterView] reference_dpi {}: the output reports no usable "
+        "physical size ({}x{} mm); pixel ratio {}",
+        reference, size->width_mm, size->height_mm, kDefaultPixelRatio);
+    return;
+  }
+  m_auto_pixel_ratio = ratio;
+  ihs::log::info(
+      "[FlutterView] pixel ratio {:.2f}: output {}x{} px, {}x{} mm "
+      "({:.1f} dpi), reference {} dpi",
+      *ratio, size->width_px, size->height_px, size->width_mm, size->height_mm,
+      *dpi, reference);
 }
 
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
@@ -709,7 +759,7 @@ bool FlutterView::Initialize() {
   const FlutterEngineDisplay display = homescreen::MakeDisplayMetadata(
       m_backend ? m_backend->RefreshRateHz() : 0.0,
       m_display->GetRefreshRate(static_cast<uint32_t>(m_index)), extent,
-      m_config.view.pixel_ratio.value_or(kDefaultPixelRatio));
+      PixelRatio());
   LibFlutterEngine->NotifyDisplayUpdate(m_flutter_engine->GetFlutterEngine(),
                                         kFlutterEngineDisplaysUpdateTypeStartup,
                                         &display, 1);
@@ -750,8 +800,7 @@ bool FlutterView::Initialize() {
   if (!handled_by_wayland) {
     // The configured [view] pixel_ratio is otherwise only reported through
     // NotifyDisplayUpdate; the window metrics are what Flutter lays out with.
-    m_flutter_engine->SetInitialPixelRatio(
-        m_config.view.pixel_ratio.value_or(kDefaultPixelRatio));
+    m_flutter_engine->SetInitialPixelRatio(PixelRatio());
     const auto result = m_flutter_engine->SetWindowSize(
         static_cast<size_t>(extent.height), static_cast<size_t>(extent.width));
     ihs::log::info("[FlutterView] SendWindowMetrics {}x{} result={}",
@@ -891,8 +940,7 @@ void FlutterView::UpdateDisplayMetadata() const {
   const homescreen::ViewExtent extent = ResolveViewExtent();
   const FlutterEngineDisplay display = homescreen::MakeDisplayMetadata(
       m_backend ? m_backend->RefreshRateHz() : 0.0,
-      m_display->GetRefreshRate(output_index), extent,
-      m_config.view.pixel_ratio.value_or(kDefaultPixelRatio));
+      m_display->GetRefreshRate(output_index), extent, PixelRatio());
   // kFlutterEngineDisplaysUpdateTypeStartup is the only value the embedder
   // enum defines (embedder.h): the type names which displays are being
   // described, not whether this is the first time they are.
