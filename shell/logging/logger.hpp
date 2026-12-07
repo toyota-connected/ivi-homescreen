@@ -38,10 +38,17 @@ class IhsLogContext {
   IhsLogContext(const char* id, const char* description)
       : index_(open(id, description)) {}
 
+  // A context already opened, by the index the bridge gave for it.
+  [[nodiscard]] static IhsLogContext FromIndex(int32_t index) noexcept {
+    return IhsLogContext(index);
+  }
+
   [[nodiscard]] bool is_valid() const noexcept { return index_ >= 0; }
   [[nodiscard]] int32_t index() const noexcept { return index_; }
 
  private:
+  explicit IhsLogContext(int32_t index) noexcept : index_(index) {}
+
   static int32_t open(const char* id, const char* description) {
     const IhsLogContextOptions options{
         sizeof(IhsLogContextOptions), description, {}};

@@ -48,6 +48,7 @@
 #include "ihs/logging.h"
 #include "logging/logger.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -61,20 +62,30 @@ namespace ihs::log {
 // first log after IHS_LOGGING_START (which main() calls before anything logs).
 // If the first use happens before start, the open returns an invalid handle;
 // rather than cache that permanently (which would silently wedge all logging),
-// re-attempt while invalid so logging recovers once the bridge is up. The
-// pre-start window is single-threaded (no producers exist before start), so the
-// re-open needs no synchronization.
-inline IhsLogContext& default_context() {
-  static IhsLogContext ctx("SHEL", "ivi-homescreen shell");
-  if (!ctx.is_valid()) {
-    ctx = IhsLogContext("SHEL", "ivi-homescreen shell");
+// re-attempt while invalid so logging recovers once the bridge is up.
+//
+// Any thread may be the one that re-attempts: the shell starts logging before
+// it has other threads, but a test or a tool that links this header need not.
+// So the cached index is atomic and is only ever written once it is valid. Two
+// threads racing the open get the same index back (the bridge caches contexts
+// by id), which makes a duplicate attempt a lookup and nothing more. Once
+// resolved, every call is one relaxed load.
+inline IhsLogContext default_context() {
+  static std::atomic<int32_t> index{-1};
+  const int32_t cached = index.load(std::memory_order_relaxed);
+  if (cached >= 0) {
+    return IhsLogContext::FromIndex(cached);
   }
-  return ctx;
+  const IhsLogContext opened("SHEL", "ivi-homescreen shell");
+  if (opened.is_valid()) {
+    index.store(opened.index(), std::memory_order_relaxed);
+  }
+  return opened;
 }
 
 namespace detail {
 
-inline bool passes(IhsLogContext& ctx, IhsLogLevel level) {
+inline bool passes(const IhsLogContext& ctx, IhsLogLevel level) {
   return ctx.is_valid() &&
          ihs_log_enabled(ctx.index(), static_cast<std::uint8_t>(level)) != 0;
 }
@@ -94,7 +105,7 @@ inline void maybe_flush(IhsLogLevel level) {
 // string that may itself contain '{'/'}' and matches spdlog's single-argument
 // (non-formatting) behavior.
 inline void emit_raw(IhsLogLevel level, std::string_view msg) {
-  IhsLogContext& ctx = default_context();
+  const IhsLogContext ctx = default_context();
   if (!passes(ctx, level)) {
     return;
   }
@@ -110,7 +121,7 @@ template <class... Args>
 inline void emit_fmt(IhsLogLevel level,
                      fmt::format_string<Args...> fmt_str,
                      Args&&... args) {
-  IhsLogContext& ctx = default_context();
+  const IhsLogContext ctx = default_context();
   if (!passes(ctx, level)) {
     return;
   }

@@ -187,7 +187,7 @@ DLT is implemented via [`ihs_shared`](../../shared/src/logging/sink_dlt.cpp) and
 - **Nothing appears in the log.** Confirm `IHS_LOGGING_START` ran before the
   first log (`main()` calls it first). Before start, `default_context()` returns
   an invalid handle and calls are dropped, but it re-opens automatically once the
-  bridge is up. Check `IHS_LOG_LEVEL` is not set to `off` or below your call's
+  bridge is up, from whichever thread logs next. Check `IHS_LOG_LEVEL` is not set to `off` or below your call's
   level.
 - **A line was dropped under load.** `ihs_log` is wait-free and drops on ring
   overflow (producer outrunning the drain worker), bumping a per-ring counter.
