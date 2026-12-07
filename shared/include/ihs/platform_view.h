@@ -480,10 +480,14 @@ ihs_pv_texture_registrar(void);
  * IHS_FLUTTER_FRAME_PACED at most one frame begins a refresh, at that moment;
  * without it a frame Flutter asks for while idle may begin at once.
  *
- * @vblank_ns is a recent vblank of the output pacing the engine, in
+ * @vblank_ns is the last vblank reported for the output pacing the engine, in
  * CLOCK_MONOTONIC: a page flip's on the DRM backends, the presented time
- * wp_presentation reports on the Wayland ones. It may be a refresh or two old;
- * only its phase is meant to be used.
+ * wp_presentation reports on the Wayland ones. Only its phase is meant to be
+ * used, so do not read its age as anything. Vblanks are reported as frames are
+ * shown: while the engine shows nothing new (an idle UI, a display refusing
+ * frames) it can be seconds old, and the phase is still right. It can also be
+ * slightly in the future: a flip's timestamp is the vblank the driver computed,
+ * which has been seen up to 0.75 ms ahead of CLOCK_MONOTONIC.
  */
 #define IHS_FLUTTER_FRAME_PACED 0x1u
 
