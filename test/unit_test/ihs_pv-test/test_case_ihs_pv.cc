@@ -899,6 +899,96 @@ TEST(IhsPvSurface, IsPlatformThreadForwardsToHost) {
   detach_host();
 }
 
+// ihs_pv_texture_registrar (1.26): the registrar, for a library with no plugin
+// registrar to ask. The shell decides what to hand back; these cover the
+// forwarding and the three ways it comes back null.
+namespace {
+
+// Stands in for the opaque registrar. Only its address is compared.
+int g_fake_registrar_storage = 0;
+FlutterDesktopTextureRegistrar* fake_registrar() {
+  return reinterpret_cast<FlutterDesktopTextureRegistrar*>(
+      &g_fake_registrar_storage);
+}
+
+struct RegistrarHostState {
+  FlutterDesktopTextureRegistrar* answer{nullptr};
+  int calls{0};
+};
+
+FlutterDesktopTextureRegistrar* mock_texture_registrar(void* user_data) {
+  auto* state = static_cast<RegistrarHostState*>(user_data);
+  ++state->calls;
+  return state->answer;
+}
+
+IhsPvHost make_registrar_host(RegistrarHostState* state) {
+  IhsPvHost h{};
+  h.struct_size = sizeof(h);
+  h.user_data = state;
+  h.texture_registrar = mock_texture_registrar;
+  return h;
+}
+
+}  // namespace
+
+TEST(IhsPvSurface, TextureRegistrarForwardsToHost) {
+  RegistrarHostState state;
+  const IhsPvHost host = make_registrar_host(&state);
+  ihs_pv_set_host(&host);
+
+  // The host's refusal (no running engine, or one that samples nothing).
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+  EXPECT_EQ(state.calls, 1);
+
+  state.answer = fake_registrar();
+  EXPECT_EQ(ihs_pv_texture_registrar(), fake_registrar());
+  EXPECT_EQ(state.calls, 2);
+
+  detach_host();
+}
+
+TEST(IhsPvSurface, TextureRegistrarIsNullWithoutAHost) {
+  detach_host();
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+
+  // A host that never set the hook.
+  RegistrarHostState state;
+  IhsPvHost host = make_registrar_host(&state);
+  host.texture_registrar = nullptr;
+  ihs_pv_set_host(&host);
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+  EXPECT_EQ(state.calls, 0);
+
+  detach_host();
+}
+
+// A shell built against the header before the member existed passes a shorter
+// IhsPvHost; the forwarder must not read past its end.
+TEST(IhsPvSurface, TextureRegistrarAbsentOnOlderHost) {
+  RegistrarHostState state;
+  state.answer = fake_registrar();
+  IhsPvHost host = make_registrar_host(&state);
+  host.struct_size = offsetof(IhsPvHost, texture_registrar);
+  ihs_pv_set_host(&host);
+
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+  EXPECT_EQ(state.calls, 0);
+
+  detach_host();
+}
+
+// The capability sub-table reaches the same entry point, last in the table.
+TEST(IhsPvSurface, TheApiTableCarriesTheTextureRegistrar) {
+  const IhsApi* api = ihs_get_api(IHS_SHARED_ABI_VERSION);
+  ASSERT_NE(api, nullptr);
+  ASSERT_NE(api->platform_view, nullptr);
+  const IhsPlatformViewApi* pv = api->platform_view;
+  ASSERT_GE(pv->struct_size, offsetof(IhsPlatformViewApi, texture_registrar) +
+                                 sizeof(pv->texture_registrar));
+  EXPECT_EQ(pv->texture_registrar, &ihs_pv_texture_registrar);
+}
+
 // A shell built against the header before these members existed passes a
 // shorter IhsPvHost. The forwarders must not read past its end.
 TEST(IhsPvSurface, PlatformTaskAbsentOnOlderHost) {

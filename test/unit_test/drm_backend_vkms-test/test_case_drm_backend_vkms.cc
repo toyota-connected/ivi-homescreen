@@ -44,6 +44,7 @@
 #include "engine_switches.h"
 #include "logging/logger.hpp"
 #include "platform/homescreen/flutter_desktop_engine_state.h"
+#include "platform/homescreen/flutter_desktop_texture_registrar.h"
 #include "platform/homescreen/flutter_desktop_view_controller_state.h"
 #include "platform/homescreen/platform_views/egl_dmabuf_import.h"
 #include "platform/homescreen/platform_views/platform_view_host.h"
@@ -4612,6 +4613,30 @@ TEST_F(DrmBackendVkmsRefreshRate, ReportsThePeriodFromTheModesTimings) {
 }
 
 }  // namespace
+
+// ihs_pv_texture_registrar through the real host: the registrar comes back
+// only while there is an engine to register a texture with.
+TEST_F(PvHostVkms, TheTextureRegistrarIsOfferedOnlyWhileTheEngineRuns) {
+  // No engine yet: Initialize() was never called on this fixture's view.
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+
+  // Only compared against null by the host, never called through.
+  int engine_stand_in = 0;
+  state_.flutter_engine =
+      reinterpret_cast<FLUTTER_API_SYMBOL(FlutterEngine)>(&engine_stand_in);
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr) << "no registrar made yet";
+
+  state_.texture_registrar = std::make_unique<FlutterDesktopTextureRegistrar>();
+  EXPECT_EQ(ihs_pv_texture_registrar(), state_.texture_registrar.get());
+
+  // Teardown latches this before the engine state goes; a library asking then
+  // must not be handed a registrar that is about to be freed.
+  state_.texture_registrar->shutting_down.store(true);
+  EXPECT_EQ(ihs_pv_texture_registrar(), nullptr);
+
+  state_.texture_registrar.reset();
+  state_.flutter_engine = nullptr;
+}
 
 // Own main rather than gtest_main: the shell's logging has to be started
 // before any of it runs, and a compositor failure that logs nothing is very

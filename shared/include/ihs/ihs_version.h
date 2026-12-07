@@ -39,10 +39,12 @@
  * adds FlutterDesktopTextureBeginWork/EndWork, so a plugin doing Vulkan work
  * on the shell's device can keep teardown from destroying it underneath. 1.25
  * reports how long a view's frame takes from the take to the screen
- * (IhsPvCapabilities::latch_to_display_ns).
+ * (IhsPvCapabilities::latch_to_display_ns). 1.26 adds
+ * ihs_pv_texture_registrar, so a library with no plugin registrar can
+ * register an external texture.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 25u
+#define IHS_SHARED_ABI_MINOR 26u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 
