@@ -509,8 +509,11 @@ typedef struct IhsFlutterFrameClock {
  * the engine, so a call during or after teardown is safe.
  *
  * Returns IHS_PV_OK with every field set; IHS_PV_ERR_UNSUPPORTED when no
- * vsync source drives the engine (the headless backends) or none has reported
- * a vblank yet; IHS_PV_ERR_NO_BACKEND when no engine is running;
+ * vsync source drives the engine -- the headless backends, or a Wayland
+ * backend whose compositor's presentation clock is not CLOCK_MONOTONIC
+ * (headless Weston, for one), where the shell turns Wayland vsync off -- or
+ * when none has reported a vblank yet; IHS_PV_ERR_NO_BACKEND when no engine
+ * is running;
  * IHS_PV_ERR_INVALID for a NULL @out or a @struct_size that does not reach
  * @flags. Nothing in @out but @struct_size is defined on an error.
  *
