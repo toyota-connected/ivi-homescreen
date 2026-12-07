@@ -18,6 +18,26 @@ bool PopulateExternalGlTextureFrame(
     size_t width,
     size_t height,
     FlutterOpenGLTexture* texture_out) {
+  // A per-frame GL texture is looked up under the registrar mutex and
+  // resolved with it released, as a VkImage texture is: its producer may
+  // register or unregister from inside its callback.
+  {
+    std::shared_ptr<PerFrameTexture> per_frame;
+    {
+      std::scoped_lock<std::mutex> lookup(texture_registrar->texture_mutex);
+      const auto found = texture_registrar->texture_registry.find(texture_id);
+      if (found != texture_registrar->texture_registry.end() && found->second) {
+        per_frame = found->second->gl_per_frame;
+      }
+    }
+    if (per_frame) {
+      if (texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+        return false;
+      }
+      return ResolveGlPerFrameTexture(per_frame, width, height, texture_out);
+    }
+  }
+
   // Hold the registrar mutex for the whole call: it protects the registry
   // map against concurrent Register/Unregister, and keeps |desc| alive while
   // we mutate its cached GL state. The plugin pixel-buffer callback runs

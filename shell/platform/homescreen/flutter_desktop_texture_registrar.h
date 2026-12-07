@@ -43,6 +43,11 @@ struct GL_TEXTURE_2D_DESC {
   // VkImage mode (|kFlutterDesktopGpuSurfaceTypeVkImage|). When set, the
   // GL fields above are unused and the embedder owns no GPU resource.
   std::shared_ptr<VkImageTexture> vk_image;
+
+  // Per-frame GL mode (|kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame|).
+  // When set, the GL fields above are unused: the producer names the texture
+  // again at each resolve, and the embedder owns no GPU resource.
+  std::shared_ptr<PerFrameTexture> gl_per_frame;
 };
 
 // State associated with the texture registrar.

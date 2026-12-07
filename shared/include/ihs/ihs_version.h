@@ -41,10 +41,13 @@
  * reports how long a view's frame takes from the take to the screen
  * (IhsPvCapabilities::latch_to_display_ns). 1.26 adds
  * ihs_pv_texture_registrar, so a library with no plugin registrar can
- * register an external texture.
+ * register an external texture. 1.27 adds the per-frame GL texture type
+ * (kFlutterDesktopGpuSurfaceTypeGlTexture2DPerFrame in
+ * flutter_texture_registrar.h) and has ihs_pv_egl_context answer on
+ * headless-egl; an older shell refuses the type at registration.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 26u
+#define IHS_SHARED_ABI_MINOR 27u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 
