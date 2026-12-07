@@ -23,8 +23,8 @@ class PitchGestureRecognizer extends DoubleFingerGestureRecognizer {
     double tolerance = 180,
     this.claimVictoryOnStart = false,
     super.supportedDevices,
-  })  : assert(tolerance > 0 && tolerance <= 180),
-        tolerance = tolerance * pi / 180;
+  }) : assert(tolerance > 0 && tolerance <= 180),
+       tolerance = tolerance * pi / 180;
   @override
   String get debugDescription => 'Pitch';
 
@@ -138,10 +138,9 @@ class PitchStateWaitingForSlop extends PitchState {
   PitchStateActive? tryAdvance(
     PointerSnapshot currSnapshot, {
     required double slop,
-  }) =>
-      (currSnapshot.center - startSnapshot.center).dy.abs() >= slop
-          ? PitchStateActive(currSnapshot)
-          : null;
+  }) => (currSnapshot.center - startSnapshot.center).dy.abs() >= slop
+      ? PitchStateActive(currSnapshot)
+      : null;
 }
 
 class PitchStateActive extends PitchState {

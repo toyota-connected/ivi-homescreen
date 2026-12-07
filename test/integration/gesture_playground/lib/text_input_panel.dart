@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Toyota Connected North America
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Intent fired by the Ctrl+K shortcut to clear the text field.
 class ClearTextIntent extends Intent {

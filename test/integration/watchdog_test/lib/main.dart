@@ -34,10 +34,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:ui';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 // ---------------------------------------------------------------------------
 // FFI type aliases for watchdog native functions
@@ -186,11 +185,17 @@ class _HomeState extends State<_Home> {
     // still alive the main thread has been petted successfully by the
     // embedder's loop.
     // ------------------------------------------------------------------
-    _setCheck('main_thread_alive', CheckStatus.pending,
-        'Waiting 5.5 s for watchdog timeout window…');
+    _setCheck(
+      'main_thread_alive',
+      CheckStatus.pending,
+      'Waiting 5.5 s for watchdog timeout window…',
+    );
     await Future<void>.delayed(const Duration(milliseconds: 5500));
-    _setCheck('main_thread_alive', CheckStatus.pass,
-        'Process alive after 5.5 s — main-thread watchdog not triggered');
+    _setCheck(
+      'main_thread_alive',
+      CheckStatus.pass,
+      'Process alive after 5.5 s — main-thread watchdog not triggered',
+    );
 
     // ------------------------------------------------------------------
     // channel_available
@@ -201,15 +206,21 @@ class _HomeState extends State<_Home> {
       _setCheck('channel_available', CheckStatus.pass, 'Channel reachable');
     } catch (e) {
       if (_isAbsent(e)) {
-        _setCheck('channel_available', CheckStatus.skip,
-            'Channel absent (BUILD_WATCHDOG=OFF?)');
+        _setCheck(
+          'channel_available',
+          CheckStatus.skip,
+          'Channel absent (BUILD_WATCHDOG=OFF?)',
+        );
         _skipAll('Channel absent — skipping remaining checks');
         _printSummary();
         _running = false;
         return;
       }
-      _setCheck('channel_available', CheckStatus.pass,
-          'Channel reachable (probe threw: $e)');
+      _setCheck(
+        'channel_available',
+        CheckStatus.pass,
+        'Channel reachable (probe threw: $e)',
+      );
     }
 
     // ------------------------------------------------------------------
@@ -230,8 +241,11 @@ class _HomeState extends State<_Home> {
       await _channel.invokeMethod<void>('start', {'source': 3});
       await _channel.invokeMethod<void>('pet', {'source': 3});
       await _channel.invokeMethod<void>('stop', {'source': 3});
-      _setCheck('pet_active', CheckStatus.pass,
-          'start(3) → pet(3) → stop(3) succeeded');
+      _setCheck(
+        'pet_active',
+        CheckStatus.pass,
+        'start(3) → pet(3) → stop(3) succeeded',
+      );
     } catch (e) {
       _setCheck('pet_active', CheckStatus.fail, '$e');
     }
@@ -242,12 +256,18 @@ class _HomeState extends State<_Home> {
     // ------------------------------------------------------------------
     try {
       await _channel.invokeMethod<void>('pet', {'source': 99});
-      _setCheck('pet_inactive_no_crash', CheckStatus.pass,
-          'pet(99) on unregistered source did not throw');
+      _setCheck(
+        'pet_inactive_no_crash',
+        CheckStatus.pass,
+        'pet(99) on unregistered source did not throw',
+      );
     } catch (e) {
       if (e is PlatformException && e.code == 'invalid_source') {
-        _setCheck('pet_inactive_no_crash', CheckStatus.pass,
-            'pet(99) returned invalid_source (acceptable)');
+        _setCheck(
+          'pet_inactive_no_crash',
+          CheckStatus.pass,
+          'pet(99) returned invalid_source (acceptable)',
+        );
       } else {
         _setCheck('pet_inactive_no_crash', CheckStatus.fail, '$e');
       }
@@ -258,12 +278,18 @@ class _HomeState extends State<_Home> {
     // ------------------------------------------------------------------
     try {
       await _channel.invokeMethod<void>('stop', {'source': 99});
-      _setCheck('stop_inactive_no_crash', CheckStatus.pass,
-          'stop(99) on unregistered source did not throw');
+      _setCheck(
+        'stop_inactive_no_crash',
+        CheckStatus.pass,
+        'stop(99) on unregistered source did not throw',
+      );
     } catch (e) {
       if (e is PlatformException && e.code == 'invalid_source') {
-        _setCheck('stop_inactive_no_crash', CheckStatus.pass,
-            'stop(99) returned invalid_source (acceptable)');
+        _setCheck(
+          'stop_inactive_no_crash',
+          CheckStatus.pass,
+          'stop(99) returned invalid_source (acceptable)',
+        );
       } else {
         _setCheck('stop_inactive_no_crash', CheckStatus.fail, '$e');
       }
@@ -279,8 +305,11 @@ class _HomeState extends State<_Home> {
       await _channel.invokeMethod<void>('pet', {'source': 4});
       await _channel.invokeMethod<void>('stop', {'source': 3});
       await _channel.invokeMethod<void>('stop', {'source': 4});
-      _setCheck('multi_source', CheckStatus.pass,
-          'Sources 3 and 4 started, petted, and stopped');
+      _setCheck(
+        'multi_source',
+        CheckStatus.pass,
+        'Sources 3 and 4 started, petted, and stopped',
+      );
     } catch (e) {
       _setCheck('multi_source', CheckStatus.fail, '$e');
     }
@@ -293,8 +322,11 @@ class _HomeState extends State<_Home> {
       await _channel.invokeMethod<void>('start', {'source': 1000000});
       await _channel.invokeMethod<void>('pet', {'source': 1000000});
       await _channel.invokeMethod<void>('stop', {'source': 1000000});
-      _setCheck('large_source_id', CheckStatus.pass,
-          'start/pet/stop(1000000) succeeded');
+      _setCheck(
+        'large_source_id',
+        CheckStatus.pass,
+        'start/pet/stop(1000000) succeeded',
+      );
     } catch (e) {
       _setCheck('large_source_id', CheckStatus.fail, '$e');
     }
@@ -305,15 +337,24 @@ class _HomeState extends State<_Home> {
     // ------------------------------------------------------------------
     try {
       await _channel.invokeMethod<void>('start', {'source': -1});
-      _setCheck('invalid_source_neg', CheckStatus.fail,
-          'start(-1) should have returned invalid_source but succeeded');
+      _setCheck(
+        'invalid_source_neg',
+        CheckStatus.fail,
+        'start(-1) should have returned invalid_source but succeeded',
+      );
     } catch (e) {
       if (e is PlatformException && e.code == 'invalid_source') {
-        _setCheck('invalid_source_neg', CheckStatus.pass,
-            'start(-1) rejected with invalid_source');
+        _setCheck(
+          'invalid_source_neg',
+          CheckStatus.pass,
+          'start(-1) rejected with invalid_source',
+        );
       } else {
-        _setCheck('invalid_source_neg', CheckStatus.fail,
-            'Expected PlatformException(invalid_source), got: $e');
+        _setCheck(
+          'invalid_source_neg',
+          CheckStatus.fail,
+          'Expected PlatformException(invalid_source), got: $e',
+        );
       }
     }
 
@@ -321,11 +362,15 @@ class _HomeState extends State<_Home> {
     // get_callbacks_shape
     // ------------------------------------------------------------------
     try {
-      final callbacks =
-          await _channel.invokeMethod<Map<Object?, Object?>>('get_callbacks');
+      final callbacks = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'get_callbacks',
+      );
       if (callbacks == null) {
-        _setCheck('get_callbacks_shape', CheckStatus.fail,
-            'get_callbacks returned null');
+        _setCheck(
+          'get_callbacks_shape',
+          CheckStatus.fail,
+          'get_callbacks returned null',
+        );
       } else {
         final start = callbacks['start'];
         final pet = callbacks['pet'];
@@ -337,14 +382,18 @@ class _HomeState extends State<_Home> {
             stop is int &&
             stop != 0) {
           _setCheck(
-              'get_callbacks_shape',
-              CheckStatus.pass,
-              'start=0x${start.toRadixString(16)}, '
-                  'pet=0x${pet.toRadixString(16)}, '
-                  'stop=0x${stop.toRadixString(16)}');
+            'get_callbacks_shape',
+            CheckStatus.pass,
+            'start=0x${start.toRadixString(16)}, '
+                'pet=0x${pet.toRadixString(16)}, '
+                'stop=0x${stop.toRadixString(16)}',
+          );
         } else {
-          _setCheck('get_callbacks_shape', CheckStatus.fail,
-              'Unexpected shape: start=$start pet=$pet stop=$stop');
+          _setCheck(
+            'get_callbacks_shape',
+            CheckStatus.fail,
+            'Unexpected shape: start=$start pet=$pet stop=$stop',
+          );
         }
       }
     } catch (e) {
@@ -357,11 +406,15 @@ class _HomeState extends State<_Home> {
     // native watchdog functions directly via dart:ffi.
     // ------------------------------------------------------------------
     try {
-      final callbacks =
-          await _channel.invokeMethod<Map<Object?, Object?>>('get_callbacks');
+      final callbacks = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'get_callbacks',
+      );
       if (callbacks == null) {
-        _setCheck('ffi_start_pet_stop', CheckStatus.fail,
-            'get_callbacks returned null');
+        _setCheck(
+          'ffi_start_pet_stop',
+          CheckStatus.fail,
+          'get_callbacks returned null',
+        );
       } else {
         final startAddr = callbacks['start'] as int;
         final petAddr = callbacks['pet'] as int;
@@ -370,19 +423,22 @@ class _HomeState extends State<_Home> {
         final nativeStart =
             Pointer<NativeFunction<_WatchdogNative>>.fromAddress(startAddr)
                 .asFunction<_WatchdogDart>();
-        final nativePet =
-            Pointer<NativeFunction<_WatchdogNative>>.fromAddress(petAddr)
-                .asFunction<_WatchdogDart>();
-        final nativeStop =
-            Pointer<NativeFunction<_WatchdogNative>>.fromAddress(stopAddr)
-                .asFunction<_WatchdogDart>();
+        final nativePet = Pointer<NativeFunction<_WatchdogNative>>.fromAddress(
+          petAddr,
+        ).asFunction<_WatchdogDart>();
+        final nativeStop = Pointer<NativeFunction<_WatchdogNative>>.fromAddress(
+          stopAddr,
+        ).asFunction<_WatchdogDart>();
 
         nativeStart(5);
         nativePet(5);
         nativeStop(5);
 
-        _setCheck('ffi_start_pet_stop', CheckStatus.pass,
-            'FFI start(5) → pet(5) → stop(5) completed without crash');
+        _setCheck(
+          'ffi_start_pet_stop',
+          CheckStatus.pass,
+          'FFI start(5) → pet(5) → stop(5) completed without crash',
+        );
       }
     } catch (e) {
       _setCheck('ffi_start_pet_stop', CheckStatus.fail, '$e');
@@ -395,12 +451,17 @@ class _HomeState extends State<_Home> {
     // no return value is produced, so we verify absence of exceptions.
     // ------------------------------------------------------------------
     try {
-      await _channel
-          .invokeMethod<void>('start', {'source': 6, 'name': 'TestSource'});
+      await _channel.invokeMethod<void>('start', {
+        'source': 6,
+        'name': 'TestSource',
+      });
       await _channel.invokeMethod<void>('pet', {'source': 6});
       await _channel.invokeMethod<void>('stop', {'source': 6});
-      _setCheck('start_with_name', CheckStatus.pass,
-          'start(6, name: TestSource) → pet(6) → stop(6) succeeded');
+      _setCheck(
+        'start_with_name',
+        CheckStatus.pass,
+        'start(6, name: TestSource) → pet(6) → stop(6) succeeded',
+      );
     } catch (e) {
       _setCheck('start_with_name', CheckStatus.fail, '$e');
     }
@@ -410,12 +471,15 @@ class _HomeState extends State<_Home> {
   }
 
   void _printSummary() {
-    final int passed =
-        _checks.where((c) => c.status == CheckStatus.pass).length;
-    final int failed =
-        _checks.where((c) => c.status == CheckStatus.fail).length;
-    final int skipped =
-        _checks.where((c) => c.status == CheckStatus.skip).length;
+    final int passed = _checks
+        .where((c) => c.status == CheckStatus.pass)
+        .length;
+    final int failed = _checks
+        .where((c) => c.status == CheckStatus.fail)
+        .length;
+    final int skipped = _checks
+        .where((c) => c.status == CheckStatus.skip)
+        .length;
 
     final Map<String, dynamic> checks = {
       for (final c in _checks)
@@ -455,12 +519,15 @@ class _HomeState extends State<_Home> {
 
   @override
   Widget build(BuildContext context) {
-    final int passed =
-        _checks.where((c) => c.status == CheckStatus.pass).length;
-    final int failed =
-        _checks.where((c) => c.status == CheckStatus.fail).length;
-    final int skipped =
-        _checks.where((c) => c.status == CheckStatus.skip).length;
+    final int passed = _checks
+        .where((c) => c.status == CheckStatus.pass)
+        .length;
+    final int failed = _checks
+        .where((c) => c.status == CheckStatus.fail)
+        .length;
+    final int skipped = _checks
+        .where((c) => c.status == CheckStatus.skip)
+        .length;
 
     return Scaffold(
       appBar: AppBar(
@@ -531,10 +598,7 @@ class _CheckRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            symbol,
-            style: TextStyle(color: dotColor, fontSize: 18),
-          ),
+          Text(symbol, style: TextStyle(color: dotColor, fontSize: 18)),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -542,16 +606,14 @@ class _CheckRow extends StatelessWidget {
               children: [
                 Text(
                   check.name,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.bold),
                 ),
                 if (check.detail.isNotEmpty)
                   Text(
                     check.detail,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.white54,
-                        ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: Colors.white54),
                   ),
               ],
             ),
@@ -582,10 +644,7 @@ class _SummaryBadge extends StatelessWidget {
     return Row(
       children: [
         Text('⬤ ', style: TextStyle(color: color, fontSize: 16)),
-        Text(
-          '$label  $count',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
+        Text('$label  $count', style: Theme.of(context).textTheme.bodyMedium),
       ],
     );
   }

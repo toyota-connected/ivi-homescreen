@@ -23,14 +23,15 @@
 import 'dart:io';
 import 'dart:ui' show FramePhase;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 const int kItems = int.fromEnvironment('ITEMS', defaultValue: 2000);
 const int kVelocity = int.fromEnvironment('VELOCITY', defaultValue: 600);
-const bool kAutoScroll =
-    bool.fromEnvironment('AUTOSCROLL', defaultValue: true);
-const String _kTimingsFileDefine =
-    String.fromEnvironment('TIMINGS_FILE', defaultValue: '');
+const bool kAutoScroll = bool.fromEnvironment('AUTOSCROLL', defaultValue: true);
+const String _kTimingsFileDefine = String.fromEnvironment(
+  'TIMINGS_FILE',
+  defaultValue: '',
+);
 
 /// The compile-time define when it was given, else the environment. Read once:
 /// the file is opened at startup and the path cannot change after that.
@@ -72,18 +73,39 @@ class _Row {
   final int index;
 
   static const _categories = <String>[
-    'Powertrain', 'Chassis', 'Body', 'Network', 'Infotainment',
-    'ADAS', 'Climate', 'Battery', 'Telematics', 'Diagnostics',
+    'Powertrain',
+    'Chassis',
+    'Body',
+    'Network',
+    'Infotainment',
+    'ADAS',
+    'Climate',
+    'Battery',
+    'Telematics',
+    'Diagnostics',
   ];
   static const _icons = <IconData>[
-    Icons.speed, Icons.thermostat, Icons.battery_charging_full,
-    Icons.settings_input_antenna, Icons.memory, Icons.directions_car,
-    Icons.ac_unit, Icons.bolt, Icons.satellite_alt, Icons.build_circle,
+    Icons.speed,
+    Icons.thermostat,
+    Icons.battery_charging_full,
+    Icons.settings_input_antenna,
+    Icons.memory,
+    Icons.directions_car,
+    Icons.ac_unit,
+    Icons.bolt,
+    Icons.satellite_alt,
+    Icons.build_circle,
   ];
   static const _palette = <Color>[
-    Color(0xFF5C6BC0), Color(0xFF26A69A), Color(0xFF66BB6A),
-    Color(0xFFFFA726), Color(0xFFEF5350), Color(0xFFAB47BC),
-    Color(0xFF42A5F5), Color(0xFFEC407A), Color(0xFF8D6E63),
+    Color(0xFF5C6BC0),
+    Color(0xFF26A69A),
+    Color(0xFF66BB6A),
+    Color(0xFFFFA726),
+    Color(0xFFEF5350),
+    Color(0xFFAB47BC),
+    Color(0xFF42A5F5),
+    Color(0xFFEC407A),
+    Color(0xFF8D6E63),
     Color(0xFF78909C),
   ];
 
@@ -140,13 +162,16 @@ class _InfoListPageState extends State<InfoListPage> {
     final max = _controller.position.maxScrollExtent;
     final ms = (max / kVelocity * 1000).round().clamp(1000, 600000);
     _controller
-        .animateTo(max,
-            duration: Duration(milliseconds: ms), curve: Curves.linear)
+        .animateTo(
+          max,
+          duration: Duration(milliseconds: ms),
+          curve: Curves.linear,
+        )
         .then((_) {
-      if (!mounted || !_running || !_controller.hasClients) return;
-      _controller.jumpTo(0);
-      _loop();
-    });
+          if (!mounted || !_running || !_controller.hasClients) return;
+          _controller.jumpTo(0);
+          _loop();
+        });
   }
 
   void _toggle() {
@@ -212,16 +237,21 @@ class _InfoTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(row.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium),
+                  Text(
+                    row.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 2),
-                  Text(row.subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: Colors.black54)),
+                  Text(
+                    row.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: Colors.black54,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -230,12 +260,19 @@ class _InfoTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(row.value,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                        color: row.color, fontWeight: FontWeight.w600)),
-                Text(row.unit,
-                    style: theme.textTheme.labelSmall
-                        ?.copyWith(color: Colors.black45)),
+                Text(
+                  row.value,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: row.color,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  row.unit,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: Colors.black45,
+                  ),
+                ),
               ],
             ),
           ],
@@ -251,34 +288,42 @@ void _logFrameTimings(WidgetsBinding binding, Stopwatch sinceMain) {
   final sink = File(kTimingsFile).openWrite();
   sink
     ..writeln('# scroll_bench items=$kItems velocity=$kVelocity')
-    ..writeln('frame,vsync_start_us,build_start_us,build_finish_us,'
-        'raster_start_us,raster_finish_us,raster_finish_wall_us');
+    ..writeln(
+      'frame,vsync_start_us,build_start_us,build_finish_us,'
+      'raster_start_us,raster_finish_us,raster_finish_wall_us',
+    );
   var frames = 0;
   var maxTotalUs = 0;
   binding.addTimingsCallback((timings) {
     for (final t in timings) {
-      sink.writeln('${t.frameNumber},'
-          '${t.timestampInMicroseconds(FramePhase.vsyncStart)},'
-          '${t.timestampInMicroseconds(FramePhase.buildStart)},'
-          '${t.timestampInMicroseconds(FramePhase.buildFinish)},'
-          '${t.timestampInMicroseconds(FramePhase.rasterStart)},'
-          '${t.timestampInMicroseconds(FramePhase.rasterFinish)},'
-          '${t.timestampInMicroseconds(FramePhase.rasterFinishWallTime)}');
+      sink.writeln(
+        '${t.frameNumber},'
+        '${t.timestampInMicroseconds(FramePhase.vsyncStart)},'
+        '${t.timestampInMicroseconds(FramePhase.buildStart)},'
+        '${t.timestampInMicroseconds(FramePhase.buildFinish)},'
+        '${t.timestampInMicroseconds(FramePhase.rasterStart)},'
+        '${t.timestampInMicroseconds(FramePhase.rasterFinish)},'
+        '${t.timestampInMicroseconds(FramePhase.rasterFinishWallTime)}',
+      );
       frames += 1;
       if (t.totalSpan.inMicroseconds > maxTotalUs) {
         maxTotalUs = t.totalSpan.inMicroseconds;
       }
     }
     if (frames >= 300) {
-      print('scroll_bench: $frames frames, max total '
-          '${(maxTotalUs / 1000).toStringAsFixed(1)} ms');
+      print(
+        'scroll_bench: $frames frames, max total '
+        '${(maxTotalUs / 1000).toStringAsFixed(1)} ms',
+      );
       sink.flush();
       frames = 0;
       maxTotalUs = 0;
     }
   });
   binding.waitUntilFirstFrameRasterized.then((_) {
-    print('scroll_bench: first frame rasterized '
-        '+${sinceMain.elapsedMilliseconds} ms');
+    print(
+      'scroll_bench: first frame rasterized '
+      '+${sinceMain.elapsedMilliseconds} ms',
+    );
   });
 }

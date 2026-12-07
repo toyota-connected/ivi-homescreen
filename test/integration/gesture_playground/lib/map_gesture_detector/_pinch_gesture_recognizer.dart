@@ -120,10 +120,9 @@ class PinchStateWaitingForSlop extends PinchState {
   PinchStateActive? tryAdvance(
     PointerSnapshot currSnapshot, {
     required double slop,
-  }) =>
-      (currSnapshot.distance - startSnapshot.distance).abs() >= slop
-          ? PinchStateActive(currSnapshot)
-          : null;
+  }) => (currSnapshot.distance - startSnapshot.distance).abs() >= slop
+      ? PinchStateActive(currSnapshot)
+      : null;
 }
 
 class PinchStateActive extends PinchState {

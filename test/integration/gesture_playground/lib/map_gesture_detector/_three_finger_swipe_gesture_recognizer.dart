@@ -72,8 +72,11 @@ class ThreeFingerSwipeGestureRecognizer extends GestureRecognizer {
     super.addAllowedPointer(event);
     final entry = GestureBinding.instance.gestureArena.add(event.pointer, this);
     _pointers[event.pointer] = _Tracker(event, entry, _TrackerState.pending);
-    GestureBinding.instance.pointerRouter
-        .addRoute(event.pointer, _handleEvent, event.transform);
+    GestureBinding.instance.pointerRouter.addRoute(
+      event.pointer,
+      _handleEvent,
+      event.transform,
+    );
 
     if (!_abandoned &&
         _pointers.length == _fingers &&
@@ -179,8 +182,10 @@ class ThreeFingerSwipeGestureRecognizer extends GestureRecognizer {
   @override
   void dispose() {
     for (final tracker in _pointers.values.toList()) {
-      GestureBinding.instance.pointerRouter
-          .removeRoute(tracker.pointer, _handleEvent);
+      GestureBinding.instance.pointerRouter.removeRoute(
+        tracker.pointer,
+        _handleEvent,
+      );
       tracker.lose();
     }
     _pointers.clear();

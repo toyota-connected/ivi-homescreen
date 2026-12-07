@@ -39,8 +39,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 // ---------------------------------------------------------------------------
 // Watchdog channel
@@ -74,8 +74,8 @@ void _emit(String marker) {
   final path = _statusFilePath();
   if (path != null) {
     try {
-      File(path).writeAsStringSync('$marker\n',
-          mode: FileMode.append, flush: true);
+      File(path)
+          .writeAsStringSync('$marker\n', mode: FileMode.append, flush: true);
     } catch (_) {
       // Best-effort; stdout still carries the marker.
     }
@@ -200,10 +200,10 @@ class _HomeState extends State<_Home> {
 
   Future<void> _startWatchdogPetting() async {
     try {
-      await _watchdogChannel.invokeMethod<void>(
-        'start',
-        {'source': _watchdogSource, 'name': 'StopwatchStressApp'},
-      );
+      await _watchdogChannel.invokeMethod<void>('start', {
+        'source': _watchdogSource,
+        'name': 'StopwatchStressApp',
+      });
     } catch (e) {
       // Channel absent (BUILD_WATCHDOG=OFF) or start failed — the button will
       // then have no effect, but the rest of the app still runs.
@@ -215,8 +215,9 @@ class _HomeState extends State<_Home> {
     // the default 5 s timeout with generous headroom.
     _petTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       try {
-        await _watchdogChannel
-            .invokeMethod<void>('pet', {'source': _watchdogSource});
+        await _watchdogChannel.invokeMethod<void>('pet', {
+          'source': _watchdogSource,
+        });
       } catch (_) {
         // Ignore transient pet failures.
       }
@@ -238,7 +239,8 @@ class _HomeState extends State<_Home> {
 
   void _writeUptime() {
     final int seconds = _stopwatch.elapsed.inSeconds;
-    final String line = '${DateTime.now().toIso8601String()} '
+    final String line =
+        '${DateTime.now().toIso8601String()} '
         'uptime_seconds=$seconds\n';
     try {
       File(_uptimeFile).writeAsStringSync(line, mode: FileMode.append);
@@ -275,16 +277,15 @@ class _HomeState extends State<_Home> {
             Text(
               _format(_elapsed),
               style: Theme.of(context).textTheme.displayMedium?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    fontWeight: FontWeight.bold,
-                  ),
+                fontFeatures: const [FontFeature.tabularFigures()],
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
               'uptime',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Colors.white54,
-                  ),
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(color: Colors.white54),
             ),
             const SizedBox(height: 40),
             Text(
@@ -294,16 +295,14 @@ class _HomeState extends State<_Home> {
             const SizedBox(height: 4),
             Text(
               'file: $_uptimeFile',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.white38,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Colors.white38),
             ),
             const SizedBox(height: 4),
             Text(
               'last: $_lastWrite',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.white38,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Colors.white38),
             ),
             const SizedBox(height: 40),
             FilledButton.icon(

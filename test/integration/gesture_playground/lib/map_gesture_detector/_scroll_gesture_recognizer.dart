@@ -90,10 +90,7 @@ class ScrollGestureRecognizer extends DoubleFingerGestureRecognizer {
           final velocityEstimate = velocityTracker.getVelocityEstimate();
           invokeCallback(
             'onScrollEnd',
-            () => onScrollEnd!(
-              event.localPosition,
-              velocityEstimate,
-            ),
+            () => onScrollEnd!(event.localPosition, velocityEstimate),
           );
         case ScrollStateDouble(:final velocityTracker)
             when pointerState is PointerStateTwoFingers:
@@ -120,10 +117,7 @@ class ScrollGestureRecognizer extends DoubleFingerGestureRecognizer {
     if (pointerState is PointerStateOneFinger &&
         scrollState is ScrollStateSingle) {
       if (onScroll != null) {
-        invokeCallback(
-          'onScroll',
-          () => onScroll!(event.localDelta),
-        );
+        invokeCallback('onScroll', () => onScroll!(event.localDelta));
       }
       scrollState.update(pointerState.first);
     } else if (pointerState is PointerStateTwoFingers &&
@@ -131,10 +125,7 @@ class ScrollGestureRecognizer extends DoubleFingerGestureRecognizer {
       final currSnapshot = pointerState.snapshot;
       final scrollDelta = scrollState.delta(currSnapshot);
       if (onScroll != null) {
-        invokeCallback(
-          'onScroll',
-          () => onScroll!(scrollDelta),
-        );
+        invokeCallback('onScroll', () => onScroll!(scrollDelta));
       }
       scrollState.update(currSnapshot);
     } else {
@@ -163,9 +154,7 @@ sealed class ScrollState {
 class ScrollStateIdle extends ScrollState {
   const ScrollStateIdle();
 
-  ScrollStateSingleWaitingForSlop advance(
-    PointerTracker tracker,
-  ) =>
+  ScrollStateSingleWaitingForSlop advance(PointerTracker tracker) =>
       const ScrollStateSingleWaitingForSlop();
 }
 
@@ -177,18 +166,17 @@ class ScrollStateSingleWaitingForSlop extends ScrollState {
     required double slop,
   }) =>
       (tracker.lastEvent.localPosition - tracker.downEvent.localPosition)
-                  .distance >=
-              slop
-          ? ScrollStateSingle(
-              DateTime.now(),
-              VelocityTracker.withKind(tracker.downEvent.kind),
-            )
-          : null;
+              .distance >=
+          slop
+      ? ScrollStateSingle(
+          DateTime.now(),
+          VelocityTracker.withKind(tracker.downEvent.kind),
+        )
+      : null;
 
   ScrollStateDoubleWaitingForSlop toDoubleFinger(
     PointerSnapshot startSnapshot,
-  ) =>
-      ScrollStateDoubleWaitingForSlop(startSnapshot);
+  ) => ScrollStateDoubleWaitingForSlop(startSnapshot);
 }
 
 class ScrollStateSingle extends ScrollState {
@@ -219,22 +207,17 @@ class ScrollStateDoubleWaitingForSlop extends ScrollState {
   ScrollStateDouble? tryAdvance(
     PointerSnapshot currSnapshot, {
     required double slop,
-  }) =>
-      (currSnapshot.center - startSnapshot.center).distance >= slop
-          ? ScrollStateDouble(
-              currSnapshot,
-              DateTime.now(),
-              VelocityTracker.withKind(startSnapshot.second.kind),
-            )
-          : null;
+  }) => (currSnapshot.center - startSnapshot.center).distance >= slop
+      ? ScrollStateDouble(
+          currSnapshot,
+          DateTime.now(),
+          VelocityTracker.withKind(startSnapshot.second.kind),
+        )
+      : null;
 }
 
 class ScrollStateDouble extends ScrollState {
-  ScrollStateDouble(
-    this.lastSnapshot,
-    this.startTime,
-    this.velocityTracker,
-  );
+  ScrollStateDouble(this.lastSnapshot, this.startTime, this.velocityTracker);
   PointerSnapshot lastSnapshot;
   final DateTime startTime;
   final VelocityTracker velocityTracker;

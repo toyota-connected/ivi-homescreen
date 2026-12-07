@@ -18,8 +18,8 @@ class RotateGestureRecognizer extends DoubleFingerGestureRecognizer {
     double slop = 0,
     this.claimVictoryOnStart = false,
     super.supportedDevices,
-  })  : assert(slop >= 0 && slop <= 180),
-        slop = slop * pi / 180;
+  }) : assert(slop >= 0 && slop <= 180),
+       slop = slop * pi / 180;
   @override
   String get debugDescription => 'Rotate';
 
@@ -114,10 +114,9 @@ class RotateStateWaitingForSlop extends RotateState {
   RotateStateActive? tryAdvance(
     PointerSnapshot currSnapshot, {
     required double slop,
-  }) =>
-      (currSnapshot.angle - startSnapshot.angle).abs() >= slop
-          ? RotateStateActive(currSnapshot)
-          : null;
+  }) => (currSnapshot.angle - startSnapshot.angle).abs() >= slop
+      ? RotateStateActive(currSnapshot)
+      : null;
 }
 
 class RotateStateActive extends RotateState {

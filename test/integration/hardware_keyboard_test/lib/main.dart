@@ -33,8 +33,8 @@
 
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -122,39 +122,37 @@ enum Mode {
 
 extension on Mode {
   String get label => switch (this) {
-        Mode.keyDown => 'KeyDownEvent received',
-        Mode.keyUp => 'KeyUpEvent received',
-        Mode.keyRepeat => 'KeyRepeatEvent received',
-        Mode.realEvent => 'Non-synthesized event received',
-        Mode.synthesizedEvent => 'Synthesized event received',
-        Mode.modShift => 'isShiftPressed observed true',
-        Mode.modCtrl => 'isControlPressed observed true',
-        Mode.modAlt => 'isAltPressed observed true',
-        Mode.modMeta => 'isMetaPressed observed true',
-        Mode.lockCaps => 'lockModesEnabled contains capsLock',
-        Mode.lockNum => 'lockModesEnabled contains numLock',
-        Mode.lockScroll => 'lockModesEnabled contains scrollLock',
-        Mode.modifierKeyEvent =>
-          'KeyEvent whose logicalKey is itself a modifier',
-        Mode.physicalKeyTracked => 'physicalKeysPressed updated',
-        Mode.logicalKeyTracked => 'logicalKeysPressed updated',
-        Mode.multiKeyChord => 'Two or more physical keys held at once',
-        Mode.characterReceived => 'KeyEvent.character delivered',
-        Mode.nonAsciiCharacter => 'Non-ASCII character delivered',
-        Mode.printableLetter => 'Printable ASCII letter (a-z / A-Z)',
-        Mode.printableDigit => 'Digit row (0-9)',
-        Mode.arrowKey => 'Arrow key (Left/Right/Up/Down)',
-        Mode.navKey => 'Nav key (Home/End/PageUp/PageDown/Insert)',
-        Mode.functionKey => 'Function key (F1..F24)',
-        Mode.tabKey => 'Tab',
-        Mode.escapeKey => 'Escape',
-        Mode.enterKey => 'Enter / Return',
-        Mode.spaceKey => 'Space',
-        Mode.backspaceKey => 'Backspace',
-        Mode.syncKeyboardState =>
-          'HardwareKeyboard.syncKeyboardState() invoked',
-        Mode.clearStateCalled => 'HardwareKeyboard.clearState() invoked',
-      };
+    Mode.keyDown => 'KeyDownEvent received',
+    Mode.keyUp => 'KeyUpEvent received',
+    Mode.keyRepeat => 'KeyRepeatEvent received',
+    Mode.realEvent => 'Non-synthesized event received',
+    Mode.synthesizedEvent => 'Synthesized event received',
+    Mode.modShift => 'isShiftPressed observed true',
+    Mode.modCtrl => 'isControlPressed observed true',
+    Mode.modAlt => 'isAltPressed observed true',
+    Mode.modMeta => 'isMetaPressed observed true',
+    Mode.lockCaps => 'lockModesEnabled contains capsLock',
+    Mode.lockNum => 'lockModesEnabled contains numLock',
+    Mode.lockScroll => 'lockModesEnabled contains scrollLock',
+    Mode.modifierKeyEvent => 'KeyEvent whose logicalKey is itself a modifier',
+    Mode.physicalKeyTracked => 'physicalKeysPressed updated',
+    Mode.logicalKeyTracked => 'logicalKeysPressed updated',
+    Mode.multiKeyChord => 'Two or more physical keys held at once',
+    Mode.characterReceived => 'KeyEvent.character delivered',
+    Mode.nonAsciiCharacter => 'Non-ASCII character delivered',
+    Mode.printableLetter => 'Printable ASCII letter (a-z / A-Z)',
+    Mode.printableDigit => 'Digit row (0-9)',
+    Mode.arrowKey => 'Arrow key (Left/Right/Up/Down)',
+    Mode.navKey => 'Nav key (Home/End/PageUp/PageDown/Insert)',
+    Mode.functionKey => 'Function key (F1..F24)',
+    Mode.tabKey => 'Tab',
+    Mode.escapeKey => 'Escape',
+    Mode.enterKey => 'Enter / Return',
+    Mode.spaceKey => 'Space',
+    Mode.backspaceKey => 'Backspace',
+    Mode.syncKeyboardState => 'HardwareKeyboard.syncKeyboardState() invoked',
+    Mode.clearStateCalled => 'HardwareKeyboard.clearState() invoked',
+  };
 }
 
 class CoverageState extends ChangeNotifier {
@@ -176,15 +174,16 @@ class CoverageState extends ChangeNotifier {
   }
 
   Map<String, dynamic> toJson() => {
-        'covered': _observed.map((m) => m.name).toList()..sort(),
-        'missing': Mode.values
+    'covered': _observed.map((m) => m.name).toList()..sort(),
+    'missing':
+        Mode.values
             .where((m) => !_observed.contains(m))
             .map((m) => m.name)
             .toList()
           ..sort(),
-        'total': Mode.values.length,
-        'coveredCount': _observed.length,
-      };
+    'total': Mode.values.length,
+    'coveredCount': _observed.length,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,13 +402,17 @@ class _HomeState extends State<_Home> {
   }
 
   void _doClearState() {
+    // clearState is marked for tests; exercising it is what this app is for.
+    // ignore: invalid_use_of_visible_for_testing_member
     HardwareKeyboard.instance.clearState();
     _coverage.mark(Mode.clearStateCalled);
     setState(() {
       _refreshSnapshot();
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('clearState() invoked — pressed sets reset')),
+      const SnackBar(
+        content: Text('clearState() invoked — pressed sets reset'),
+      ),
     );
   }
 
@@ -476,10 +479,7 @@ class _HomeState extends State<_Home> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      flex: 3,
-                      child: _LiveLogPanel(events: _eventLog),
-                    ),
+                    Expanded(flex: 3, child: _LiveLogPanel(events: _eventLog)),
                     const SizedBox(height: 12),
                     Expanded(
                       flex: 2,
@@ -497,10 +497,7 @@ class _HomeState extends State<_Home> {
                 ),
               ),
               const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: _ChecklistPanel(coverage: _coverage),
-              ),
+              Expanded(flex: 2, child: _ChecklistPanel(coverage: _coverage)),
             ],
           ),
         ),
@@ -516,19 +513,19 @@ class _HomeState extends State<_Home> {
 @immutable
 class _KeyEventRecord {
   _KeyEventRecord({required this.event, required HardwareKeyboard snapshotAt})
-      : timestamp = DateTime.now(),
-        modString = _renderMods(snapshotAt);
+    : timestamp = DateTime.now(),
+      modString = _renderMods(snapshotAt);
 
   final KeyEvent event;
   final DateTime timestamp;
   final String modString;
 
   String get typeLabel => switch (event) {
-        KeyDownEvent _ => 'DOWN',
-        KeyUpEvent _ => 'UP  ',
-        KeyRepeatEvent _ => 'RPT ',
-        _ => '?   ',
-      };
+    KeyDownEvent _ => 'DOWN',
+    KeyUpEvent _ => 'UP  ',
+    KeyRepeatEvent _ => 'RPT ',
+    _ => '?   ',
+  };
 
   static String _renderMods(HardwareKeyboard hk) {
     final parts = <String>[
@@ -628,8 +625,16 @@ class _StatePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final physList = physical.map((k) => k.debugName ?? '0x${k.usbHidUsage.toRadixString(16)}').toList()..sort();
-    final logList = logical.map((k) => k.debugName ?? '0x${k.keyId.toRadixString(16)}').toList()..sort();
+    final physList =
+        physical
+            .map((k) => k.debugName ?? '0x${k.usbHidUsage.toRadixString(16)}')
+            .toList()
+          ..sort();
+    final logList =
+        logical
+            .map((k) => k.debugName ?? '0x${k.keyId.toRadixString(16)}')
+            .toList()
+          ..sort();
     final lockList = locks.map((m) => m.name).toList()..sort();
 
     return _Card(
@@ -643,11 +648,20 @@ class _StatePanel extends StatelessWidget {
             _ModRow(label: 'isAltPressed', value: alt),
             _ModRow(label: 'isMetaPressed', value: meta),
             const SizedBox(height: 8),
-            _SetRow(label: 'lockModesEnabled (${lockList.length})', items: lockList),
+            _SetRow(
+              label: 'lockModesEnabled (${lockList.length})',
+              items: lockList,
+            ),
             const SizedBox(height: 8),
-            _SetRow(label: 'physicalKeysPressed (${physList.length})', items: physList),
+            _SetRow(
+              label: 'physicalKeysPressed (${physList.length})',
+              items: physList,
+            ),
             const SizedBox(height: 8),
-            _SetRow(label: 'logicalKeysPressed (${logList.length})', items: logList),
+            _SetRow(
+              label: 'logicalKeysPressed (${logList.length})',
+              items: logList,
+            ),
           ],
         ),
       ),
@@ -675,10 +689,7 @@ class _ModRow extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             label,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12,
-            ),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
         ],
       ),

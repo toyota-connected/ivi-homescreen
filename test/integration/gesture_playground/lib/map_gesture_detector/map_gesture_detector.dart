@@ -106,8 +106,13 @@ class MapGestureDetector extends StatelessWidget {
   ///sending callbacks related to the rotate gesture.
   final double rotateSlop;
 
-  double? get _defaultTouchSlop => WidgetsBinding.instance.platformDispatcher
-      .views.firstOrNull?.gestureSettings.physicalTouchSlop;
+  double? get _defaultTouchSlop => WidgetsBinding
+      .instance
+      .platformDispatcher
+      .views
+      .firstOrNull
+      ?.gestureSettings
+      .physicalTouchSlop;
 
   @override
   Widget build(BuildContext context) {
@@ -123,7 +128,8 @@ class MapGestureDetector extends StatelessWidget {
       scrollSlop = deviceTouchSlop != null ? deviceTouchSlop * 2 : kPanSlop;
     }
 
-    pinchSlop = this.pinchSlop ??
+    pinchSlop =
+        this.pinchSlop ??
         (defaultTouchSlop ??= _defaultTouchSlop) ??
         kScaleSlop;
 
@@ -134,7 +140,8 @@ class MapGestureDetector extends StatelessWidget {
       pitchSlop = deviceTouchSlop != null ? deviceTouchSlop * 2 : kPanSlop;
     }
 
-    final threeFingerSwipeSlop = this.threeFingerSwipeSlop ??
+    final threeFingerSwipeSlop =
+        this.threeFingerSwipeSlop ??
         (defaultTouchSlop ??= _defaultTouchSlop) ??
         kPanSlop;
 
@@ -144,87 +151,88 @@ class MapGestureDetector extends StatelessWidget {
         if (onTap != null || onTapDown != null)
           TapGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-            TapGestureRecognizer.new,
-            (TapGestureRecognizer instance) {
-              instance
-                ..onTapDown = onTapDown
-                ..onTap = onTap;
-            },
-          ),
+                TapGestureRecognizer.new,
+                (TapGestureRecognizer instance) {
+                  instance
+                    ..onTapDown = onTapDown
+                    ..onTap = onTap;
+                },
+              ),
         if (onLongPress != null)
           LongPressGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-            LongPressGestureRecognizer.new,
-            (LongPressGestureRecognizer instance) {
-              instance.onLongPress = onLongPress;
-            },
-          ),
+                LongPressGestureRecognizer.new,
+                (LongPressGestureRecognizer instance) {
+                  instance.onLongPress = onLongPress;
+                },
+              ),
         if (onScroll != null || onScrollEnd != null)
           ScrollGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<ScrollGestureRecognizer>(
-            () => ScrollGestureRecognizer(
-              slop: scrollSlop,
-              claimVictoryOnStart: false,
-              supportedDevices: supportedDevices,
-            ),
-            (ScrollGestureRecognizer instance) {
-              instance
-                ..onScroll = onScroll
-                ..onScrollEnd = onScrollEnd;
-            },
-          ),
+                () => ScrollGestureRecognizer(
+                  slop: scrollSlop,
+                  claimVictoryOnStart: false,
+                  supportedDevices: supportedDevices,
+                ),
+                (ScrollGestureRecognizer instance) {
+                  instance
+                    ..onScroll = onScroll
+                    ..onScrollEnd = onScrollEnd;
+                },
+              ),
         if (onPinch != null)
           PinchGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<PinchGestureRecognizer>(
-            () => PinchGestureRecognizer(
-              slop: pinchSlop,
-              claimVictoryOnStart: false,
-              supportedDevices: supportedDevices,
-            ),
-            (PinchGestureRecognizer instance) {
-              instance.onPinch = onPinch;
-            },
-          ),
+                () => PinchGestureRecognizer(
+                  slop: pinchSlop,
+                  claimVictoryOnStart: false,
+                  supportedDevices: supportedDevices,
+                ),
+                (PinchGestureRecognizer instance) {
+                  instance.onPinch = onPinch;
+                },
+              ),
         if (onRotate != null)
           RotateGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<RotateGestureRecognizer>(
-            () => RotateGestureRecognizer(
-              slop: rotateSlop,
-              claimVictoryOnStart: false,
-              supportedDevices: supportedDevices,
-            ),
-            (RotateGestureRecognizer instance) {
-              instance.onRotate = onRotate;
-            },
-          ),
+                () => RotateGestureRecognizer(
+                  slop: rotateSlop,
+                  claimVictoryOnStart: false,
+                  supportedDevices: supportedDevices,
+                ),
+                (RotateGestureRecognizer instance) {
+                  instance.onRotate = onRotate;
+                },
+              ),
         if (onPitch != null)
           PitchGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<PitchGestureRecognizer>(
-            () => PitchGestureRecognizer(
-              slop: pitchSlop,
-              tolerance: pitchTolerance,
-              claimVictoryOnStart: true,
-              supportedDevices: supportedDevices,
-            ),
-            (PitchGestureRecognizer instance) {
-              instance.onPitch = onPitch;
-            },
-          ),
+                () => PitchGestureRecognizer(
+                  slop: pitchSlop,
+                  tolerance: pitchTolerance,
+                  claimVictoryOnStart: true,
+                  supportedDevices: supportedDevices,
+                ),
+                (PitchGestureRecognizer instance) {
+                  instance.onPitch = onPitch;
+                },
+              ),
         if (onThreeFingerSwipe != null || onThreeFingerSwipeEnd != null)
           ThreeFingerSwipeGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<
-                  ThreeFingerSwipeGestureRecognizer>(
-            () => ThreeFingerSwipeGestureRecognizer(
-              slop: threeFingerSwipeSlop,
-              claimVictoryOnStart: false,
-              supportedDevices: supportedDevices,
-            ),
-            (ThreeFingerSwipeGestureRecognizer instance) {
-              instance
-                ..onSwipe = onThreeFingerSwipe
-                ..onSwipeEnd = onThreeFingerSwipeEnd;
-            },
-          ),
+                ThreeFingerSwipeGestureRecognizer
+              >(
+                () => ThreeFingerSwipeGestureRecognizer(
+                  slop: threeFingerSwipeSlop,
+                  claimVictoryOnStart: false,
+                  supportedDevices: supportedDevices,
+                ),
+                (ThreeFingerSwipeGestureRecognizer instance) {
+                  instance
+                    ..onSwipe = onThreeFingerSwipe
+                    ..onSwipeEnd = onThreeFingerSwipeEnd;
+                },
+              ),
       },
       child: child,
     );
