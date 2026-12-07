@@ -68,6 +68,10 @@ class SoftwareBackend final : public Backend {
   [[nodiscard]] uint32_t height() const { return height_; }
 
   // |Backend| Whatever the active sink knows; 0 for the headless sinks.
+  // |Backend|
+  ivi::IVsyncProvider* FrameClockSource() override {
+    return sink_ ? sink_->FrameClockSource() : nullptr;
+  }
   [[nodiscard]] uint32_t RefreshPeriodNs() const override {
     return sink_ ? sink_->RefreshPeriodNs() : 0;
   }

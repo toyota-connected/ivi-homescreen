@@ -320,6 +320,7 @@ add_subdirectory(watchdog-test)
 add_subdirectory(wake_event_fd-test)
 add_subdirectory(libinput_log-test)
 add_subdirectory(log_default_context-test)
+add_subdirectory(frame_clock-test)
 add_subdirectory(partial_repaint_gate-test)
 # EglProcessResolver is compiled only with a GL-based backend, so its test has
 # nothing to link against otherwise. The source list these drivers are built

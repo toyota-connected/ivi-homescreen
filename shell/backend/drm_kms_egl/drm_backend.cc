@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
+#include <type_traits>
 
 #include <algorithm>
 #include <array>
@@ -80,6 +81,14 @@
 #include "view/compositor_surface_interface.h"
 #endif
 #include "view/display_rotation.h"
+
+// The frame clock's hook has to be in the production build, not only in the
+// unit tests: a hook a test can see and the shell cannot reports no clock, with
+// nothing failing. Taking the member's address names the class that declares
+// it, so this fails to compile when the override is missing here.
+static_assert(!std::is_same_v<decltype(&DrmBackend::FrameClockSource),
+                              decltype(&Backend::FrameClockSource)>,
+              "DrmBackend must override FrameClockSource in every build");
 
 namespace {
 

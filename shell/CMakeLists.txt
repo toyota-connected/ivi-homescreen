@@ -44,6 +44,8 @@ add_executable(${PROJECT_NAME}
         # Backend-spanning vsync baton machinery (Wayland/DRM/software providers
         # inherit it). Source-agnostic, so always compiled.
         vsync/ivsync_provider.cc
+        # When the engine's frames begin, for ihs_pv_flutter_frame_clock.
+        vsync/frame_clock.cc
         # Consumer-paced vsync source (encode-ring backpressure -> baton timing).
         vsync/consumer_paced_vsync.cc
         timer.cc

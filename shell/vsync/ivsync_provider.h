@@ -199,6 +199,13 @@ class IVsyncProvider {
   /// its take with a negative phase, and one that takes them late in the
   /// refresh gets a later input cutoff with a positive one. Clamped to half
   /// a period either way. 0 (the default) hands out on the vblank.
+  /// Publish each delivered vblank, with the period and hand-out phase at
+  /// that moment, to FrameClock::Instance() -- the one a producer outside the
+  /// shell reads to pace to the engine's frames. Only the provider driving
+  /// the engine a texture registrar belongs to publishes; turning it off, or
+  /// destroying the provider, says no source reports any more.
+  void PublishFrameClock(bool publish);
+
   void SetPaceHandOutPhase(int64_t phase_ns) {
     pace_phase_ns_.store(phase_ns, std::memory_order_release);
   }
@@ -308,6 +315,7 @@ class IVsyncProvider {
   // arms that delivery if one is parked).
   bool DeferToPace();
   std::atomic<bool> pace_{false};
+  std::atomic<bool> publish_frame_clock_{false};
   std::atomic<bool> pace_flips_{false};
   std::atomic<bool> pace_keep_phase_{false};
   std::atomic<uint64_t> pace_start_window_ns_{0};

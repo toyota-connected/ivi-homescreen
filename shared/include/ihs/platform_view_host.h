@@ -177,6 +177,12 @@ typedef struct IhsPvHost {
    * running or cannot sample one. See ihs_pv_texture_registrar. Added in
    * 1.26. */
   struct FlutterDesktopTextureRegistrar* (*texture_registrar)(void* user_data);
+
+  /* Appended after texture_registrar; read only when struct_size covers it.
+   * Called with a validated @out: non-NULL, with a struct_size that reaches
+   * flags. Any thread, so it must not dereference @user_data's engine. See
+   * ihs_pv_flutter_frame_clock. Added in 1.28. */
+  int (*flutter_frame_clock)(void* user_data, IhsFlutterFrameClock* out);
 } IhsPvHost;
 
 /*

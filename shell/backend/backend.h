@@ -39,6 +39,9 @@
 
 class Engine;
 class TaskRunner;
+namespace ivi {
+class IVsyncProvider;
+}  // namespace ivi
 class IDisplay;
 
 // Carries an EGL context handle set that lets a plugin create its own EGL
@@ -503,6 +506,17 @@ class Backend {
    */
   [[nodiscard]] profiling::MotionToPhoton* GetMotionToPhoton() {
     return m2p_enabled_ ? &m2p_ : nullptr;
+  }
+
+  /**
+   * @brief The vsync provider that hands this backend's engine its frames,
+   *        or null when none does (the headless backends).
+   *
+   * What ihs_pv_flutter_frame_clock reports is published by it. Owned by the
+   * backend and valid for the backend's lifetime.
+   */
+  [[nodiscard]] virtual ivi::IVsyncProvider* FrameClockSource() {
+    return nullptr;
   }
 
   /**

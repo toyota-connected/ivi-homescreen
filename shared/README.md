@@ -174,6 +174,12 @@ Module responsibilities:
   VkImage type does, so a producer can swap between textures and change size
   under one stable texture id, and gets one release for each frame it handed
   over. The contract is in `flutter_texture_registrar.h`.
+- **When the engine's frames begin.** A texture gets no presented report and
+  no latch lead, so its producer cannot tell when the engine will take a frame.
+  `ihs_pv_flutter_frame_clock()` (ABI 1.28) reports a recent vblank of the
+  output pacing the engine, its period, and how long after a vblank a frame
+  begins. Any thread, including inside a texture callback; it never waits on
+  the platform or raster thread.
 - **Config.** Snapshots are reference-counted with atomics; acquire/read/release
   are safe from any thread and a snapshot outlives a concurrent republish.
 

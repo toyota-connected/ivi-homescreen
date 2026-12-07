@@ -568,6 +568,10 @@ class DrmBackend : public Backend, public IFlipSink {
   // DIV_ROUND_CLOSEST of the real rate, so a 59.94Hz mode reports 60 and the
   // period comes out 16.6us short of a 16.7ms frame (#762). The leading :: is
   // load-bearing -- the member hides the global of the same name.
+  // |Backend| The provider whose vblanks ihs_pv_flutter_frame_clock reports.
+  // Not with the test accessors below: they are compiled into the unit tests
+  // only, and a production shell would have no clock.
+  ivi::IVsyncProvider* FrameClockSource() override { return &vsync_; }
   [[nodiscard]] uint32_t RefreshPeriodNs() const override {
     return ModeRefreshPeriodNs(mode_.clock, mode_.htotal, mode_.vtotal);
   }

@@ -470,6 +470,52 @@ IHS_EXPORT IHS_WEAK_IMPORT struct FlutterDesktopTextureRegistrar*
 ihs_pv_texture_registrar(void);
 
 /*
+ * When the engine's frames begin, for a producer that wants to have its frame
+ * ready before the engine takes it -- a texture's, which gets no presented
+ * report and no latch lead of its own.
+ *
+ * The engine's frame for a refresh begins at @vblank_ns + @hand_out_ns plus a
+ * whole number of @period_ns, and targets the next vblank: a texture frame
+ * marked available before that moment is the one that frame samples. With
+ * IHS_FLUTTER_FRAME_PACED at most one frame begins a refresh, at that moment;
+ * without it a frame Flutter asks for while idle may begin at once.
+ *
+ * @vblank_ns is a recent vblank of the output pacing the engine, in
+ * CLOCK_MONOTONIC: a page flip's on the DRM backends, the presented time
+ * wp_presentation reports on the Wayland ones. It may be a refresh or two old;
+ * only its phase is meant to be used.
+ */
+#define IHS_FLUTTER_FRAME_PACED 0x1u
+
+typedef struct IhsFlutterFrameClock {
+  size_t struct_size;  /* set by the caller */
+  uint64_t vblank_ns;  /* CLOCK_MONOTONIC */
+  uint32_t period_ns;  /* the refresh period */
+  int32_t hand_out_ns; /* frames begin this long after a vblank */
+  uint32_t flags;      /* IHS_FLUTTER_FRAME_* */
+} IhsFlutterFrameClock;
+
+/*
+ * Fill @out with the clock of the engine ihs_pv_texture_registrar's registrar
+ * belongs to. The fields come from one vblank, as one consistent set.
+ *
+ * Any thread, including the raster thread inside a texture's gpu-surface
+ * callback. It does not allocate, makes no system call and never waits on
+ * the platform or raster thread; the values live in an object that outlives
+ * the engine, so a call during or after teardown is safe.
+ *
+ * Returns IHS_PV_OK with every field set; IHS_PV_ERR_UNSUPPORTED when no
+ * vsync source drives the engine (the headless backends) or none has reported
+ * a vblank yet; IHS_PV_ERR_NO_BACKEND when no engine is running;
+ * IHS_PV_ERR_INVALID for a NULL @out or a @struct_size that does not reach
+ * @flags. Nothing in @out but @struct_size is defined on an error.
+ *
+ * Added in 1.28; IHS_WEAK_IMPORT, so test the symbol before calling it.
+ */
+IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_flutter_frame_clock(
+    IhsFlutterFrameClock* out);
+
+/*
  * The backend's Vulkan objects, offered to a plugin that renders on a Vulkan
  * backend. Handles are void* so this header stays free of vulkan.h; cast to the
  * matching Vk* type.
@@ -1311,6 +1357,9 @@ typedef struct IhsPlatformViewApi {
   /* Appended after grant_shm_slots; read only when struct_size covers it.
    * See ihs_pv_texture_registrar. Added in 1.26. */
   struct FlutterDesktopTextureRegistrar* (*texture_registrar)(void);
+  /* Appended after texture_registrar; read only when struct_size covers it.
+   * See ihs_pv_flutter_frame_clock. Added in 1.28. */
+  int (*flutter_frame_clock)(IhsFlutterFrameClock* out);
 } IhsPlatformViewApi;
 
 #ifdef __cplusplus
