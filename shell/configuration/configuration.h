@@ -96,6 +96,10 @@ class Configuration {
       uint32_t activation_area_height;
       std::optional<bool> fullscreen;
       std::optional<double> pixel_ratio;
+      // Pixel density (pixels per inch) that counts as pixel ratio 1.0.  Set,
+      // and with no pixel_ratio, the pixel ratio is the output's own density
+      // over this one, from the physical size the output reports.
+      std::optional<double> reference_dpi;
       std::optional<uint32_t> ivi_surface_id;
       std::optional<std::string> drm_device;
       // Frames the DRM present path keeps in flight (--drm-pipeline-depth).

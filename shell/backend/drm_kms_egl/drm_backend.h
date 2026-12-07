@@ -453,6 +453,14 @@ class DrmBackend : public Backend, public IFlipSink {
   [[nodiscard]] std::optional<std::string> BoundOutputName() const override {
     return bound_connector_name_;
   }
+  // The connector's physical size (EDID, or the panel driver's .size) with
+  // the mode the CRTC runs, as the connector reports it -- 0 mm when it has
+  // none.
+  [[nodiscard]] std::optional<PhysicalOutputSize> PhysicalSize()
+      const override {
+    return PhysicalOutputSize{mode_.hdisplay, mode_.vdisplay,
+                              connector_mm_width_, connector_mm_height_};
+  }
   [[nodiscard]] uint32_t crtc_id() const { return crtc_id_; }
   [[nodiscard]] uint32_t crtc_index() const { return crtc_index_; }
   // Render size — what the Flutter engine renders at. When the user didn't
@@ -658,6 +666,9 @@ class DrmBackend : public Backend, public IFlipSink {
   drm::Device* drm_dev_ = nullptr;
   uint32_t connector_id_ = 0;
   std::optional<std::string> bound_connector_name_{};
+  // The bound connector's physical size, millimeters (0 = unknown).
+  uint32_t connector_mm_width_ = 0;
+  uint32_t connector_mm_height_ = 0;
   uint32_t crtc_id_ = 0;
   uint32_t crtc_index_ = 0;
   drmModeModeInfo mode_{};

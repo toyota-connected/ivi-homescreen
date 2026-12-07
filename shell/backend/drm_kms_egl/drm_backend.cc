@@ -786,6 +786,8 @@ bool DrmBackend::InitDrm() {
   // programmed -- including when pick_reason was the rank heuristic rather
   // than anything the config asked for.
   bound_connector_name_ = connector_name(connector);
+  connector_mm_width_ = connector->mmWidth;
+  connector_mm_height_ = connector->mmHeight;
 
   // Default: drive the display at its preferred/native mode. Picking a
   // smaller mode to match a requested FB size is worse on almost every

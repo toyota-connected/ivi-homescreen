@@ -371,6 +371,28 @@ class Backend {
     return std::nullopt;
   }
 
+  /// The bound output's size: its mode in pixels and its physical size in
+  /// millimeters, as the output reports it.
+  struct PhysicalOutputSize {
+    uint32_t width_px;
+    uint32_t height_px;
+    uint32_t width_mm;
+    uint32_t height_mm;
+  };
+
+  /**
+   * @brief Physical size of the output this backend drives.
+   *
+   * Used for [view] reference_dpi (the pixel ratio from the panel's pixel
+   * density).  nullopt when the backend does not know it, which is the
+   * default.  A backend that does report it passes the output's figures on
+   * as they are, 0 mm included; whether they are usable is decided by
+   * homescreen::OutputDensityDpi.
+   */
+  [[nodiscard]] virtual std::optional<PhysicalOutputSize> PhysicalSize() const {
+    return std::nullopt;
+  }
+
   /**
    * @brief Hand the running FlutterEngine handle to the backend.
    *

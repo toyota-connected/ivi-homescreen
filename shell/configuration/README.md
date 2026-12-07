@@ -188,6 +188,9 @@ Usage:
       --height arg              View height in px
   -o, --output-index arg        wl_output index to place the view on
   -p, --pixel-ratio arg         Device pixel ratio
+      --reference-dpi arg       Pixels per inch that count as pixel ratio 1.0; 
+                                without -p, the pixel ratio follows the 
+                                output's physical pixel density
   -f, --fullscreen              Start fullscreen
   -a, --accessibility-flags arg
                                 Accessibility feature bit mask (decimal / 0x.. 
@@ -328,6 +331,7 @@ file see
 | `[[view]]` | `height` | `int` | `720` | `int` | all |
 | `[[view]]` | `output_index` | `int` | `0` | `int` | all |
 | `[[view]]` | `pixel_ratio` | `float` | `1.0` | `float` | all |
+| `[[view]]` | `reference_dpi` | `float` | `—` | `float` | drm-kms-egl |
 | `[[view]]` | `width` | `int` | `1920` | `int` | all |
 | `[view.args]` | `dart` | `array<string>` | `[]` | `array<string>` | all |
 | `[view.args]` | `engine` | `array<string>` | `[]` | `array<string>` | all |
@@ -483,6 +487,50 @@ device-name substring) to the view on its display.
 > tables above (`[view.shell.window.activation_area]`, `[view.shell].type`,
 > `[view.backend].type`, `[view.args].engine`/`dart`, `[view.backend.drm].*`,
 > `[view.shell].surface_id`).
+
+### Pixel ratio from the panel's density
+
+`[view] pixel_ratio` is a fixed number, so the same app comes out physically
+smaller on a smaller panel of the same resolution: on a 10.1" 1280x800 panel
+everything is about 17% smaller than on a 12.1" one. `[view] reference_dpi`
+(`--reference-dpi`) instead names the pixel density, in pixels per inch, that
+counts as pixel ratio 1.0. The view then runs at the output's own density over
+that one:
+
+```
+pixel ratio = output density / reference_dpi    (rounded to 0.01, kept in [0.25, 8])
+output density = diagonal in pixels / diagonal in inches
+```
+
+The density comes from the output's mode and the physical size its connector
+reports: the EDID size, or the panel driver's `.size` for a panel without
+EDID. Taken along the diagonal, it does not depend on `--drm-rotation`. With a
+12.1" panel as the reference:
+
+```toml
+[[view]]
+reference_dpi = 124.7   # a 12.1" 1280x800 panel (261x163 mm): 1.0
+                        # a 10.1" 1280x800 panel (217x136 mm): 1.2
+```
+
+The startup log names the result and where it came from:
+
+```
+[FlutterView] pixel ratio 1.20: output 1280x800 px, 217x136 mm (149.7 dpi), reference 124.7 dpi
+```
+
+- An explicit `pixel_ratio` (or `-p`) wins; `reference_dpi` is then not used,
+  and the log says so.
+- An output that reports no usable physical size leaves the pixel ratio at
+  1.0, with a warning naming what it reported: 0 mm, or an aspect ratio in
+  place of a size (160x90 or 160x100 mm and the like, which some TVs and
+  projectors put in their EDID).
+- So does a backend that does not report the physical size at all, with its
+  own warning. drm-kms-egl reports it; the other backends do not yet.
+- The ratio is resolved once, from the view's primary output, when the view
+  starts. Additional `[[view.output]]` displays run at the same ratio.
+- The app has to lay out within the smaller logical size a ratio above 1.0
+  gives it (667x1067 logical pixels for 800x1280 at 1.2).
 
 ### Parameter loading order
 

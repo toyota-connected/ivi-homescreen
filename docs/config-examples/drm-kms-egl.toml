@@ -8,6 +8,10 @@ disable_cursor = false
 # fallback. fullscreen is implicit for KMS scanout.
 fullscreen = true
 pixel_ratio = 1.0
+# Or, instead of pixel_ratio, follow the panel's pixel density: the pixels per
+# inch that count as 1.0 (124.7 = a 12.1" 1280x800 panel; a 10.1" one then
+# runs at 1.2).
+#reference_dpi = 124.7
 
   [view.args]
   engine = ['--enable-asserts']

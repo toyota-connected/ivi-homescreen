@@ -242,6 +242,10 @@ void Configuration::get_view_parameters(toml::table* v, Config& instance) {
     instance.view.pixel_ratio =
         v->at_path("pixel_ratio").value<double>().value();
   }
+  if (v->at_path("reference_dpi").is_number()) {
+    instance.view.reference_dpi =
+        v->at_path("reference_dpi").value<double>().value();
+  }
   if (v->at_path("accessibility_features").is_integer()) {
     instance.view.accessibility_features =
         v->at_path("accessibility_features").value<int32_t>().value();
@@ -536,6 +540,9 @@ void Configuration::get_cli_override(const std::string& bundle_path,
   if (cli.view.pixel_ratio.has_value()) {
     instance.view.pixel_ratio = cli.view.pixel_ratio.value();
   }
+  if (cli.view.reference_dpi.has_value()) {
+    instance.view.reference_dpi = cli.view.reference_dpi.value();
+  }
   if (cli.view.ivi_surface_id.has_value()) {
     instance.view.ivi_surface_id = cli.view.ivi_surface_id.value();
   }
@@ -780,8 +787,14 @@ void Configuration::PrintConfig(const Config& config) {
   ihs::log::info("Size: ..................... {} x {}",
                  config.view.width.value_or(kDefaultViewWidth),
                  config.view.height.value_or(kDefaultViewHeight));
-  ihs::log::info("Pixel Ratio: .............. {0:.1f}",
-                 config.view.pixel_ratio.value_or(kDefaultPixelRatio));
+  if (!config.view.pixel_ratio.has_value() &&
+      config.view.reference_dpi.has_value()) {
+    ihs::log::info("Pixel Ratio: .............. auto (reference {} dpi)",
+                   config.view.reference_dpi.value());
+  } else {
+    ihs::log::info("Pixel Ratio: .............. {0:.1f}",
+                   config.view.pixel_ratio.value_or(kDefaultPixelRatio));
+  }
   ihs::log::info("Fullscreen: ............... {}",
                  (config.view.fullscreen.value_or(false) ? "true" : "false"));
   ihs::log::info("Accessibility Features: ... {}",
@@ -863,6 +876,10 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
         "o,output-index", "wl_output index to place the view on",
         cxxopts::value<uint32_t>())("p,pixel-ratio", "Device pixel ratio",
                                     cxxopts::value<double>())(
+        "reference-dpi",
+        "Pixels per inch that count as pixel ratio 1.0; without -p, the "
+        "pixel ratio follows the output's physical pixel density",
+        cxxopts::value<double>())(
         "f,fullscreen", "Start fullscreen",
         cxxopts::value<bool>()->implicit_value("true"))(
         "a,accessibility-flags",
@@ -1091,6 +1108,15 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
         exit(EXIT_FAILURE);
       }
       config.view.pixel_ratio = result["pixel-ratio"].as<double>();
+    }
+
+    if (result.count("reference-dpi")) {
+      const double dpi = result["reference-dpi"].as<double>();
+      if (dpi <= 0) {
+        ihs::log::critical("--reference-dpi requires a positive value");
+        exit(EXIT_FAILURE);
+      }
+      config.view.reference_dpi = dpi;
     }
 
     if (result.count("disable-cursor")) {
