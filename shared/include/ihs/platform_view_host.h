@@ -171,6 +171,12 @@ typedef struct IhsPvHost {
                             int* out_fds,
                             size_t max_fds,
                             size_t* out_stride);
+
+  /* Appended after grant_shm_slots; read only when struct_size covers it.
+   * The engine's external-texture registrar, or NULL when the engine is not
+   * running or cannot sample one. See ihs_pv_texture_registrar. Added in
+   * 1.26. */
+  struct FlutterDesktopTextureRegistrar* (*texture_registrar)(void* user_data);
 } IhsPvHost;
 
 /*

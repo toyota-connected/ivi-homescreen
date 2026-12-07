@@ -272,6 +272,21 @@ extern "C" int ihs_pv_is_platform_thread(void) {
   return h->is_platform_thread(h->user_data) != 0 ? 1 : 0;
 }
 
+extern "C" FlutterDesktopTextureRegistrar* ihs_pv_texture_registrar(void) {
+  const IhsPvHost* h = host();
+  if (h == nullptr) {
+    return nullptr;
+  }
+  // Appended after grant_shm_slots; a host built against an older header has
+  // no such member, and NULL is what a library is told to expect then.
+  constexpr size_t kNeeded = offsetof(IhsPvHost, texture_registrar) +
+                             sizeof(IhsPvHost::texture_registrar);
+  if (h->struct_size < kNeeded || h->texture_registrar == nullptr) {
+    return nullptr;
+  }
+  return h->texture_registrar(h->user_data);
+}
+
 extern "C" int ihs_pv_retire_buffer(IhsPlatformView* view, uint32_t buffer_id) {
   if (view == nullptr) {
     return IHS_PV_ERR_INVALID;
@@ -566,7 +581,7 @@ const IhsPlatformViewApi* platform_view_api() noexcept {
       &ihs_pv_assets_path,        &ihs_pv_post_platform_task,
       &ihs_pv_is_platform_thread, &ihs_pv_retire_buffer,
       &ihs_pv_submit_layers,      &ihs_pv_request_renegotiate,
-      &ihs_pv_grant_shm_slots,
+      &ihs_pv_grant_shm_slots,    &ihs_pv_texture_registrar,
   };
   return &api;
 }

@@ -163,6 +163,18 @@ class Backend {
   virtual bool TextureClearCurrent() = 0;
 
   /**
+   * @brief Whether the engine this backend configures can sample an external
+   *        texture at all.
+   *
+   * True for every OpenGL and Vulkan backend, each of which hands the engine
+   * an external-texture callback. False for a backend whose renderer has
+   * none, where a texture registers and is never drawn; the texture registrar
+   * is not offered to registrar-less libraries there
+   * (ihs_pv_texture_registrar).
+   */
+  [[nodiscard]] virtual bool SamplesExternalTextures() const { return true; }
+
+  /**
    * @brief Fill |out| with EGL handles usable as a |share_context| for a
    *        plugin-created EGL context. Only EGL-based backends override this;
    *        the default returns false.

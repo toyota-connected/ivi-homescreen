@@ -432,6 +432,43 @@ IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_post_platform_task(IhsPvTaskFn fn,
 IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_is_platform_thread(void);
 
 /*
+ * The engine's external-texture registrar: what a compiled-in plugin gets from
+ * FlutterDesktopRegistrarGetTextureRegistrar. A library loaded over Dart FFI
+ * has no plugin registrar to ask, and this is its way to the same object. Pass
+ * it to the FlutterDesktopTextureRegistrar* functions in
+ * flutter_texture_registrar.h, which libihs_shared also exports.
+ *
+ * Declared with the struct tag so this header stays free of the Flutter
+ * headers; it is the type FlutterDesktopTextureRegistrarRef names.
+ *
+ * Returns NULL when there is nothing to register a texture with: no host
+ * installed, no running engine (before start-up, or once shutdown has begun),
+ * or a backend that renders with neither OpenGL nor Vulkan, whose engine
+ * cannot sample an external texture at all.
+ *
+ * Platform-thread only, as the native-context accessors are; a library on
+ * another thread posts the call with ihs_pv_post_platform_task. The pointer is
+ * borrowed and valid for the engine's lifetime, and the registrar functions
+ * keep the thread rules they document: register and unregister on the platform
+ * thread, mark-frame-available from any thread.
+ *
+ * Which kinds draw depends on the backend. An OpenGL backend takes pixel
+ * buffers and GL textures; a Vulkan backend takes pixel buffers and VkImages,
+ * and refuses a GL texture at registration. One case the shell cannot refuse:
+ * an engine older than Flutter 3.50 has no Vulkan external textures, accepts
+ * the registration anyway and reports nothing. The sign of it is the
+ * producer's own gpu-surface callback, which the engine calls each time it
+ * resolves the texture for a frame: if frames have been marked available, the
+ * view has presented, and that callback has never run, the engine is not
+ * sampling the texture.
+ *
+ * Added in 1.26; IHS_WEAK_IMPORT, so test the symbol before calling it.
+ */
+struct FlutterDesktopTextureRegistrar;
+IHS_EXPORT IHS_WEAK_IMPORT struct FlutterDesktopTextureRegistrar*
+ihs_pv_texture_registrar(void);
+
+/*
  * The backend's Vulkan objects, offered to a plugin that renders on a Vulkan
  * backend. Handles are void* so this header stays free of vulkan.h; cast to the
  * matching Vk* type.
@@ -1267,6 +1304,9 @@ typedef struct IhsPlatformViewApi {
                             int* out_fds,
                             size_t max_fds,
                             size_t* out_stride);
+  /* Appended after grant_shm_slots; read only when struct_size covers it.
+   * See ihs_pv_texture_registrar. Added in 1.26. */
+  struct FlutterDesktopTextureRegistrar* (*texture_registrar)(void);
 } IhsPlatformViewApi;
 
 #ifdef __cplusplus

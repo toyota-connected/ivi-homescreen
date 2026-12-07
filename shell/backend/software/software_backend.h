@@ -54,6 +54,8 @@ class SoftwareBackend final : public Backend {
 
   bool TextureMakeCurrent() override { return true; }
   bool TextureClearCurrent() override { return true; }
+  // The software renderer is given no external-texture callback.
+  [[nodiscard]] bool SamplesExternalTextures() const override { return false; }
 
   FlutterRendererConfig GetRenderConfig() override;
   FlutterCompositor GetCompositorConfig() override;

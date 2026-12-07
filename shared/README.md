@@ -160,6 +160,13 @@ Module responsibilities:
   plugin called on another thread (the Dart UI thread, for an FFI plugin) can
   get onto the platform thread. An internal mutex guards only the installed
   host pointer.
+- **External textures without a plugin registrar.** A compiled-in plugin gets
+  the texture registrar from its plugin registrar. A library loaded over Dart
+  FFI has none, so `ihs_pv_texture_registrar()` (ABI 1.26) hands it the same
+  object, on the platform thread, to use with the `FlutterDesktopTextureRegistrar*`
+  functions this library also exports. It is NULL with no running engine,
+  during shutdown, and on a backend whose engine samples no textures (the
+  software one).
 - **Config.** Snapshots are reference-counted with atomics; acquire/read/release
   are safe from any thread and a snapshot outlives a concurrent republish.
 

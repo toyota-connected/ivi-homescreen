@@ -19,6 +19,7 @@
 #include "config/common.h"  // BUILD_COMPOSITOR
 #include "engine.h"
 #include "flutter_desktop_engine_state.h"
+#include "flutter_desktop_texture_registrar.h"
 #include "logging/logging.h"
 #include "profiling/frame_profile.h"  // the IVI_PROFILE gate
 
@@ -79,6 +80,24 @@ int HostEglContext(void* user_data, IhsEglContext* out) {
   out->egl_config = egl.config;
   out->gbm_device = egl.gbm_device;
   return IHS_PV_OK;
+}
+
+// The registrar a compiled-in plugin reaches through its plugin registrar,
+// for a library that has none. Null while there is nothing to register with:
+// no running engine, teardown under way (the same gate the texture entry
+// points apply), or a backend whose engine cannot sample a texture.
+FlutterDesktopTextureRegistrar* HostTextureRegistrar(void* user_data) {
+  const auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
+  if (state == nullptr || state->flutter_engine == nullptr ||
+      state->texture_registrar == nullptr ||
+      state->texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
+  const Backend* backend = BackendOf(user_data);
+  if (backend == nullptr || !backend->SamplesExternalTextures()) {
+    return nullptr;
+  }
+  return state->texture_registrar.get();
 }
 
 // Process-global host; user_data re-points at the most recently installed
@@ -3985,6 +4004,7 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_host.retire_buffer = HostRetireBuffer;
   g_host.submit_layers = HostSubmitLayers;
   g_host.request_renegotiate = HostRequestRenegotiate;
+  g_host.texture_registrar = HostTextureRegistrar;
   ihs_pv_set_host(&g_host);
 
   // Bring up the dma-buf importer once, on this thread, from the backend's
@@ -4068,6 +4088,7 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_context_host.vulkan_context = HostVulkanContext;
   g_context_host.egl_context = HostEglContext;
   g_context_host.assets_path = HostAssetsPath;
+  g_context_host.texture_registrar = HostTextureRegistrar;
   ihs_pv_set_host(&g_context_host);
 }
 
