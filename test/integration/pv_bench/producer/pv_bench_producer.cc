@@ -51,6 +51,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -855,6 +857,7 @@ class BenchView {
       const auto now = std::chrono::steady_clock::now();
       if (now - window >= std::chrono::seconds(1)) {
         const double secs = std::chrono::duration<double>(now - window).count();
+        LogFrameClock();
         // Frames that reached the screen, and how many of them went straight
         // from this producer's buffer to a plane. 0 presented against a full
         // submit rate is a shell that predates the presented callback.
@@ -924,6 +927,37 @@ class BenchView {
   // PV_BENCH_QUEUE_IDLE: the thread idling the shell's queue, and what it has
   // seen since the last report.
   std::thread idler_;
+  // PV_BENCH_FRAME_CLOCK=1: once a second, what ihs_pv_flutter_frame_clock
+  // reports, called from this producer's thread as a texture producer would
+  // call it from its own. The age is now minus the reported vblank, so a
+  // healthy clock shows an age under a period or two and a period matching
+  // the display.
+  void LogFrameClock() {
+    static const bool enabled = [] {
+      const char* env = ::getenv("PV_BENCH_FRAME_CLOCK");
+      return env != nullptr && std::string_view(env) == "1";
+    }();
+    if (!enabled) {
+      return;
+    }
+    IhsFlutterFrameClock clock{};
+    clock.struct_size = sizeof(clock);
+    const int rc = ihs_pv_flutter_frame_clock(&clock);
+    if (rc != IHS_PV_OK) {
+      Log("frame clock: rc=%d", rc);
+      return;
+    }
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull +
+                            static_cast<uint64_t>(ts.tv_nsec);
+    Log("frame clock: vblank age %.2f ms, period %.3f ms, hand-out %d us, %s",
+        (static_cast<double>(now_ns) - static_cast<double>(clock.vblank_ns)) /
+            1e6,
+        clock.period_ns / 1e6, clock.hand_out_ns / 1000,
+        (clock.flags & IHS_FLUTTER_FRAME_PACED) != 0 ? "paced" : "not paced");
+  }
+
   std::atomic<uint64_t> idles_{0};
   std::atomic<uint64_t> idle_ns_{0};
   std::atomic<uint64_t> idle_max_ns_{0};

@@ -15,6 +15,7 @@
  */
 
 #include "vsync/ivsync_provider.h"
+#include "vsync/frame_clock.h"
 
 #include <algorithm>
 
@@ -50,8 +51,21 @@ bool IVsyncProvider::PaceEnabledByEnv() {
 IVsyncProvider::IVsyncProvider() : pace_timer_(std::make_shared<PaceTimer>()) {}
 
 IVsyncProvider::~IVsyncProvider() {
+  PublishFrameClock(false);
   const std::lock_guard<std::mutex> lock(pace_timer_->mu);
   pace_timer_->owner = nullptr;
+}
+
+void IVsyncProvider::PublishFrameClock(const bool publish) {
+  const bool was =
+      publish_frame_clock_.exchange(publish, std::memory_order_acq_rel);
+  if (publish) {
+    // Even when already publishing: a host installed again over the same
+    // backend has just reset the clock, and nothing else brings it back.
+    FrameClock::Instance().SetState(FrameClock::State::kLive);
+  } else if (was) {
+    FrameClock::Instance().Detach();
+  }
 }
 
 uint64_t IVsyncProvider::NowNs() const {
@@ -238,6 +252,14 @@ void IVsyncProvider::EnableProfile(const bool enabled, std::string label) {
 }
 
 void IVsyncProvider::DeliverVsync(const uint64_t frame_start_ns) {
+  if (publish_frame_clock_.load(std::memory_order_acquire)) {
+    FrameClock::Reading reading;
+    reading.vblank_ns = frame_start_ns;
+    reading.period_ns = PeriodNs();
+    reading.hand_out_ns = static_cast<int32_t>(PhaseNs());
+    reading.paced = pace_.load(std::memory_order_acquire);
+    FrameClock::Instance().Publish(reading);
+  }
   if (profile_enabled_) {
     // Real present — record the inter-present interval from its timestamp.
     profile_.Record(profile_label_, /*ok=*/true, frame_start_ns);
@@ -399,6 +421,8 @@ void IVsyncProvider::PostOnVsync(FLUTTER_API_SYMBOL(FlutterEngine) engine,
 }
 
 void IVsyncProvider::Stop() {
+  // No vblanks follow a stop, so a reader must not go on pacing to the last.
+  PublishFrameClock(false);
   // Unanswered baton is a documented leak, not a crash — Flutter is shutting
   // down. Clearing engine/runner makes any late source event a no-op.
   vsync_baton_.store(0, std::memory_order_release);

@@ -121,6 +121,8 @@ class DrmDumbSink final : public ISurfaceSink {
   void SetEngineHandle(void* engine) override;
   void SetPlatformTaskRunner(TaskRunner* runner) override;
   void SetVsyncParked(const bool parked) override { vsync_.SetParked(parked); }
+  // The provider its page flips drive; see Backend::FrameClockSource.
+  ivi::IVsyncProvider* FrameClockSource() override { return &vsync_; }
 
   void StopVsyncMonitor() override;
   void SetMotionToPhoton(profiling::MotionToPhoton* m2p) override {

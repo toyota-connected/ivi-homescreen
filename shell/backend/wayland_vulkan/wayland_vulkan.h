@@ -107,6 +107,8 @@ class WaylandVulkanBackend final : public Backend {
   [[nodiscard]] uint32_t PlatformViewLatchLeadNs() const override {
     return vsync_ != nullptr ? vsync_->LatchLeadNs() : 0;
   }
+  // |Backend|
+  ivi::IVsyncProvider* FrameClockSource() override { return vsync_; }
 
   /// From the host's presentation feedback for commits that took views'
   /// frames; see WaylandVsyncProvider::LatchToDisplayNs.

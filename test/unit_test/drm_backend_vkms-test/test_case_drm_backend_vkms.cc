@@ -49,6 +49,7 @@
 #include "platform/homescreen/platform_views/egl_dmabuf_import.h"
 #include "platform/homescreen/platform_views/platform_view_host.h"
 #include "platform/homescreen/platform_views/platform_view_registry.h"
+#include "vsync/frame_clock.h"
 // FlutterDesktopViewControllerState only forward-declares TextInputPlugin but
 // holds it by unique_ptr, so destroying a controller state needs the complete
 // type here.
@@ -4613,6 +4614,29 @@ TEST_F(DrmBackendVkmsRefreshRate, ReportsThePeriodFromTheModesTimings) {
 }
 
 }  // namespace
+
+// ihs_pv_flutter_frame_clock through the real host: the backend's vsync
+// provider is attached at install, and its first delivered vblank is what the
+// call reports.
+TEST_F(PvHostVkms, TheFrameClockReportsTheBackendsVblanks) {
+  IhsFlutterFrameClock c{};
+  c.struct_size = sizeof(c);
+  EXPECT_EQ(ihs_pv_flutter_frame_clock(&c), IHS_PV_ERR_UNSUPPORTED)
+      << "reported a clock before any vblank";
+
+  auto* backend = dynamic_cast<DrmBackend*>(view_->GetBackend());
+  ASSERT_NE(backend, nullptr);
+  backend->VsyncForTest().DeliverVsync(7'000'000'000);
+  ASSERT_EQ(ihs_pv_flutter_frame_clock(&c), IHS_PV_OK);
+  EXPECT_EQ(c.vblank_ns, 7'000'000'000u);
+  EXPECT_EQ(c.period_ns, backend->RefreshPeriodNs());
+
+  // Uninstalling the host is the engine going away.
+  ihs_pv_set_host(nullptr);
+  installed_ = false;
+  ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
+  EXPECT_EQ(ihs_pv_flutter_frame_clock(&c), IHS_PV_ERR_NO_BACKEND);
+}
 
 // ihs_pv_texture_registrar through the real host: the registrar comes back
 // only while there is an engine to register a texture with.

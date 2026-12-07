@@ -45,6 +45,12 @@ those that went from the producer's buffer straight to a plane
 replaced before they were shown; 0 presented means a shell older than ABI
 1.12.
 
+`PV_BENCH_FRAME_CLOCK=1` adds a line a second with what
+`ihs_pv_flutter_frame_clock` reports, read from the producer's own thread: how
+old the last vblank is, the period, the hand-out phase and whether pacing is
+on, or the error it returned.  A working clock shows an age under a period or
+two and the display's period.
+
 ## Build
 
 The producer is built out of tree, against a configured shell build:

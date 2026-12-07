@@ -268,7 +268,8 @@ does.
    a `clock_id` other than `CLOCK_MONOTONIC`, this backend falls back to the
    wall-clock scheduler. Could be lifted by sampling both clocks once at startup
    and adding the delta to each `presented` timestamp before passing it to
-   `OnVsync`. No mainline compositor needs this today.
+   `OnVsync`. Weston's headless backend needs it: it announces
+   `CLOCK_MONOTONIC_RAW`.
 3. **`wl_display_dispatch` still on its own thread** — see the Threading model
    section above. Moving dispatch to the platform task runner via asio would
    simplify the synchronization model and drop the mutex on the feedback state,
@@ -403,8 +404,8 @@ the bundle stayed stable for much longer.
    advertises a `clock_id` other than `CLOCK_MONOTONIC`, this backend
    falls back to the wall-clock scheduler. Could be lifted by sampling
    both clocks once at startup and adding the delta to each `presented`
-   timestamp before passing it to `OnVsync`. No mainline compositor
-   needs this today.
+   timestamp before passing it to `OnVsync`. Weston's headless backend
+   needs it: it announces `CLOCK_MONOTONIC_RAW`.
 3. **`wl_display_dispatch` still on its own thread** — see the
    "Architectural notes" section above. Moving dispatch to the platform
    task runner via asio would simplify the synchronization model and

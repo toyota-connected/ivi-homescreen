@@ -307,6 +307,10 @@ class VulkanDrmBackend final : public Backend {
   // every backing store with frames in flight. kNone is a mode already driven.
   ModeDivergence RequestModeChange(const drmModeModeInfo& mode);
 
+  // |Backend| The provider whose vblanks ihs_pv_flutter_frame_clock reports.
+  // Not with the test accessors below: they are compiled into the unit tests
+  // only, and a production shell would have no clock.
+  ivi::IVsyncProvider* FrameClockSource() override { return &vsync_; }
   [[nodiscard]] uint32_t RefreshPeriodNs() const override {
     return mode_period_ns_.load(std::memory_order_acquire);
   }

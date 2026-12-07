@@ -29,6 +29,8 @@
 #include "backend/backend.h"
 #include "flutter_desktop_view_controller_state.h"
 #include "view/flutter_view.h"
+#include "vsync/frame_clock.h"
+#include "vsync/ivsync_provider.h"
 
 // The backend's device and assets need no compositor: a plugin that renders a
 // Flutter texture asks for the Vulkan or EGL context whichever way the shell
@@ -98,6 +100,39 @@ FlutterDesktopTextureRegistrar* HostTextureRegistrar(void* user_data) {
     return nullptr;
   }
   return state->texture_registrar.get();
+}
+
+// ihs_pv_flutter_frame_clock. Any thread, so it reads the process-wide clock
+// and never |user_data|'s engine.
+int HostFlutterFrameClock(void* /* user_data */, IhsFlutterFrameClock* out) {
+  ivi::FrameClock::Reading reading;
+  switch (ivi::FrameClock::Instance().Read(&reading)) {
+    case ivi::FrameClock::State::kNoEngine:
+      return IHS_PV_ERR_NO_BACKEND;
+    case ivi::FrameClock::State::kNoSource:
+      return IHS_PV_ERR_UNSUPPORTED;
+    case ivi::FrameClock::State::kLive:
+      break;
+  }
+  if (reading.vblank_ns == 0 || reading.period_ns == 0) {
+    return IHS_PV_ERR_UNSUPPORTED;  // no vblank delivered yet
+  }
+  out->vblank_ns = reading.vblank_ns;
+  out->period_ns = reading.period_ns;
+  out->hand_out_ns = reading.hand_out_ns;
+  out->flags = reading.paced ? IHS_FLUTTER_FRAME_PACED : 0u;
+  return IHS_PV_OK;
+}
+
+// The engine runs from here on: its vsync provider, if it has one, publishes
+// when its frames begin. Platform thread, at install.
+void StartFrameClock(void* user_data) {
+  ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoSource);
+  if (Backend* backend = BackendOf(user_data)) {
+    if (ivi::IVsyncProvider* source = backend->FrameClockSource()) {
+      source->PublishFrameClock(true);
+    }
+  }
 }
 
 // Process-global host; user_data re-points at the most recently installed
@@ -4005,7 +4040,9 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_host.submit_layers = HostSubmitLayers;
   g_host.request_renegotiate = HostRequestRenegotiate;
   g_host.texture_registrar = HostTextureRegistrar;
+  g_host.flutter_frame_clock = HostFlutterFrameClock;
   ihs_pv_set_host(&g_host);
+  StartFrameClock(engine_state);
 
   // Bring up the dma-buf importer once, on this thread, from the backend's
   // Vulkan or EGL context — so the submit path (which runs off-thread) never
@@ -4055,6 +4092,8 @@ void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
     return;
   }
   ihs_pv_set_host(nullptr);
+  // The engine is going; a reader must not pace to it any longer.
+  ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
   ihs::log::debug("[ihs_pv] platform-view host removed");
 }
 
@@ -4089,7 +4128,9 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_context_host.egl_context = HostEglContext;
   g_context_host.assets_path = HostAssetsPath;
   g_context_host.texture_registrar = HostTextureRegistrar;
+  g_context_host.flutter_frame_clock = HostFlutterFrameClock;
   ihs_pv_set_host(&g_context_host);
+  StartFrameClock(engine_state);
 }
 
 void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
@@ -4097,6 +4138,8 @@ void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
     return;
   }
   ihs_pv_set_host(nullptr);
+  // The engine is going; a reader must not pace to it any longer.
+  ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
   g_context_host = IhsPvHost{};
 }
 

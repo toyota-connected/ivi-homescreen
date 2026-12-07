@@ -26,6 +26,10 @@ class TaskRunner;
 class SoftwareCursor;
 typedef void (*VsyncCallback)(void*, intptr_t);
 
+namespace ivi {
+class IVsyncProvider;
+}  // namespace ivi
+
 namespace profiling {
 class MotionToPhoton;
 }
@@ -105,6 +109,12 @@ class ISurfaceSink {
   /// baton. Reversible, unlike StopVsyncMonitor. Default is a no-op for sinks
   /// that drive no vsync source.
   virtual void SetVsyncParked(bool /*parked*/) {}
+
+  // The vsync provider this sink's display drives, if it has one; see
+  // Backend::FrameClockSource.
+  [[nodiscard]] virtual ivi::IVsyncProvider* FrameClockSource() {
+    return nullptr;
+  }
 
   // Hand the backend's motion-to-photon profiler (or nullptr) to a sink that
   // drives page flips, so it can record the scanout endpoint. Default no-op.

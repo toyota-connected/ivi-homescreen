@@ -17,6 +17,7 @@
 // vulkan.hpp's dynamic dispatcher is used here too; the single storage
 // definition lives in device_caps.cc (linked alongside this TU).
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
+#include <type_traits>
 #include <vulkan/vulkan.hpp>
 
 #include "vulkan_drm_backend.h"
@@ -84,6 +85,14 @@
 #include "view/layer_scanout.h"
 #include "view/platform_view_geometry.h"
 #include "view/presentation.h"
+
+// The frame clock's hook has to be in the production build, not only in the
+// unit tests: a hook a test can see and the shell cannot reports no clock, with
+// nothing failing. Taking the member's address names the class that declares
+// it, so this fails to compile when the override is missing here.
+static_assert(!std::is_same_v<decltype(&VulkanDrmBackend::FrameClockSource),
+                              decltype(&Backend::FrameClockSource)>,
+              "VulkanDrmBackend must override FrameClockSource in every build");
 
 static_assert(kDrmRotate0 == DRM_MODE_ROTATE_0 &&
                   kDrmRotate90 == DRM_MODE_ROTATE_90 &&
