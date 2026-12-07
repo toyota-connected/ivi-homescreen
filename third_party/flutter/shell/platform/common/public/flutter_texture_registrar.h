@@ -73,6 +73,10 @@ typedef enum {
 //    <ihs/platform_view.h>).  The name and the size may differ from one call
 //    to the next.  Keep the descriptor and the GLuint unchanged until the next
 //    call or the unregistration.
+//    The texture may be one the producer rendered, or one bound to an
+//    EGLImage of a buffer made elsewhere (a dma-buf from another device, say);
+//    the engine samples whatever the name holds once it has been flushed in
+//    the context that made it.
 //  - Everything written to the texture must be finished and flushed before
 //    the frame is marked available; the engine samples it with no further
 //    synchronization.  The callback blocks the raster thread.
