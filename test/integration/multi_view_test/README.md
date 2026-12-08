@@ -53,12 +53,14 @@ CONNECTOR_A=<vkms-conn-1> CONNECTOR_B=<vkms-conn-2> SOFTWARE_RENDER=1 \
   test/multi_view_single_engine.sh
 ```
 
-On Wayland (wayland-egl), a private headless weston with a second output
-added by a test module (`weston_module/second_output.c`, built by the harness
-against the installed libweston):
+On Wayland (wayland-egl, or wayland-vulkan with `BACKEND=wayland-vulkan`), a
+private headless weston with a second output added by a test module
+(`weston_module/second_output.c`, built by the harness against the installed
+libweston):
 
 ```sh
 HOMESCREEN=... BUNDLE=... test/multi_view_wayland.sh
+BACKEND=wayland-vulkan HOMESCREEN=... BUNDLE=... test/multi_view_wayland.sh
 ```
 
 It asserts one engine, a successful `AddView` for view 1, a display of its own
@@ -90,5 +92,5 @@ CRTCs are presenting. `CAPTURE=1` dumps a PNG per output (`IVI_DRM_CAPTURE` +
 
 The single-engine multi-output path lives under `BUILD_COMPOSITOR=ON`; build the
 shell with that flag. With it off, the DRM backend renders a single output only
-and the second view will not appear, and wayland-egl leaves additional outputs
-out with an error.
+and the second view will not appear, and wayland-egl and wayland-vulkan leave
+additional outputs out with an error.

@@ -4,7 +4,7 @@
 
 #
 # multi_view_wayland.sh — validate that ONE Flutter engine drives TWO
-# wl_surfaces on the wayland-egl backend (#963).
+# wl_surfaces on the wayland-egl (#963) or wayland-vulkan (#964) backend.
 #
 # A private headless weston gets a second output from a small test module
 # (test/integration/multi_view_test/weston_module/second_output.c). One bundle
@@ -19,9 +19,10 @@
 # buffers and their own view; that is what this checks.
 #
 # Env:
-#   HOMESCREEN     path to the homescreen binary (required); a wayland-egl
+#   HOMESCREEN     path to the homescreen binary (required); a BACKEND
 #                  build with BUILD_COMPOSITOR=ON
 #   BUNDLE         path to the multi_view_test bundle (required)
+#   BACKEND        wayland-egl (default) or wayland-vulkan
 #   WESTON         weston binary (default: weston on PATH)
 #   SECOND_OUTPUT  prebuilt second_output.so (default: built here with cc and
 #                  the libweston pkg-config module)
@@ -38,6 +39,9 @@
 #                  and assert view 1 is removed and comes back on a new surface
 #
 # With --hotplug the shell runs at swap interval 0 (IVI_WL_SWAP_INTERVAL=0).
+# wayland-vulkan always runs view 0 in mailbox (IVI_VK_PRESENT_MODE) here: with
+# the vsync path off, its FIFO swapchain presents about once a second on the
+# headless backend.
 # The headless backend's presentation clock is CLOCK_MONOTONIC_RAW, which
 # turns the vsync path off and leaves view 0 at interval 1; when the returning
 # window maps over view 0 (see above), view 0 gets no frame callbacks and its
@@ -57,6 +61,7 @@ done
 
 HOMESCREEN="${HOMESCREEN:-}"
 BUNDLE="${BUNDLE:-}"
+BACKEND="${BACKEND:-wayland-egl}"
 WESTON="${WESTON:-$(command -v weston || true)}"
 SECOND_OUTPUT="${SECOND_OUTPUT:-}"
 CYCLE_MS="${CYCLE_MS:-3000}"
@@ -81,8 +86,13 @@ note() { echo "  $*"; }
 [ -n "$BUNDLE" ] || die "set BUNDLE to the multi_view_test bundle dir"
 [ -d "$BUNDLE" ] || die "BUNDLE not a directory: $BUNDLE"
 [ -n "$WESTON" ] && [ -x "$WESTON" ] || die "no weston; set WESTON"
-if [ "$(strings "$HOMESCREEN" | grep -c 'present_view_callback\|\[WaylandEglBackend\] view')" -eq 0 ]; then
-  die "binary has no per-view Wayland surfaces; build wayland-egl with BUILD_COMPOSITOR=ON"
+case "$BACKEND" in
+  wayland-egl) BACKEND_TAG='\[WaylandEglBackend\] view' ;;
+  wayland-vulkan) BACKEND_TAG='\[WaylandVulkanBackend\] view' ;;
+  *) die "BACKEND must be wayland-egl or wayland-vulkan, not $BACKEND" ;;
+esac
+if [ "$(strings "$HOMESCREEN" | grep -c "$BACKEND_TAG")" -eq 0 ]; then
+  die "binary has no per-view $BACKEND surfaces; build $BACKEND with BUILD_COMPOSITOR=ON"
 fi
 
 WORK="$(mktemp -d)"
@@ -144,7 +154,7 @@ app_id = "multi_view_test"
 fullscreen = true
 
   [view.backend]
-  type = "wayland-egl"
+  type = "$BACKEND"
 
   [[view.output]]
   wl_name = "headless"
@@ -154,11 +164,16 @@ fullscreen = true
 EOF
 
 LOG="$WORK/shell.log"
-echo "launching one engine -> headless + headless-2 on a private weston"
+echo "launching one engine ($BACKEND) -> headless + headless-2 on a private weston"
 SHELL_ENV=()
+if [ "$BACKEND" = "wayland-vulkan" ]; then
+  # The headless clock turns the vsync path off, and view 0's FIFO swapchain
+  # then presents about once a second here (with or without added views).
+  SHELL_ENV=(IVI_VK_PRESENT_MODE=mailbox)
+fi
 if [ "$HOTPLUG" = "1" ]; then
   echo "  headless-2 goes away after ${CYCLE_MS} ms and comes back after as long again"
-  SHELL_ENV=(IVI_WL_SWAP_INTERVAL=0)
+  SHELL_ENV+=(IVI_WL_SWAP_INTERVAL=0)
 fi
 env "${SHELL_ENV[@]}" WAYLAND_DISPLAY="$SOCKET" WAYLAND_DEBUG=client \
   "$HOMESCREEN" -b "$WORK/bundle" >"$LOG" 2>&1 &
