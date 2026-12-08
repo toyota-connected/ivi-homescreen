@@ -46,11 +46,25 @@ class _MultiViewTestAppState extends State<MultiViewTestApp>
     _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       _tick.value = _tick.value + 1;
     });
+    _reportDisplays();
   }
 
   // Fires when a view is added, removed, or resized — rebuild the collection.
   @override
-  void didChangeMetrics() => setState(() {});
+  void didChangeMetrics() {
+    _reportDisplays();
+    setState(() {});
+  }
+
+  // One line per view, which the harness checks: every view on a display of
+  // its own, and every display one the engine was told about.
+  void _reportDisplays() {
+    for (final FlutterView v
+        in WidgetsBinding.instance.platformDispatcher.views) {
+      // ignore: avoid_print
+      print('multi_view_test view ${v.viewId} ${_describeDisplay(v)}');
+    }
+  }
 
   @override
   void dispose() {
@@ -81,6 +95,18 @@ class _MultiViewTestAppState extends State<MultiViewTestApp>
 }
 
 /// A self-contained per-view tree (no MaterialApp — that assumes one view).
+// The view's display as the engine reports it. A view whose display id was
+// never published throws here, which is the failure this test exists to catch.
+String _describeDisplay(FlutterView v) {
+  try {
+    final d = v.display;
+    return 'display ${d.id} ${d.size.width.round()}x${d.size.height.round()} '
+        '@${d.refreshRate.toStringAsFixed(2)}Hz dpr ${v.devicePixelRatio}';
+  } catch (e) {
+    return 'display lookup THREW: $e';
+  }
+}
+
 class _ViewContent extends StatelessWidget {
   const _ViewContent({
     required this.index,
@@ -122,6 +148,7 @@ class _ViewContent extends StatelessWidget {
                       ),
                     ),
                     Text('viewId $viewId'),
+                    Text(_describeDisplay(View.of(context))),
                     const SizedBox(height: 24),
                     // Shared across all views -> identical on every monitor when
                     // one engine drives them. A mismatch means separate engines.

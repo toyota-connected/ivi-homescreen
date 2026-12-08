@@ -35,12 +35,12 @@ struct ViewExtent {
   double scale{1.0};
 };
 
-// The id of the one display this shell publishes.
+// The id of view 0's display, the one every engine publishes.
 //
-// Every view's FlutterWindowMetricsEvent.display_id has to carry this same
-// value. dart:ui's FlutterView.display looks the view's display id up in the
-// map built from FlutterEngineNotifyDisplayUpdate and dereferences the result
-// with `!`:
+// Every view's FlutterWindowMetricsEvent.display_id has to carry an id that
+// was published. dart:ui's FlutterView.display looks the view's display id up
+// in the map built from FlutterEngineNotifyDisplayUpdate and dereferences the
+// result with `!`:
 //
 //     return platformDispatcher._displays[_viewConfiguration.displayId]!;
 //
@@ -56,6 +56,14 @@ struct ViewExtent {
 // literal.
 inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
 
+// The display a view of one engine is on. Each output an engine drives is a
+// display of its own, so view N's is the one after view 0's by N: distinct
+// for every view, and the primary's id unchanged.
+[[nodiscard]] constexpr FlutterEngineDisplayId DisplayIdForView(
+    const int64_t view_id) {
+  return kPrimaryDisplayId + static_cast<FlutterEngineDisplayId>(view_id);
+}
+
 // The FlutterEngineDisplay a view reports to a running engine.
 //
 // @p backend_rate_hz is Backend::RefreshRateHz(): the rate the backend's own
@@ -66,15 +74,20 @@ inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
 //
 // Shared by the start-up notify and every re-notify after an output change, so
 // the two cannot report different shapes for the same view (#760).
+//
+// @p display_id and @p single_display describe where this display sits among
+// those the engine is told about: view 0's alone, by default.
 [[nodiscard]] inline FlutterEngineDisplay MakeDisplayMetadata(
     const double backend_rate_hz,
     const double display_rate_hz,
     const ViewExtent extent,
-    const double pixel_ratio) {
+    const double pixel_ratio,
+    const FlutterEngineDisplayId display_id = kPrimaryDisplayId,
+    const bool single_display = true) {
   FlutterEngineDisplay display{};
   display.struct_size = sizeof(FlutterEngineDisplay);
-  display.display_id = kPrimaryDisplayId;
-  display.single_display = true;
+  display.display_id = display_id;
+  display.single_display = single_display;
   display.refresh_rate =
       backend_rate_hz > 0.0 ? backend_rate_hz : display_rate_hz;
   display.width = static_cast<size_t>(
@@ -136,6 +149,24 @@ inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
   }
   const double ratio = std::round(*density_dpi / reference_dpi * 100.0) / 100.0;
   return std::clamp(ratio, 0.25, 8.0);
+}
+
+// The pixel ratio for one output, by the same rules as view 0's: a configured
+// [view] pixel_ratio wins; otherwise reference_dpi with that output's density;
+// otherwise @p fallback. A reference_dpi the density cannot be judged against
+// falls back too.
+[[nodiscard]] inline double PixelRatioForOutput(
+    const std::optional<double> configured,
+    const std::optional<double> reference_dpi,
+    const std::optional<double> density_dpi,
+    const double fallback) {
+  if (configured.has_value()) {
+    return *configured;
+  }
+  if (!reference_dpi.has_value()) {
+    return fallback;
+  }
+  return PixelRatioFromDensity(density_dpi, *reference_dpi).value_or(fallback);
 }
 
 }  // namespace homescreen

@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace drm {
 class Device;
@@ -54,10 +55,18 @@ class DrmCapture {
   DrmCapture& operator=(const DrmCapture&) = delete;
   ~DrmCapture() = default;
 
+  // An additional output to capture with the primary: its view id, which
+  // names its file, and its CRTC.
+  struct ExtraOutput {
+    std::int64_t view_id;
+    std::uint32_t crtc_id;
+  };
+
   // Called once per frame from each Present path. Cheap when no
   // capture is pending (one atomic load). When pending, drains the
   // flag and runs snapshot + write_png against the given device/CRTC,
-  // logging the result. Failures are non-fatal — the frame still
+  // then each of @p extra into a file of its own ("-view<N>"),
+  // logging each result. Failures are non-fatal — the frame still
   // presents normally.
   //
   // Kept non-static even though no instance state is touched: the
@@ -65,7 +74,9 @@ class DrmCapture {
   // gate — DrmBackend::MaybeCaptureSnapshot's nullptr check enforces
   // "Create() was called" before MaybeCapture is invoked.
   // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-  void MaybeCapture(const drm::Device& dev, std::uint32_t crtc_id);
+  void MaybeCapture(const drm::Device& dev,
+                    std::uint32_t crtc_id,
+                    const std::vector<ExtraOutput>& extra = {});
 
  private:
   DrmCapture();

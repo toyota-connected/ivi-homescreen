@@ -378,7 +378,7 @@ bool DrmBackend::ReconcileScanoutModifier(
 void DrmBackend::MaybeCaptureSnapshot() {
 #if HAVE_DRM_CAPTURE
   if (capture_ != nullptr && drm_dev_) {
-    capture_->MaybeCapture(*drm_dev_, crtc_id_);
+    capture_->MaybeCapture(*drm_dev_, crtc_id_, capture_extra_);
   }
 #endif
 }
@@ -2833,7 +2833,9 @@ drmModeModeInfo PreferredMode(const drmModeConnector* connector) {
 
 bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
                                       const int rotation,
-                                      DrmOutputContext& out) {
+                                      DrmOutputContext& out,
+                                      uint32_t& width_mm,
+                                      uint32_t& height_mm) {
   drmModeRes* res = drmModeGetResources(drm_dev_->fd());
   if (res == nullptr) {
     ihs::log::error("[DrmBackend] drmModeGetResources failed: {}",
@@ -2891,6 +2893,8 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
   }
 
   const uint32_t connector_id = connector->connector_id;
+  width_mm = connector->mmWidth;
+  height_mm = connector->mmHeight;
   drmModeFreeConnector(connector);
   drmModeFreeResources(res);
 
@@ -2926,17 +2930,24 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
     return false;
   }
   DrmOutputContext ctx;
-  if (!ResolveOutputContext(connector_name, rotation, ctx)) {
+  uint32_t width_mm = 0;
+  uint32_t height_mm = 0;
+  if (!ResolveOutputContext(connector_name, rotation, ctx, width_mm,
+                            height_mm)) {
     return false;
   }
   auto compositor = std::make_unique<DrmCompositor>(this, ctx);
   // Additional outputs do not drive the engine's single vsync (view 0 does).
   compositor->SetDrivesVsync(false);
   DrmCompositor* raw = compositor.get();
-  extra_outputs_.push_back(ExtraOutput{
-      view_id, std::move(compositor), ctx.render_width(), ctx.render_height(),
-      connector_name, ctx.connector_id(), rotation, ctx.mode()});
+  extra_outputs_.push_back(
+      ExtraOutput{view_id, std::move(compositor), ctx.render_width(),
+                  ctx.render_height(), connector_name, ctx.connector_id(),
+                  rotation, ctx.mode(), width_mm, height_mm});
   view_outputs_[view_id] = raw;
+#if HAVE_DRM_CAPTURE
+  capture_extra_.push_back({view_id, ctx.crtc_id()});
+#endif
   return true;
 }
 
@@ -2989,14 +3000,25 @@ DrmBackend::RequestAdditionalOutputMode(const int64_t view_id,
   // A refresh-only change resizes nothing, so the engine may have no reason to
   // draw the frame that carries it.
   KickFrameForModeChange();
-  return ViewOutputSpec{view_id, it->width, it->height};
+  return SpecFor(*it);
+}
+
+DrmBackend::ViewOutputSpec DrmBackend::SpecFor(const ExtraOutput& o) {
+  // Global: see presentation.h on the members this name is hidden by.
+  const uint32_t period_ns =
+      ::ModeRefreshPeriodNs(o.mode.clock, o.mode.htotal, o.mode.vtotal);
+  return ViewOutputSpec{
+      o.view_id, o.width, o.height,
+      PhysicalOutputSize{o.mode.hdisplay, o.mode.vdisplay, o.width_mm,
+                         o.height_mm},
+      period_ns > 0 ? 1e9 / static_cast<double>(period_ns) : 0.0};
 }
 
 std::vector<DrmBackend::ViewOutputSpec> DrmBackend::AdditionalViews() const {
   std::vector<ViewOutputSpec> specs;
   specs.reserve(extra_outputs_.size());
   for (const auto& o : extra_outputs_) {
-    specs.push_back(ViewOutputSpec{o.view_id, o.width, o.height});
+    specs.push_back(SpecFor(o));
   }
   return specs;
 }

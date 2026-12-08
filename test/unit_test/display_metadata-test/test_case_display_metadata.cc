@@ -24,9 +24,12 @@
 #include "backend/backend.h"
 #include "view/display_metadata.h"
 
+using homescreen::DisplayIdForView;
 using homescreen::IsAspectRatioAsSize;
+using homescreen::kPrimaryDisplayId;
 using homescreen::MakeDisplayMetadata;
 using homescreen::OutputDensityDpi;
+using homescreen::PixelRatioForOutput;
 using homescreen::PixelRatioFromDensity;
 using homescreen::ViewExtent;
 
@@ -196,4 +199,48 @@ TEST(PixelRatioFromDensity, NoRatioWithoutADensityOrAReference) {
   EXPECT_FALSE(PixelRatioFromDensity(std::nullopt, 96.0).has_value());
   EXPECT_FALSE(PixelRatioFromDensity(124.6, 0.0).has_value());
   EXPECT_FALSE(PixelRatioFromDensity(124.6, -1.0).has_value());
+}
+
+// One engine on several outputs (#962): each view on a display of its own.
+
+TEST(DisplayIdForView, TheImplicitViewIsOnThePrimaryDisplay) {
+  EXPECT_EQ(DisplayIdForView(0), kPrimaryDisplayId);
+}
+
+TEST(DisplayIdForView, EveryViewHasADisplayOfItsOwn) {
+  EXPECT_NE(DisplayIdForView(1), DisplayIdForView(0));
+  EXPECT_NE(DisplayIdForView(2), DisplayIdForView(1));
+}
+
+TEST(DisplayMetadata, AViewsDisplayCarriesItsIdAndIsNotAlone) {
+  const FlutterEngineDisplay d = MakeDisplayMetadata(
+      60.0, 60.0, ViewExtent{1920, 720, 1.0}, 1.0, DisplayIdForView(1), false);
+  EXPECT_EQ(d.display_id, DisplayIdForView(1));
+  EXPECT_FALSE(d.single_display);
+}
+
+TEST(DisplayMetadata, ByDefaultItIsViewZerosDisplayAlone) {
+  const FlutterEngineDisplay d =
+      MakeDisplayMetadata(60.0, 60.0, ViewExtent{1280, 720, 1.0}, 1.0);
+  EXPECT_EQ(d.display_id, kPrimaryDisplayId);
+  EXPECT_TRUE(d.single_display);
+}
+
+TEST(PixelRatioForOutput, AConfiguredRatioWins) {
+  EXPECT_DOUBLE_EQ(PixelRatioForOutput(1.5, 96.0, 192.0, 1.0), 1.5);
+}
+
+TEST(PixelRatioForOutput, TheReferenceDensityAppliesToThisOutput) {
+  EXPECT_DOUBLE_EQ(PixelRatioForOutput(std::nullopt, 96.0, 192.0, 1.0), 2.0);
+}
+
+TEST(PixelRatioForOutput, NoReferenceMeansTheFallback) {
+  EXPECT_DOUBLE_EQ(PixelRatioForOutput(std::nullopt, std::nullopt, 192.0, 1.0),
+                   1.0);
+}
+
+TEST(PixelRatioForOutput, AnOutputWithoutADensityFallsBack) {
+  EXPECT_DOUBLE_EQ(PixelRatioForOutput(std::nullopt, 96.0, std::nullopt, 1.0),
+                   1.0);
+  EXPECT_DOUBLE_EQ(PixelRatioForOutput(std::nullopt, 0.0, 192.0, 1.0), 1.0);
 }

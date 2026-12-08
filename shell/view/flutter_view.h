@@ -311,6 +311,15 @@ class FlutterView {
   // The pixel ratio this view runs at: [view] pixel_ratio when set, else the
   // ratio ResolveAutoPixelRatio derived from reference_dpi, else 1.0.
   [[nodiscard]] double PixelRatio() const;
+
+  // An additional output's pixel ratio: PixelRatio()'s rules applied to that
+  // output's own density (OutputDensityDpi), nullopt when it has none.
+  [[nodiscard]] double OutputPixelRatio(
+      std::optional<double> density_dpi) const;
+
+  // Tells the engine about every display it draws to: @p primary, view 0's,
+  // then one per additional output, each under DisplayIdForView.
+  void NotifyDisplays(FlutterEngineDisplay primary) const;
   // With [view] reference_dpi and no pixel_ratio: the output's pixel density
   // over reference_dpi, from the physical size the backend reports.
   void ResolveAutoPixelRatio();

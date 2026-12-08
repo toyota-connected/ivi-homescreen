@@ -676,6 +676,9 @@ On an idle system the boost is small (~+10pp of frames hitting the vblank deadli
 The SIGUSR1 snapshot diagnostic dumps the current per-plane composition
 of the active CRTC to a PNG. Use it for "why did the screen render
 wrong" tickets — captures actual scanout pixels, not just commit state.
+With additional outputs (`[[view.output]]`), the same signal writes one
+PNG per output: the primary's as `<app>-snapshot-<ms>.png`, view N's as
+`<app>-snapshot-<ms>-view<N>.png`.
 
 ### Prerequisites
 

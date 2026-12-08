@@ -177,10 +177,10 @@ class DrmCompositor : public IFlipSink {
   // single vsync. Set false on every compositor except view 0's.
   void SetDrivesVsync(bool drives) { drives_vsync_ = drives; }
 
-  // Multi-view present entry. The engine calls this once per view per
-  // tick via present_view_callback. Today there is one output, so every view
-  // routes to the single CRTC; per-view routing to distinct outputs lands with
-  // the view_id -> Output map.
+  // Multi-view present entry. The backend's present_view_callback routes each
+  // view to its own output's compositor (DrmBackend::CompositorForView), so
+  // whatever view_id arrives here is this compositor's, and it scans out to
+  // this compositor's CRTC.
   bool PresentView(int64_t view_id,
                    const FlutterLayer** layers,
                    size_t layer_count);

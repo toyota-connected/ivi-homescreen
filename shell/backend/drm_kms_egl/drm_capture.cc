@@ -97,20 +97,11 @@ std::unique_ptr<DrmCapture> DrmCapture::Create() {
 
 DrmCapture::DrmCapture() = default;
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-void DrmCapture::MaybeCapture(const drm::Device& dev,
-                              const std::uint32_t crtc_id) {
-  if (!g_pending.exchange(false, std::memory_order_acq_rel)) {
-    return;
-  }
-
-  const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::system_clock::now().time_since_epoch())
-                            .count();
-  const std::string dir = ResolveOutputDir();
-  const std::string path = dir + "/" + kApplicationName + "-snapshot-" +
-                           std::to_string(epoch_ms) + ".png";
-
+namespace {
+// Snapshot one CRTC into @p path, refusing a path that already exists.
+void WriteSnapshot(const drm::Device& dev,
+                   const std::uint32_t crtc_id,
+                   const std::string& path) {
   // Symlink-trap protection. Blend2D's write_to_file uses fopen("wb")
   // which would follow a same-UID-planted symlink at our path. Refuse
   // if anything already exists at the path. In XDG_RUNTIME_DIR this is
@@ -137,6 +128,27 @@ void DrmCapture::MaybeCapture(const drm::Device& dev,
   }
   ihs::log::info("[DrmCapture] wrote {} ({}x{})", path, img->width(),
                  img->height());
+}
+}  // namespace
+
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+void DrmCapture::MaybeCapture(const drm::Device& dev,
+                              const std::uint32_t crtc_id,
+                              const std::vector<ExtraOutput>& extra) {
+  if (!g_pending.exchange(false, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+  const std::string stem = ResolveOutputDir() + "/" + kApplicationName +
+                           "-snapshot-" + std::to_string(epoch_ms);
+  WriteSnapshot(dev, crtc_id, stem + ".png");
+  for (const auto& o : extra) {
+    WriteSnapshot(dev, o.crtc_id,
+                  stem + "-view" + std::to_string(o.view_id) + ".png");
+  }
 }
 
 }  // namespace homescreen

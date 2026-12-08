@@ -199,7 +199,11 @@ more views:
   views (unique, non-zero `view_id`; `0` is the implicit view) so one engine can
   drive several outputs. These are asynchronous (engine reports completion via
   an internal callback) and gracefully error out on engine libraries that
-  predate the multi-view API.
+  predate the multi-view API.  Each added view is on a display of its own
+  (`DisplayIdForView`), at its own output's pixel ratio, and every
+  `FlutterEngineNotifyDisplayUpdate` publishes all of the engine's displays.
+  Only drm-kms-egl adds views today.  Accessibility refuses semantics actions
+  while an engine has more than one view (`kRefuseMultiview`).
 
 ### 3.4. Task Runner and Threading Model (`task_runner.{h,cc}`)
 

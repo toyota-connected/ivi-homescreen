@@ -3471,8 +3471,7 @@ void DrmCompositor::VerifyPipeRunning() const {
 bool DrmCompositor::PresentView(const int64_t /*view_id*/,
                                 const FlutterLayer** layers,
                                 const size_t layer_count) {
-  // Single output today: every view scans out to the one CRTC. When the
-  // view_id -> Output map lands, this dispatches to the target output's scene.
+  // The backend has already routed this view to this compositor's output.
   return PresentLayers(layers, layer_count);
 }
 
