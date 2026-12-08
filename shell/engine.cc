@@ -631,11 +631,11 @@ FlutterEngineResult Engine::SetWindowSize(const size_t height,
       .physical_view_inset_bottom = 0,
       .physical_view_inset_left = 0,
       .display_id = homescreen::kPrimaryDisplayId,
-      // Each bundle is a discrete engine whose implicit view is id 0. m_index
-      // identifies the view within App, not within this engine -- sending it as
-      // view_id targeted a non-existent view on every engine past the first, so
-      // that engine never scheduled a frame. One engine driving multiple views
-      // (FlutterEngineAddView) would use the real per-view ids here.
+      // The implicit view, id 0. m_index identifies the view within App, not
+      // within this engine -- sending it as view_id targeted a non-existent
+      // view on every engine past the first, so that engine never scheduled a
+      // frame. Added views get their own metrics through AddView and
+      // SetViewSize.
       .view_id = 0,
       // The engine gained optional size constraints; this port does not
       // negotiate them, so declare their absence explicitly rather than
@@ -811,11 +811,11 @@ FlutterEngineResult Engine::SetPixelRatio(double pixel_ratio) {
       .physical_view_inset_bottom = 0,
       .physical_view_inset_left = 0,
       .display_id = homescreen::kPrimaryDisplayId,
-      // Each bundle is a discrete engine whose implicit view is id 0. m_index
-      // identifies the view within App, not within this engine -- sending it as
-      // view_id targeted a non-existent view on every engine past the first, so
-      // that engine never scheduled a frame. One engine driving multiple views
-      // (FlutterEngineAddView) would use the real per-view ids here.
+      // The implicit view, id 0. m_index identifies the view within App, not
+      // within this engine -- sending it as view_id targeted a non-existent
+      // view on every engine past the first, so that engine never scheduled a
+      // frame. Added views get their own metrics through AddView and
+      // SetViewSize.
       .view_id = 0,
       // The engine gained optional size constraints; this port does not
       // negotiate them, so declare their absence explicitly rather than

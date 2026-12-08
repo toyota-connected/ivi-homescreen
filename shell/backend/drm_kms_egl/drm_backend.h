@@ -297,6 +297,11 @@ class DrmBackend : public Backend, public IFlipSink {
     int64_t view_id;
     uint32_t width;
     uint32_t height;
+    // The mode and the connector's physical size, for the view's pixel
+    // ratio; 0 mm when the connector reports none.
+    PhysicalOutputSize physical{};
+    // The mode's refresh, for the view's display.
+    double refresh_hz{0.0};
   };
   [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const;
 
@@ -930,14 +935,20 @@ class DrmBackend : public Backend, public IFlipSink {
     // The mode last handed to the compositor. The platform thread's copy: the
     // compositor's own output context is the raster thread's.
     drmModeModeInfo mode;
+    // The connector's physical size, 0 when it reports none.
+    uint32_t width_mm;
+    uint32_t height_mm;
   };
+  [[nodiscard]] static ViewOutputSpec SpecFor(const ExtraOutput& o);
   std::vector<ExtraOutput> extra_outputs_;
   // CRTCs already claimed (primary + each AddOutput) so additional outputs pick
   // a distinct one. Seeded with the primary CRTC after InitDrm.
   std::vector<uint32_t> used_crtcs_;
   bool ResolveOutputContext(const std::string& connector_name,
                             int rotation,
-                            DrmOutputContext& out);
+                            DrmOutputContext& out,
+                            uint32_t& width_mm,
+                            uint32_t& height_mm);
 #endif
 #if HAVE_DRM_CURSOR
   std::unique_ptr<homescreen::DrmCursor> cursor_{};

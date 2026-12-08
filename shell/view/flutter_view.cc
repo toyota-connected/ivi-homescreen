@@ -454,6 +454,54 @@ FlutterView::~FlutterView() {
   }
 }
 
+#if BUILD_BACKEND_DRM_KMS_EGL
+namespace {
+// An output's density from the size its backend reports.
+std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
+  return homescreen::OutputDensityDpi(size.width_px, size.height_px,
+                                      size.width_mm, size.height_mm);
+}
+}  // namespace
+#endif
+
+double FlutterView::OutputPixelRatio(
+    const std::optional<double> density_dpi) const {
+  return homescreen::PixelRatioForOutput(m_config.view.pixel_ratio,
+                                         m_config.view.reference_dpi,
+                                         density_dpi, kDefaultPixelRatio);
+}
+
+void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
+  std::vector<FlutterEngineDisplay> displays;
+  displays.push_back(primary);
+#if BUILD_BACKEND_DRM_KMS_EGL
+  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
+    for (const auto& v : drm->AdditionalViews()) {
+      displays.push_back(homescreen::MakeDisplayMetadata(
+          v.refresh_hz, v.refresh_hz,
+          homescreen::ViewExtent{static_cast<int32_t>(v.width),
+                                 static_cast<int32_t>(v.height), 1.0},
+          OutputPixelRatio(DensityOf(v.physical)),
+          homescreen::DisplayIdForView(v.view_id), false));
+    }
+  }
+#endif
+  // The engine refuses single_display alongside other displays.
+  displays.front().single_display = displays.size() == 1;
+  // kFlutterEngineDisplaysUpdateTypeStartup is the only value the embedder
+  // enum defines (embedder.h): the type names which displays are being
+  // described, not whether this is the first time they are. Each call
+  // replaces the engine's whole set, so every display goes in every call: a
+  // view whose display dropped out would throw the first time it asked for
+  // it. On the platform thread, which the engine expects (#959).
+  m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
+    return LibFlutterEngine->NotifyDisplayUpdate(
+        m_flutter_engine->GetFlutterEngine(),
+        kFlutterEngineDisplaysUpdateTypeStartup, displays.data(),
+        displays.size());
+  });
+}
+
 double FlutterView::PixelRatio() const {
   if (m_config.view.pixel_ratio.has_value()) {
     return *m_config.view.pixel_ratio;
@@ -760,12 +808,7 @@ bool FlutterView::Initialize() {
       m_backend ? m_backend->RefreshRateHz() : 0.0,
       m_display->GetRefreshRate(static_cast<uint32_t>(m_index)), extent,
       PixelRatio());
-  // On the platform thread, which the engine expects (#959).
-  m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
-    return LibFlutterEngine->NotifyDisplayUpdate(
-        m_flutter_engine->GetFlutterEngine(),
-        kFlutterEngineDisplaysUpdateTypeStartup, &display, 1);
-  });
+  NotifyDisplays(display);
   ihs::log::info("Display metadata: {}x{} logical -> {}x{} px, pixel_ratio={}",
                  extent.width, extent.height, display.width, display.height,
                  display.device_pixel_ratio);
@@ -827,14 +870,19 @@ bool FlutterView::Initialize() {
   // that the engine is running, attach those views so Flutter builds and
   // presents them. The backend's present_view_callback routes each view to its
   // compositor/CRTC.
+  // Each view is on a display of its own, published above, at its own
+  // output's pixel ratio.
   if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
-    const double pixel_ratio = m_flutter_engine->GetPixelRatio();
     for (const auto& v : drm->AdditionalViews()) {
+      const double pixel_ratio = OutputPixelRatio(DensityOf(v.physical));
       const auto r =
           m_flutter_engine->AddView(v.view_id, v.width, v.height, pixel_ratio,
-                                    homescreen::kPrimaryDisplayId);
-      ihs::log::info("[FlutterView] AddView id={} {}x{} result={}", v.view_id,
-                     v.width, v.height, static_cast<int>(r));
+                                    homescreen::DisplayIdForView(v.view_id));
+      ihs::log::info(
+          "[FlutterView] AddView id={} {}x{} pixel_ratio={} display={} "
+          "result={}",
+          v.view_id, v.width, v.height, pixel_ratio,
+          homescreen::DisplayIdForView(v.view_id), static_cast<int>(r));
     }
   }
 #endif
@@ -916,9 +964,13 @@ void FlutterView::OnAdditionalOutputChanged(
   if (!spec.has_value()) {
     return;
   }
+  // The display first, so its refresh is current when the view's metrics
+  // arrive.
+  UpdateDisplayMetadata();
   const auto r = m_flutter_engine->SetViewSize(
       spec->view_id, spec->width, spec->height,
-      m_flutter_engine->GetPixelRatio(), homescreen::kPrimaryDisplayId);
+      OutputPixelRatio(DensityOf(spec->physical)),
+      homescreen::DisplayIdForView(spec->view_id));
   ihs::log::info(
       "[FlutterView] view {} on '{}': SendWindowMetrics {}x{} "
       "result={}",
@@ -944,15 +996,7 @@ void FlutterView::UpdateDisplayMetadata() const {
   const FlutterEngineDisplay display = homescreen::MakeDisplayMetadata(
       m_backend ? m_backend->RefreshRateHz() : 0.0,
       m_display->GetRefreshRate(output_index), extent, PixelRatio());
-  // kFlutterEngineDisplaysUpdateTypeStartup is the only value the embedder
-  // enum defines (embedder.h): the type names which displays are being
-  // described, not whether this is the first time they are.
-  // On the platform thread, which the engine expects (#959).
-  m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
-    return LibFlutterEngine->NotifyDisplayUpdate(
-        m_flutter_engine->GetFlutterEngine(),
-        kFlutterEngineDisplaysUpdateTypeStartup, &display, 1);
-  });
+  NotifyDisplays(display);
   ihs::log::debug("Display metadata: {}x{} logical -> {}x{} px, pixel_ratio={}",
                   extent.width, extent.height, display.width, display.height,
                   display.device_pixel_ratio);
