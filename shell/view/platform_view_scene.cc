@@ -22,36 +22,60 @@
 PlatformViewScene::PlatformViewScene(Notify notify)
     : notify_(std::move(notify)) {}
 
-void PlatformViewScene::Presented(const FlutterLayer** layers,
+void PlatformViewScene::Presented(const int64_t view_id,
+                                  const FlutterLayer** layers,
                                   const size_t count) {
   std::vector<std::pair<int64_t, bool>> changes;
   {
     std::lock_guard lock(mu_);
-    scratch_.clear();
+    auto& shown = by_view_[view_id];
+    shown.clear();
     for (size_t i = 0; i < count; ++i) {
       const FlutterLayer* layer = layers[i];
       if (layer != nullptr &&
           layer->type == kFlutterLayerContentTypePlatformView &&
           layer->platform_view != nullptr) {
-        scratch_.insert(layer->platform_view->identifier);
+        shown.insert(layer->platform_view->identifier);
       }
     }
-    for (const int64_t id : in_scene_) {
-      if (scratch_.count(id) == 0 && suspended_.insert(id).second) {
-        changes.emplace_back(id, true);
-      }
-    }
-    for (const int64_t id : scratch_) {
-      if (suspended_.erase(id) != 0) {
-        changes.emplace_back(id, false);
-      }
-    }
-    in_scene_.swap(scratch_);
+    Rediff(changes);
   }
   // Outside the lock: notify may post to another thread.
   for (const auto& [id, suspended] : changes) {
     notify_(id, suspended);
   }
+}
+
+void PlatformViewScene::ForgetView(const int64_t view_id) {
+  std::vector<std::pair<int64_t, bool>> changes;
+  {
+    std::lock_guard lock(mu_);
+    if (by_view_.erase(view_id) == 0) {
+      return;
+    }
+    Rediff(changes);
+  }
+  for (const auto& [id, suspended] : changes) {
+    notify_(id, suspended);
+  }
+}
+
+void PlatformViewScene::Rediff(std::vector<std::pair<int64_t, bool>>& changes) {
+  scratch_.clear();
+  for (const auto& [view_id, shown] : by_view_) {
+    scratch_.insert(shown.begin(), shown.end());
+  }
+  for (const int64_t id : in_scene_) {
+    if (scratch_.count(id) == 0 && suspended_.insert(id).second) {
+      changes.emplace_back(id, true);
+    }
+  }
+  for (const int64_t id : scratch_) {
+    if (suspended_.erase(id) != 0) {
+      changes.emplace_back(id, false);
+    }
+  }
+  in_scene_.swap(scratch_);
 }
 
 bool PlatformViewScene::Suspended(const int64_t id) const {

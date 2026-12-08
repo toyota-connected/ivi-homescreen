@@ -19,8 +19,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <shell/platform/embedder/embedder.h>
 
@@ -35,6 +38,11 @@
 // `notify(id, false)` for each it had suspended that came back. Views that
 // never left get no calls, so a new view is not "resumed" on its first frame.
 //
+// One engine can present several Flutter views (one per output), each with its
+// own frames (#965). The scene is the union of the last frame of each: a
+// platform view is in it while any Flutter view shows it, so one moving from
+// view 0 to view 1 is never suspended in between.
+//
 // Presented() runs on the raster thread; Suspended() may be read from any.
 class PlatformViewScene {
  public:
@@ -42,8 +50,16 @@ class PlatformViewScene {
 
   explicit PlatformViewScene(Notify notify);
 
-  // The layers of a frame about to be presented.
-  void Presented(const FlutterLayer** layers, size_t count);
+  // The layers of Flutter view @p view_id's frame about to be presented.
+  void Presented(int64_t view_id, const FlutterLayer** layers, size_t count);
+
+  // As above, for the implicit view (view 0).
+  void Presented(const FlutterLayer** layers, size_t count) {
+    Presented(0, layers, count);
+  }
+
+  // Flutter view @p view_id is gone: what only it showed has left the scene.
+  void ForgetView(int64_t view_id);
 
   // Whether view @p id is suspended for having left the scene.
   [[nodiscard]] bool Suspended(int64_t id) const;
@@ -51,8 +67,14 @@ class PlatformViewScene {
  private:
   Notify notify_;
   mutable std::mutex mu_;
+  // Platform views in each Flutter view's last frame.
+  std::map<int64_t, std::unordered_set<int64_t>> by_view_;
+  // Their union as of the last update.
   std::unordered_set<int64_t> in_scene_;
   std::unordered_set<int64_t> suspended_;
   // Reused across frames.
   std::unordered_set<int64_t> scratch_;
+
+  // Recompute the union and collect what left and came back; mu_ held.
+  void Rediff(std::vector<std::pair<int64_t, bool>>& changes);
 };

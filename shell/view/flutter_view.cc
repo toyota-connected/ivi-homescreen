@@ -203,13 +203,13 @@ FlutterView::FlutterView(Configuration::Config config,
       m_name(std::move(name)),
       m_platform_view_scene([this](const int64_t id, const bool suspended) {
         // Raster thread; the registry wants the platform thread.
-        PostToPlatformThread([this, id, suspended] {
-#if BUILD_COMPOSITOR
-          if (auto* registry = GetPlatformViewRegistry()) {
-            registry->SetSuspended(static_cast<int32_t>(id),
-                                   suspended || m_suspended);
-          }
-#endif
+        PostToPlatformThread([this, id] {
+          // The state now, not the one this change made: a later change may
+          // already have undone it.
+          TellPlatformViewSuspended(
+              static_cast<int32_t>(id),
+              m_platform_view_scene.Suspended(id) || m_suspended,
+              /*if_changed=*/true);
         });
         ihs::log::debug("[FlutterView] view {}: platform view {} {} the scene",
                         m_index, id, suspended ? "left" : "re-entered");
@@ -684,7 +684,7 @@ namespace {
 
 // Tell every platform view on `view` it has left (or re-entered) the scene.
 // Runs on the platform thread; the registry requires it.
-void NotifySuspended(const FlutterView* view, const bool suspended) {
+void NotifySuspended(FlutterView* view, const bool suspended) {
 #if BUILD_COMPOSITOR
   auto* registry = view->GetPlatformViewRegistry();
   if (registry == nullptr) {
@@ -695,7 +695,8 @@ void NotifySuspended(const FlutterView* view, const bool suspended) {
   for (const int32_t id : ids) {
     // Unparking leaves a view that is out of the scene suspended.
     const bool off = suspended || view->PlatformViewSceneSuspended(id);
-    notified += registry->SetSuspended(id, off) ? 1 : 0;
+    view->TellPlatformViewSuspended(id, off, /*if_changed=*/false);
+    ++notified;
   }
   ihs::log::debug("[FlutterView] view {}: {} {}/{} platform view(s)",
                   view->GetIndex(), suspended ? "suspended" : "resumed",
@@ -709,6 +710,29 @@ void NotifySuspended(const FlutterView* view, const bool suspended) {
 }
 
 }  // namespace
+
+void FlutterView::TellPlatformViewSuspended(
+    [[maybe_unused]] const int32_t id,
+    [[maybe_unused]] const bool suspended,
+    [[maybe_unused]] const bool if_changed) {
+#if BUILD_COMPOSITOR
+  auto* registry = GetPlatformViewRegistry();
+  if (registry == nullptr) {
+    return;
+  }
+  // A platform view starts out told nothing, which it reads as not suspended.
+  const auto [it, fresh] = m_pv_told_suspended.try_emplace(id, false);
+  if (if_changed && it->second == suspended) {
+    return;
+  }
+  if (!registry->SetSuspended(id, suspended)) {
+    // Gone, or it takes no such call: nothing to remember.
+    m_pv_told_suspended.erase(it);
+    return;
+  }
+  it->second = suspended;
+#endif
+}
 
 void FlutterView::SetSuspended(const bool suspended) {
   if (m_suspended == suspended) {
