@@ -533,8 +533,10 @@ void Display::pointer_handle_enter(void* data,
                                    wl_fixed_t sx,
                                    wl_fixed_t sy) {
   auto* d = static_cast<Display*>(data);
+  const SurfaceTarget target = d->TargetFor(surface);
   d->m_active_surface = surface;
-  d->m_active_engine = d->m_surface_engine_map[surface];
+  d->m_active_engine = target.engine;
+  d->m_active_view_id = target.view_id;
 
   d->m_pointer.event.surface_x = wl_fixed_to_double(sx);
   d->m_pointer.event.surface_y = wl_fixed_to_double(sy);
@@ -553,7 +555,7 @@ void Display::pointer_handle_enter(void* data,
   if (d->m_active_engine) {
     d->m_active_engine->CoalesceMouseEvent(
         kFlutterPointerSignalKindNone, kAdd, d->m_pointer.event.surface_x,
-        d->m_pointer.event.surface_y, 0.0, 0.0, 0);
+        d->m_pointer.event.surface_y, 0.0, 0.0, 0, 0, d->m_active_view_id);
   }
 }
 
@@ -569,7 +571,8 @@ void Display::pointer_handle_leave(void* data,
   // A remove while down is taken by the engine as a cancel of the gesture.
   if (d->m_active_engine) {
     d->m_active_engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone,
-                                           kRemove, 0.0, 0.0, 0.0, 0.0, 0);
+                                           kRemove, 0.0, 0.0, 0.0, 0.0, 0, 0,
+                                           d->m_active_view_id);
   }
   d->m_pointer.buttons = 0;
   d->m_pointer.down = false;
@@ -597,7 +600,8 @@ void Display::pointer_handle_motion(void* data,
           pointerButtonStatePressed(&d->m_pointer) ? kMove : kHover;
       d->m_active_engine->CoalesceMouseEvent(
           kFlutterPointerSignalKindNone, phase, d->m_pointer.event.surface_x,
-          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us);
+          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us,
+          d->m_active_view_id);
     }
   }
 }
@@ -641,7 +645,8 @@ void Display::pointer_handle_button(void* data,
     if (d->m_active_engine) {
       d->m_active_engine->CoalesceMouseEvent(
           kFlutterPointerSignalKindNone, phase, d->m_pointer.event.surface_x,
-          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us);
+          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us,
+          d->m_active_view_id);
     }
   }
 }
@@ -664,7 +669,7 @@ void Display::pointer_handle_axis(void* data,
           kFlutterPointerSignalKindScroll, d->m_pointer.down ? kMove : kHover,
           d->m_pointer.event.surface_x, d->m_pointer.event.surface_y,
           d->m_pointer.event.axes[1].value, d->m_pointer.event.axes[0].value,
-          d->m_pointer.buttons, ts_us);
+          d->m_pointer.buttons, ts_us, d->m_active_view_id);
     }
   }
 }
@@ -910,15 +915,17 @@ void Display::touch_handle_down(void* data,
   // frame a possible engine-switch flush below sends out.
   const uint64_t ts_us = d->input_timestamps_.TakeTouchTimeUs();
 
-  // Contacts must not straddle engines within one batch: if a new contact
-  // lands on a different surface, flush what belongs to the previous engine
-  // first.
-  Engine* engine = d->m_surface_engine_map[surface];
-  if (engine != d->m_touch_engine) {
+  // Contacts must not straddle engines, or views of one engine, within one
+  // batch: if a new contact lands on a surface that is another engine's or
+  // another view's, flush what belongs to the previous one first.
+  const SurfaceTarget target = d->TargetFor(surface);
+  if (target.engine != d->m_touch_engine ||
+      target.view_id != d->m_touch_view_id) {
     d->m_touch_frame.Flush();
   }
   d->m_active_surface = surface;
-  d->m_touch_engine = engine;
+  d->m_touch_engine = target.engine;
+  d->m_touch_view_id = target.view_id;
 
   d->m_touch_frame.Down(id, wl_fixed_to_double(x_w), wl_fixed_to_double(y_w),
                         ts_us);
@@ -978,7 +985,8 @@ void Display::DeliverTouchFrame(const ihs::TouchEvent* events,
             frame_time_us);
   // One motion-to-photon sample per scan, not one per contact.
   NoteInput(frame_time_us);
-  m_touch_engine->CoalesceTouchFrame(events, count, frame_time_us);
+  m_touch_engine->CoalesceTouchFrame(events, count, frame_time_us,
+                                     m_touch_view_id);
 }
 
 constexpr wl_touch_listener Display::touch_listener = {
@@ -1045,6 +1053,22 @@ void Display::ArmWaylandRead() {
                        m_touch_frame.EndOfDispatch();
                        ArmWaylandRead();
                      });
+}
+
+void Display::WithoutPendingRead(const std::function<void()>& fn) {
+  const bool armed = read_armed_;
+  if (armed) {
+    read_armed_ = false;
+    wl_display_cancel_read(m_display);
+  }
+  fn();
+  if (armed) {
+    while (wl_display_prepare_read(m_display) != 0) {
+      wl_display_dispatch_pending(m_display);
+    }
+    read_armed_ = true;
+    wl_display_flush(m_display);
+  }
 }
 
 void Display::ArmRepeatFd() {
@@ -1138,10 +1162,48 @@ void Display::StopEvents() {
   ReleaseWaylandFd();
 }
 
-void Display::SetEngine(wl_surface* surface, Engine* engine) {
-  m_active_engine = engine;
-  m_active_surface = surface;
-  m_surface_engine_map[surface] = engine;
+void Display::SetEngine(wl_surface* surface,
+                        Engine* engine,
+                        const int64_t view_id) {
+  m_surface_engine_map[surface] = SurfaceTarget{engine, view_id};
+  // An added view's surface is only a route; the engine's own surface stays
+  // the default target until the pointer says otherwise.
+  if (view_id == 0) {
+    m_active_engine = engine;
+    m_active_surface = surface;
+    m_active_view_id = 0;
+  }
+}
+
+void Display::ForgetSurface(wl_surface* surface) {
+  const auto it = m_surface_engine_map.find(surface);
+  if (it == m_surface_engine_map.end()) {
+    return;
+  }
+  const int64_t view_id = it->second.view_id;
+  m_surface_engine_map.erase(it);
+  // Input still aimed at the surface goes to view 0 until the compositor
+  // names the next one: the view behind it is gone from the engine.
+  if (m_active_surface == surface) {
+    m_active_surface = nullptr;
+  }
+  if (view_id != 0 && m_active_view_id == view_id) {
+    m_active_view_id = 0;
+  }
+  // A touch sequence that began there is dropped, not handed to view 0
+  // without its down; the next down picks its own target.
+  if (view_id != 0 && m_touch_view_id == view_id) {
+    m_touch_engine = nullptr;
+    m_touch_view_id = 0;
+  }
+}
+
+Display::SurfaceTarget Display::TargetFor(wl_surface* surface) const {
+  if (const auto it = m_surface_engine_map.find(surface);
+      it != m_surface_engine_map.end()) {
+    return it->second;
+  }
+  return {};
 }
 
 void Display::RegisterWindow(WaylandWindow* window) {
@@ -1331,7 +1393,8 @@ void Display::ReleasePointer() {
   // leave does, or the next pointer's enter adds a device it still has.
   if (m_pointer.inside && m_active_engine) {
     m_active_engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, kRemove,
-                                        0.0, 0.0, 0.0, 0.0, 0);
+                                        0.0, 0.0, 0.0, 0.0, 0, 0,
+                                        m_active_view_id);
   }
   m_pointer.inside = false;
   m_pointer.buttons = 0;

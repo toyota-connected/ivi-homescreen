@@ -560,6 +560,21 @@ void App::OnDisplayOutputsChanged(IDisplay* display,
   const auto family = homescreen::BackendFamily::kDrm;
 #endif
 
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  // An added view's window comes and goes with its output (#963). Posted:
+  // this runs inside Wayland dispatch, and making a window waits for its
+  // configure. The view is looked up again then, in case it went meanwhile.
+  if (family == homescreen::BackendFamily::kWayland) {
+    asio::post(primary_ioc_, [this, display] {
+      for (const auto& view : m_views) {
+        if (view && view->GetIDisplay() == display) {
+          view->SyncAddedViews();
+        }
+      }
+    });
+  }
+#endif
+
   for (const auto& view : m_views) {
     if (!view || view->GetIDisplay() != display) {
       continue;

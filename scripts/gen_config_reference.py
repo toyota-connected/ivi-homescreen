@@ -126,6 +126,7 @@ META = {
     "output.x": ("0", "int (px)", "all", "This display's X position in the combined desktop space (multi-display input layout)."),
     "output.y": ("0", "int (px)", "all", "This display's Y position in the combined desktop space (multi-display input layout)."),
     "output.touch_device": ("(primary)", "device-name substring", "all", "Route touch from this panel (libinput device-name substring) to this view; unset sends touch to the primary view."),
+    "output.surface_id": ("(view surface_id + N)", "positive 32-bit id", "wayland", "ivi-shell surface id of an additional [[view.output]]'s window (entries 2..N, view N). Unset takes [view.shell] surface_id plus N. The first entry's window uses [view.shell] surface_id. wayland-egl only."),
     "output.rotation": ("0", "0|90|180|270", "drm", "Rotation of an additional [[view.output]] (entries 2..N), counter-clockwise, turned on the GPU like backend.drm.rotation turns the first. drm-kms-egl only; the first entry is turned by backend.drm.rotation."),
 
     # [view.engine] — engine threading knobs

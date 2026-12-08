@@ -53,7 +53,33 @@ CONNECTOR_A=<vkms-conn-1> CONNECTOR_B=<vkms-conn-2> SOFTWARE_RENDER=1 \
   test/multi_view_single_engine.sh
 ```
 
-The harness asserts: both connectors came up under one engine, no second
+On Wayland (wayland-egl), a private headless weston with a second output
+added by a test module (`weston_module/second_output.c`, built by the harness
+against the installed libweston):
+
+```sh
+HOMESCREEN=... BUNDLE=... test/multi_view_wayland.sh
+```
+
+It asserts one engine, a successful `AddView` for view 1, a display of its own
+per view, frames committed on both `wl_surface`s, no error/critical logs and a
+clean exit on SIGTERM. It does not assert where the compositor puts the
+windows: weston's desktop-shell moves a fullscreen window to the default
+output on its second commit, and kiosk-shell places windows by app_id.
+
+`--hotplug` also unplugs headless-2 while the shell runs and plugs it back in
+(the module flips the head's connection status, as the DRM backend does on a
+hotplug uevent), and asserts view 1 is removed with it, added back when it
+returns, and that the new surface presents.
+
+`weston_module/ivi_place.c` is a minimal ivi-shell controller for running on
+a board: it puts each ivi surface id on the output `IVI_PLACE` names
+(`IVI_PLACE="20000000:DSI-2,20000001:HDMI-A-2"`, loaded with
+`weston --shell=ivi --modules=...`), and re-attaches a layer when its output
+returns. Build it against the headers of the weston that loads it; the ivi
+layout API is checked by size.
+
+The DRM harness asserts: both connectors came up under one engine, no second
 (discrete) engine started, no error/critical logs, each view is on a display of
 its own (the app prints and shows every view's display; a view whose display
 was never published reports `THREW`), and — with `COUNT_FLIPS=1` — that both
@@ -64,4 +90,5 @@ CRTCs are presenting. `CAPTURE=1` dumps a PNG per output (`IVI_DRM_CAPTURE` +
 
 The single-engine multi-output path lives under `BUILD_COMPOSITOR=ON`; build the
 shell with that flag. With it off, the DRM backend renders a single output only
-and the second view will not appear.
+and the second view will not appear, and wayland-egl leaves additional outputs
+out with an error.

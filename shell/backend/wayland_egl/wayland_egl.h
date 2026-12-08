@@ -22,6 +22,7 @@
 #include <ctime>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -123,6 +124,15 @@ class WaylandEglBackend : public Egl, public Backend {
                      struct wl_surface* surface,
                      const int32_t width,
                      const int32_t height) override;
+
+  // Added views (#963): an EGL surface per view on its own wl_surface,
+  // drawn with the one GL context. Compositor builds only.
+  bool CreateViewSurface(int64_t view_id,
+                         struct wl_surface* surface,
+                         int32_t width,
+                         int32_t height) override;
+  void ResizeView(int64_t view_id, int32_t width, int32_t height) override;
+  void DestroyViewSurface(int64_t view_id) override;
 
   bool TextureMakeCurrent() override;
 
@@ -281,6 +291,30 @@ class WaylandEglBackend : public Egl, public Backend {
   uint32_t m_initial_width;
   uint32_t m_initial_height;
 
+  // An added view's render target (#963).
+  struct ViewTarget {
+    struct wl_egl_window* window{};
+    EGLSurface surface{EGL_NO_SURFACE};
+    uint32_t width{0};
+    uint32_t height{0};
+    bool interval_set{false};  // raster thread
+  };
+  // Held by the raster thread for a whole present of an added view, and by
+  // the platform thread to create, resize or destroy one, so a target cannot
+  // go while it is drawn into.
+  std::mutex m_view_targets_mu_;
+  std::map<int64_t, ViewTarget> m_view_targets_;
+  void DestroyViewTargetsLocked();
+
+  // What the present in progress draws into: view 0's surface, or an added
+  // view's. Raster thread only, set at the top of PresentView.
+  EGLSurface m_present_surface{EGL_NO_SURFACE};
+  uint32_t m_present_width{0};
+  uint32_t m_present_height{0};
+  // View 0's present: the one that takes wp_presentation feedback, latches
+  // the vsync, tracks platform-view frames and draws the HUD.
+  bool m_present_primary{true};
+
   // False when Impeller is the active renderer: the partial-repaint path
   // (existing-damage query + damage swap) is bypassed in favor of full-surface
   // repaint. See engine_switches.h for the rationale.
@@ -376,6 +410,9 @@ class WaylandEglBackend : public Egl, public Backend {
                           FlutterBackingStore* store_out);
   bool CollectBackingStore(const FlutterBackingStore* store);
   bool PresentLayers(const FlutterLayer** layers, size_t count);
+  // present_view_callback: binds the view's surface, then PresentLayers.
+  bool PresentView(const FlutterPresentViewInfo* info);
+  bool SwapPresentSurface();
 
   /// Blit backing FBO into FBO 0 (window) and swap.
   bool BlitBackingStoreToWindow(const FlutterBackingStore* store);

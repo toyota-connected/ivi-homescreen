@@ -161,6 +161,34 @@ class Backend {
                              int32_t width,
                              int32_t height) = 0;
 
+  /**
+   * @brief A render target for added view @p view_id on its own surface: one
+   *        engine presenting a view per wl_surface (#963). View 0 keeps
+   *        CreateSurface.
+   * @return false when the backend cannot present more than one view, which
+   *         is the default; the caller then leaves the view out.
+   */
+  virtual bool CreateViewSurface(int64_t /*view_id*/,
+                                 struct wl_surface* /*surface*/,
+                                 int32_t /*width*/,
+                                 int32_t /*height*/) {
+    return false;
+  }
+
+  /**
+   * @brief Resize added view @p view_id's render target, in buffer pixels.
+   *        The caller sends the engine the view's metrics.
+   */
+  virtual void ResizeView(int64_t /*view_id*/,
+                          int32_t /*width*/,
+                          int32_t /*height*/) {}
+
+  /**
+   * @brief Release added view @p view_id's render target. The engine must
+   *        not present the view again; remove it from the engine first.
+   */
+  virtual void DestroyViewSurface(int64_t /*view_id*/) {}
+
   virtual bool TextureMakeCurrent() = 0;
 
   virtual bool TextureClearCurrent() = 0;

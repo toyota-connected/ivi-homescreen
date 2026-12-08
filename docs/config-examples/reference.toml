@@ -248,6 +248,10 @@
   # type=string default=(none) values=EDID serial applies=drm
   serial =
 
+  # ivi-shell surface id of an additional [[view.output]]'s window (entries 2..N, view N). Unset takes [view.shell] surface_id plus N. The first entry's window uses [view.shell] surface_id. wayland-egl only.
+  # type=int default=(view surface_id + N) values=positive 32-bit id applies=wayland
+  surface_id =
+
   # Route touch from this panel (libinput device-name substring) to this view; unset sends touch to the primary view.
   # type=string default=(primary) values=device-name substring applies=all
   touch_device =

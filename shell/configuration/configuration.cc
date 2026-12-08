@@ -168,6 +168,17 @@ void ParseOutputMatch(const toml::table& t, homescreen::OutputMatch& out) {
   if (t["touch_device"].is_string()) {
     out.touch_device = t["touch_device"].as_string()->value_or("");
   }
+  // ivi-shell surface id of an additional output's window (#963).
+  if (t["surface_id"].is_integer()) {
+    const auto id = t["surface_id"].value<int64_t>().value();
+    if (id > 0 && id <= std::numeric_limits<uint32_t>::max()) {
+      out.ivi_surface_id = static_cast<uint32_t>(id);
+    } else {
+      ihs::log::error(
+          "[view.output] surface_id must be a positive 32-bit id; ignoring {}",
+          id);
+    }
+  }
   // Rotation of an additional output (#848).
   if (t["rotation"].is_integer()) {
     const auto deg = t["rotation"].value<int64_t>().value();

@@ -18,10 +18,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -215,7 +218,9 @@ class Engine {
   // Wayland delivers surface-local (logical) coords; Flutter expects physical
   // pixels. Only the output scale applies here — the config pixel_ratio part
   // of m_prev_pixel_ratio is a render scale and would skew hit tests.
-  void SetPointerScale(const double scale) { m_pointer_scale = scale; }
+  // Per view: each view of a multi-view engine sits on its own surface, and
+  // each surface has its own scale (#963).
+  void SetPointerScale(double scale, int64_t view_id = 0);
 
   /**
    * @brief Stop the Flutter engine and join all of its threads.
@@ -433,7 +438,8 @@ class Engine {
    */
   void CoalesceTouchFrame(const TouchEvent* events,
                           size_t count,
-                          uint64_t timestamp_us = 0);
+                          uint64_t timestamp_us = 0,
+                          int64_t view_id = 0);
 
   /**
    * @brief Send coalesced Pointer events
@@ -485,6 +491,10 @@ class Engine {
   // engine-managed thread. user_data is the Engine* baton.
   static void OnAddViewComplete(const FlutterAddViewResult* result);
   static void OnRemoveViewComplete(const FlutterRemoveViewResult* result);
+  struct RemoveViewBaton {
+    Engine* engine;
+    int64_t view_id;
+  };
 
 #if BUILD_ACCESSIBILITY
   static void onSemanticsUpdateCallback(
@@ -610,9 +620,21 @@ class Engine {
   mutable std::mutex m_view_pixel_ratio_mu;
   std::map<int64_t, double> m_view_pixel_ratio;
 
+  // Views whose RemoveView has not completed yet. The engine finishes a
+  // removal on the raster thread after RemoveView returns, so adding the same
+  // id again (an output unplugged and back, or a view moving to another
+  // output) waits for it rather than racing the engine's own cleanup.
+  std::mutex m_views_removing_mu;
+  std::condition_variable m_views_removing_cv;
+  std::set<int64_t> m_views_removing;
+
   // Holds ScalePlatformViewLayers' copies; raster thread only.
   ihs::platform_view::FrameScaler m_frame_scaler;
-  double m_pointer_scale{1.0};  // see SetPointerScale()
+  double m_pointer_scale{1.0};  // view 0's; see SetPointerScale()
+  // Added views' pointer scales, under m_pointer_mutex. A view not listed
+  // takes view 0's.
+  std::map<int64_t, double> m_view_pointer_scale;
+  [[nodiscard]] double PointerScaleLocked(int64_t view_id) const;
   int32_t m_accessibility_features;
 
   FLUTTER_API_SYMBOL(FlutterEngine) m_flutter_engine;
