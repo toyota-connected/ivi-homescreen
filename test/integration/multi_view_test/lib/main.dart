@@ -12,13 +12,55 @@
 // This uses Flutter's multi-view API (runWidget + View/ViewCollection). It must
 // be built against an engine that supports multi-view; verify at bundle-build
 // time. Extra views appear via FlutterEngineAddView on the embedder side.
+//
+// With MULTI_VIEW_PV_PRODUCER set to a built pv_bench producer
+// (test/integration/pv_bench/producer), the view whose id is MULTI_VIEW_PV_VIEW
+// (default 1) also shows a platform view: a band the producer sweeps across a
+// buffer of its own, which the shell composites into that view (#965).
 
 import 'dart:async';
-import 'dart:ui' show FlutterView;
+import 'dart:ffi' as ffi;
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+const String _pvType = 'pv_bench';
+
+// The view that shows the platform view, or null for none.
+final int? _pvView = _registerProducer()
+    ? int.tryParse(Platform.environment['MULTI_VIEW_PV_VIEW'] ?? '') ?? 1
+    : null;
+
+bool _registerProducer() {
+  final String? path = Platform.environment['MULTI_VIEW_PV_PRODUCER'];
+  if (path == null || path.isEmpty) {
+    return false;
+  }
+  try {
+    final ffi.DynamicLibrary lib = ffi.DynamicLibrary.open(path);
+    lib.lookupFunction<ffi.Void Function(), void Function()>(
+      'pv_bench_register',
+    )();
+    // ignore: avoid_print
+    print('multi_view_test platform view producer from $path');
+    return true;
+  } on Object catch (e) {
+    // ignore: avoid_print
+    print('multi_view_test platform view producer FAILED: $e');
+    return false;
+  }
+}
+
 void main() {
+  final int? pv = _pvView;
+  if (pv != null) {
+    // ignore: avoid_print
+    print('multi_view_test platform view in view $pv');
+  }
   runWidget(const MultiViewTestApp());
 }
 
@@ -156,6 +198,14 @@ class _ViewContent extends StatelessWidget {
                       'tick $t',
                       style: const TextStyle(fontSize: 72),
                     ),
+                    if (_pvView == viewId) ...<Widget>[
+                      const SizedBox(height: 24),
+                      const SizedBox(
+                        width: 320,
+                        height: 180,
+                        child: _ProducerView(),
+                      ),
+                    ],
                   ],
                 );
               },
@@ -163,6 +213,101 @@ class _ViewContent extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+// A platform view of the pv_bench producer's type, created over the platform
+// views channel as pv_bench itself does (no plugin package in this app).
+class _ProducerView extends StatelessWidget {
+  const _ProducerView();
+
+  @override
+  Widget build(BuildContext context) {
+    final double dpr = MediaQuery.of(context).devicePixelRatio;
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        return PlatformViewLink(
+          viewType: _pvType,
+          surfaceFactory: (BuildContext context, PlatformViewController c) {
+            return PlatformViewSurface(
+              controller: c,
+              hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+              gestureRecognizers: const <Factory<
+                  OneSequenceGestureRecognizer>>{},
+            );
+          },
+          onCreatePlatformView: (PlatformViewCreationParams params) {
+            final _ProducerController controller = _ProducerController(
+              id: params.id,
+              width: constraints.maxWidth * dpr,
+              height: constraints.maxHeight * dpr,
+            );
+            unawaited(
+              controller.create().then((_) {
+                params.onPlatformViewCreated(params.id);
+              }),
+            );
+            return controller;
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ProducerController extends PlatformViewController {
+  _ProducerController({
+    required this.id,
+    required this.width,
+    required this.height,
+  });
+
+  final int id;
+  final double width;
+  final double height;
+
+  bool _created = false;
+  Future<void>? _creation;
+
+  @override
+  int get viewId => id;
+
+  @override
+  bool get awaitingCreation => !_created;
+
+  @override
+  Future<void> create({Size? size, Offset? position}) =>
+      _creation ??= _createOnce();
+
+  Future<void> _createOnce() async {
+    await SystemChannels.platform_views.invokeMethod<void>(
+      'create',
+      <String, Object>{
+        'id': id,
+        'viewType': _pvType,
+        'direction': 0,
+        'width': width,
+        'height': height,
+      },
+    );
+    _created = true;
+  }
+
+  @override
+  Future<void> dispatchPointerEvent(PointerEvent event) async {}
+
+  @override
+  Future<void> clearFocus() async {}
+
+  @override
+  Future<void> dispose() async {
+    if (!_created) {
+      return;
+    }
+    await SystemChannels.platform_views.invokeMethod<void>(
+      'dispose',
+      <String, Object>{'id': id},
     );
   }
 }
