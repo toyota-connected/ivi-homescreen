@@ -157,7 +157,8 @@ class FlutterView {
   // The output this view is on was reconfigured: let the backend re-resolve
   // its mode. True when it adopted a change, so the caller knows whether
   // re-reporting display metadata says anything new (#765).
-  [[nodiscard]] bool OnOutputReconfigured() const;
+  // Non-const: with [view] reference_dpi it re-resolves the pixel ratio.
+  [[nodiscard]] bool OnOutputReconfigured();
 
   // An output this view's engine drives as an additional view (a second
   // [[view.output]]) appeared or was reconfigured: let the backend re-pick its
@@ -357,6 +358,9 @@ class FlutterView {
   // With [view] reference_dpi and no pixel_ratio: the output's pixel density
   // over reference_dpi, from the physical size the backend reports.
   void ResolveAutoPixelRatio();
+  // ResolveAutoPixelRatio again, after the output changed: the new ratio when
+  // it moved, nullopt when it did not or does not depend on the panel.
+  [[nodiscard]] std::optional<double> ReResolvePixelRatio();
 
  public:
   [[nodiscard]] bool IsSuspended() const { return m_suspended; }

@@ -72,7 +72,7 @@ META = {
     "width": ("1920", "int", "all", "View width in px (fallback; DRM/software adopt the panel mode)."),
     "height": ("720", "int", "all", "View height in px (fallback; DRM/software adopt the panel mode)."),
     "pixel_ratio": ("1.0", "float", "all", "Device pixel ratio override."),
-    "reference_dpi": ("—", "float", "drm-kms-egl", "Pixels per inch that count as pixel ratio 1.0. Without pixel_ratio, the pixel ratio is the output's pixel density (from the physical size the connector reports) over this, rounded to 0.01; 1.0 when the output reports no size. pixel_ratio, when set, wins."),
+    "reference_dpi": ("—", "positive float", "drm-kms-egl, drm-kms-vulkan", "Pixels per inch that count as pixel ratio 1.0. Without pixel_ratio, the pixel ratio is the output's pixel density (from the physical size the connector reports) over this, rounded to 0.01; 1.0 when the output reports no usable size. A later layer's pixel_ratio or reference_dpi replaces an earlier layer's other one; within one layer pixel_ratio wins. A value that is not positive and finite is ignored, with an error, in TOML and fatal on the command line."),
     "accessibility_features": ("0", "int bitmask", "all", "FlutterAccessibilityFeature bit mask."),
     "fullscreen": ("false", "true|false", "all", "Start fullscreen."),
     # [view.args]

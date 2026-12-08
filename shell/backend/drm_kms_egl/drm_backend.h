@@ -462,13 +462,27 @@ class DrmBackend : public Backend, public IFlipSink {
   [[nodiscard]] std::optional<std::string> BoundOutputName() const override {
     return bound_connector_name_;
   }
-  // The connector's physical size (EDID, or the panel driver's .size) with
-  // the mode the CRTC runs, as the connector reports it -- 0 mm when it has
-  // none.
+  // The connector's physical size (EDID, or the panel driver's .size) as the
+  // connector reports it -- 0 mm when it has none -- with the mode it goes
+  // with: the queued one while an extent change waits for the raster thread.
+  // OnOutputReconfigured reads the new panel's millimeters before that change
+  // is adopted, and the old mode with them would make a wrong density.
   [[nodiscard]] std::optional<PhysicalOutputSize> PhysicalSize()
       const override {
-    return PhysicalOutputSize{mode_.hdisplay, mode_.vdisplay,
-                              connector_mm_width_, connector_mm_height_};
+    drmModeModeInfo mode = mode_;
+    if (extent_change_pending_.load(std::memory_order_acquire)) {
+      const std::lock_guard<std::mutex> lock(pending_extent_mu_);
+      if (pending_extent_mode_.has_value()) {
+        mode = *pending_extent_mode_;
+      }
+    }
+    return PhysicalOutputSize{mode.hdisplay, mode.vdisplay, connector_mm_width_,
+                              connector_mm_height_};
+  }
+  // An extent change is queued and not yet adopted: its window metrics are
+  // still to come, from the extent-adopted handler.
+  [[nodiscard]] bool ExtentChangePending() const {
+    return extent_change_pending_.load(std::memory_order_acquire);
   }
   [[nodiscard]] uint32_t crtc_id() const { return crtc_id_; }
   [[nodiscard]] uint32_t crtc_index() const { return crtc_index_; }
@@ -811,7 +825,8 @@ class DrmBackend : public Backend, public IFlipSink {
   // raster thread to apply. The atomic is the per-present fast path; the mutex
   // guards the mode -- too big to publish atomically -- and the handler, whose
   // installation races the first present.
-  std::mutex pending_extent_mu_;
+  // mutable: PhysicalSize() reads the queued mode.
+  mutable std::mutex pending_extent_mu_;
   std::optional<drmModeModeInfo> pending_extent_mode_;
   std::function<void()> extent_adopted_;
   std::atomic<bool> extent_change_pending_{false};

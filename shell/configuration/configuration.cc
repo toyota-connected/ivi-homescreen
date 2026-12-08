@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -39,6 +40,25 @@ constexpr char kMsaaSampleCountsDescription[] = "0, 2, 4 or 8";
 bool IsValidMsaaSampleCount(const int64_t samples) {
   return std::find(kMsaaSampleCounts.begin(), kMsaaSampleCounts.end(),
                    samples) != kMsaaSampleCounts.end();
+}
+
+/// [view] reference_dpi: a density, so positive and finite.
+bool IsValidReferenceDpi(const double dpi) {
+  return std::isfinite(dpi) && dpi > 0.0;
+}
+
+/// pixel_ratio and reference_dpi are two ways of setting the pixel ratio. A
+/// later layer that sets only one of them clears the other one an earlier
+/// layer set, so the later layer wins, as it does for every other key. When
+/// one layer sets both, both stay and pixel_ratio wins.
+void ApplyPixelRatioLayer(Configuration::Config& instance,
+                          const bool layer_pixel_ratio,
+                          const bool layer_reference_dpi) {
+  if (layer_pixel_ratio && !layer_reference_dpi) {
+    instance.view.reference_dpi.reset();
+  } else if (layer_reference_dpi && !layer_pixel_ratio) {
+    instance.view.pixel_ratio.reset();
+  }
 }
 
 // Resolve the view tables of a parsed document. Accepts both the
@@ -249,14 +269,25 @@ void Configuration::get_view_parameters(toml::table* v, Config& instance) {
   if (v->at_path("height").is_integer()) {
     instance.view.height = v->at_path("height").value<uint32_t>().value();
   }
-  if (v->at_path("pixel_ratio").is_floating_point()) {
+  const bool layer_pixel_ratio = v->at_path("pixel_ratio").is_floating_point();
+  bool layer_reference_dpi = false;
+  if (layer_pixel_ratio) {
     instance.view.pixel_ratio =
         v->at_path("pixel_ratio").value<double>().value();
   }
   if (v->at_path("reference_dpi").is_number()) {
-    instance.view.reference_dpi =
-        v->at_path("reference_dpi").value<double>().value();
+    const double dpi = v->at_path("reference_dpi").value<double>().value();
+    if (IsValidReferenceDpi(dpi)) {
+      instance.view.reference_dpi = dpi;
+      layer_reference_dpi = true;
+    } else {
+      ihs::log::error(
+          "view.reference_dpi must be a positive, finite number; ignoring "
+          "the configured value {}",
+          dpi);
+    }
   }
+  ApplyPixelRatioLayer(instance, layer_pixel_ratio, layer_reference_dpi);
   if (v->at_path("accessibility_features").is_integer()) {
     instance.view.accessibility_features =
         v->at_path("accessibility_features").value<int32_t>().value();
@@ -554,6 +585,8 @@ void Configuration::get_cli_override(const std::string& bundle_path,
   if (cli.view.reference_dpi.has_value()) {
     instance.view.reference_dpi = cli.view.reference_dpi.value();
   }
+  ApplyPixelRatioLayer(instance, cli.view.pixel_ratio.has_value(),
+                       cli.view.reference_dpi.has_value());
   if (cli.view.ivi_surface_id.has_value()) {
     instance.view.ivi_surface_id = cli.view.ivi_surface_id.value();
   }
@@ -1128,8 +1161,8 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
 
     if (result.count("reference-dpi")) {
       const double dpi = result["reference-dpi"].as<double>();
-      if (dpi <= 0) {
-        ihs::log::critical("--reference-dpi requires a positive value");
+      if (!IsValidReferenceDpi(dpi)) {
+        ihs::log::critical("--reference-dpi requires a positive, finite value");
         exit(EXIT_FAILURE);
       }
       config.view.reference_dpi = dpi;

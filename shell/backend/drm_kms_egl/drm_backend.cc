@@ -1494,6 +1494,12 @@ bool DrmBackend::OnOutputReconfigured() {
   }
   const std::string label = "id " + std::to_string(connector_id_);
   const std::optional<drmModeModeInfo> picked = SelectMode(connector, label);
+  // A different display on the same connector can bring a different physical
+  // size with the same mode; PhysicalSize() has to follow it.
+  const bool size_changed = connector->mmWidth != connector_mm_width_ ||
+                            connector->mmHeight != connector_mm_height_;
+  connector_mm_width_ = connector->mmWidth;
+  connector_mm_height_ = connector->mmHeight;
   drmModeFreeConnector(connector);
 
   if (!picked.has_value()) {
@@ -1503,9 +1509,9 @@ bool DrmBackend::OnOutputReconfigured() {
         "[DrmBackend] reconfigure: no usable mode on connector {}; keeping "
         "{}x{}@{}Hz",
         connector_id_, mode_.hdisplay, mode_.vdisplay, mode_.vrefresh);
-    return false;
+    return size_changed;
   }
-  return RequestModeChange(*picked) != ModeChange::kNone;
+  return RequestModeChange(*picked) != ModeChange::kNone || size_changed;
 }
 
 DrmBackend::ModeChange DrmBackend::RequestModeChange(

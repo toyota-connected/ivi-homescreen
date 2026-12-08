@@ -370,6 +370,10 @@ class Backend {
    * too on the GL DRM backend, but only once the thread that draws into the
    * scanout surfaces can rebuild them, so the return says "acting on it"
    * rather than "done" (#765). Backends with no path for it still refuse.
+   *
+   * A backend that reports PhysicalSize() re-reads it here too, and returns
+   * true when it changed even if the mode did not, so a view resolving its
+   * pixel ratio from [view] reference_dpi can resolve it again.
    */
   virtual bool OnOutputReconfigured() { return false; }
 
