@@ -780,15 +780,20 @@ void Configuration::PrintConfig(const Config& config) {
     ihs::log::info("Backend: .................. {}",
                    config.view.backend.value());
   }
-  ihs::log::info("Output Index: ............. {}",
-                 config.view.wl_output_index.value_or(0));
+  // The fallback: [view.output] decides when it is set.
+  ihs::log::info("Output Index: ............. {}{}",
+                 config.view.wl_output_index.value_or(0),
+                 config.view.output.empty() ? "" : " (unless matched)");
   if (!config.view.output.empty()) {
     ihs::log::info(
-        "Output Match: ............. wl='{}' drm='{}' serial='{}' preload={} "
-        "on_disconnect={}",
+        "Output Match: ............. id='{}' wl='{}' drm='{}' serial='{}' "
+        "index={} preload={} on_disconnect={}",
+        config.view.output.output_id.value_or("-"),
         config.view.output.wl_name.value_or("-"),
         config.view.output.drm_connector.value_or("-"),
         config.view.output.edid_serial.value_or("-"),
+        config.view.output.index ? std::to_string(*config.view.output.index)
+                                 : "-",
         config.view.output.preload,
         config.view.output.on_disconnect ==
                 homescreen::OutputMatch::OnDisconnect::kTeardown
