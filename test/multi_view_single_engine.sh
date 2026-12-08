@@ -255,6 +255,35 @@ if [ "$COUNT_FLIPS" = "1" ]; then
   # KEEP_LOG=1, since this runs long before the trap does.
 fi
 
+# 5. Every view on a display of its own (#962).
+#
+# The app prints "multi_view_test view <id> display <id> ..." for each view at
+# start and on every metrics change; the last line per view is the one that
+# counts. A view whose display was never published prints "THREW" instead,
+# which is what dart:ui does to an app that asks for it.
+reports=$(grep -aoE "multi_view_test view [0-9]+ .*" "$LOG" \
+          | awk '{ last[$3] = $0 } END { for (v in last) print last[v] }' || true)
+views=$(printf '%s\n' "$reports" | grep -c "view" || true)
+displays=$(printf '%s\n' "$reports" | grep -oE " display [0-9]+ " | sort -u | grep -c . || true)
+if printf '%s\n' "$reports" | grep -q "THREW"; then
+  echo "FAIL: a view could not find its display:" >&2
+  printf '%s\n' "$reports" | grep "THREW" >&2
+  fail=1
+elif [ "${views:-0}" -lt 2 ]; then
+  echo "FAIL: the app reported ${views:-0} view(s); expected 2" >&2; fail=1
+elif [ "${displays:-0}" -ne "$views" ]; then
+  echo "FAIL: $views views on $displays display(s); each needs its own:" >&2
+  printf '%s\n' "$reports" >&2
+  fail=1
+else
+  note "each view on its own display:"
+  printf '%s\n' "$reports" | sort | sed 's/^/    /'
+fi
+
+if [ "$CAPTURE" = "1" ]; then
+  grep -aoE "\[DrmCapture\] wrote .*" "$LOG" | sed 's/^/  /' || true
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "--- last 40 log lines ---" >&2
   tail -40 "$LOG" >&2

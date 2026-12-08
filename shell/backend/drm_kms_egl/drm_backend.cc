@@ -378,7 +378,7 @@ bool DrmBackend::ReconcileScanoutModifier(
 void DrmBackend::MaybeCaptureSnapshot() {
 #if HAVE_DRM_CAPTURE
   if (capture_ != nullptr && drm_dev_) {
-    capture_->MaybeCapture(*drm_dev_, crtc_id_);
+    capture_->MaybeCapture(*drm_dev_, crtc_id_, capture_extra_);
   }
 #endif
 }
@@ -2945,6 +2945,9 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
                   ctx.render_height(), connector_name, ctx.connector_id(),
                   rotation, ctx.mode(), width_mm, height_mm});
   view_outputs_[view_id] = raw;
+#if HAVE_DRM_CAPTURE
+  capture_extra_.push_back({view_id, ctx.crtc_id()});
+#endif
   return true;
 }
 

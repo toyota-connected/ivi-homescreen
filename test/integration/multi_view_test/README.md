@@ -54,9 +54,11 @@ CONNECTOR_A=<vkms-conn-1> CONNECTOR_B=<vkms-conn-2> SOFTWARE_RENDER=1 \
 ```
 
 The harness asserts: both connectors came up under one engine, no second
-(discrete) engine started, no error/critical logs, and — with `COUNT_FLIPS=1` —
-that both CRTCs are presenting. `CAPTURE=1` dumps a PNG per output
-(`IVI_DRM_CAPTURE` + `SIGUSR1`) for pixel evidence.
+(discrete) engine started, no error/critical logs, each view is on a display of
+its own (the app prints and shows every view's display; a view whose display
+was never published reports `THREW`), and — with `COUNT_FLIPS=1` — that both
+CRTCs are presenting. `CAPTURE=1` dumps a PNG per output (`IVI_DRM_CAPTURE` +
+`SIGUSR1`), `-view<N>` for each added view, for pixel evidence.
 
 ## Requirements
 

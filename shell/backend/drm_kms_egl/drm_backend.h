@@ -57,6 +57,10 @@ namespace ihs::hud {
 class GlHud;
 }  // namespace ihs::hud
 
+#if HAVE_DRM_CAPTURE
+#include "drm_capture.h"
+#endif
+
 namespace homescreen {
 class DrmCapture;
 class DrmCursor;
@@ -966,6 +970,9 @@ class DrmBackend : public Backend, public IFlipSink {
 #endif
 #if HAVE_DRM_CAPTURE
   std::unique_ptr<homescreen::DrmCapture> capture_;
+  // Each additional output's CRTC, recorded by AddOutput before the engine
+  // runs and read by the raster thread's capture; never changed after.
+  std::vector<homescreen::DrmCapture::ExtraOutput> capture_extra_;
 #endif
 
 #if BUILD_HUD
