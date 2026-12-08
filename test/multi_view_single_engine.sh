@@ -241,7 +241,10 @@ fi
 
 # 4. Optional: page flips on BOTH CRTCs.
 if [ "$COUNT_FLIPS" = "1" ]; then
-  flips=$(grep -c "DRM_IOCTL_MODE_PAGE_FLIP\|DRM_IOCTL_MODE_ATOMIC" "$FLIP_LOG" 2>/dev/null || echo 0)
+  # grep -c prints 0 itself when nothing matches, then exits 1: "|| echo 0"
+  # would add a second 0 and break the comparison below.
+  flips=$(grep -c "DRM_IOCTL_MODE_PAGE_FLIP\|DRM_IOCTL_MODE_ATOMIC" "$FLIP_LOG" 2>/dev/null || true)
+  flips=${flips:-0}
   if [ "$flips" -ge 2 ]; then
     note "page-flip/atomic ioctls observed: $flips"
   else
