@@ -188,6 +188,9 @@ class DrmCompositor : public IFlipSink {
   void RegisterSurface(FlutterPlatformViewIdentifier id,
                        std::shared_ptr<ICompositorSurface> surface);
   void UnregisterSurface(FlutterPlatformViewIdentifier id);
+  // Register every platform view @p other has: an output added to a running
+  // engine starts with the views already there (#965).
+  void CopySurfacesFrom(const DrmCompositor& other);
   void ResizeSurface(FlutterPlatformViewIdentifier id,
                      int32_t width,
                      int32_t height);

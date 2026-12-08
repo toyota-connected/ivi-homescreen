@@ -2939,6 +2939,9 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
   auto compositor = std::make_unique<DrmCompositor>(this, ctx);
   // Additional outputs do not drive the engine's single vsync (view 0 does).
   compositor->SetDrivesVsync(false);
+  if (compositor_) {
+    compositor->CopySurfacesFrom(*compositor_);
+  }
   DrmCompositor* raw = compositor.get();
   extra_outputs_.push_back(
       ExtraOutput{view_id, std::move(compositor), ctx.render_width(),
@@ -3050,15 +3053,24 @@ void DrmBackend::RegisterViewOutput(int64_t /*view_id*/,
 #endif
 
 #if BUILD_COMPOSITOR
+// Every output's compositor knows every platform view: which view shows one
+// is up to each frame's layers, and a platform view can be in any view
+// (#965). Platform thread, as is AddOutput, which extra_outputs_ grows in.
 void DrmBackend::RegisterCompositorSurface(
     const FlutterPlatformViewIdentifier id,
     std::shared_ptr<ICompositorSurface> surface) {
+  for (auto& extra : extra_outputs_) {
+    extra.compositor->RegisterSurface(id, surface);
+  }
   if (compositor_) {
     compositor_->RegisterSurface(id, std::move(surface));
   }
 }
 
 void DrmBackend::UnregisterCompositorSurface(FlutterPlatformViewIdentifier id) {
+  for (auto& extra : extra_outputs_) {
+    extra.compositor->UnregisterSurface(id);
+  }
   if (compositor_) {
     compositor_->UnregisterSurface(id);
   }

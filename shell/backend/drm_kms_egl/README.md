@@ -579,7 +579,9 @@ a plane where one can rotate and turns on the GPU where none can.
   connector is reconfigured (or comes back) at a different preferred mode, it
   is driven at that mode from its next frame and its view is resized to it. An
   additional output has no cursor and no HUD, and touch and pointer input are
-  not routed to it yet.
+  not routed to it yet. Platform views are registered with every output's
+  compositor, so one is drawn in whichever view's frame holds it, and its
+  frames are reported presented at that output's flip (#965, ABI 1.29).
 
 ```toml
 [[view.output]]
