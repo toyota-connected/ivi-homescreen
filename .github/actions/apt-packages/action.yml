@@ -100,9 +100,14 @@ runs:
         # download part-way. DPkg::Lock::Timeout covers the other indefinite
         # wait, which is not a transfer at all: the lock the image's own
         # unattended-upgrade still holds early in a runner's life.
+        #
+        # The transfer timeout is short because a mirror that has gone silent
+        # costs it once per package before apt moves on to the next mirror in
+        # the list: at 30 s, a 120 MB install on a dead mirror ran out the 10 m
+        # bound on every attempt (2026-12-08).
         apt_opts=(
-          -o Acquire::http::Timeout=30
-          -o Acquire::https::Timeout=30
+          -o Acquire::http::Timeout=10
+          -o Acquire::https::Timeout=10
           -o Acquire::Retries=3
           -o DPkg::Lock::Timeout=120
         )
@@ -141,6 +146,43 @@ runs:
           fi
           return "${rc}"
         }
+
+        # The runner image points apt at a mirror list,
+        # mirror+file:/etc/apt/apt-mirrors.txt, with the cloud region's own
+        # mirror first. That mirror timed out package after package on
+        # 2026-12-08 (us-west-2.ec2.archive.ubuntu.com), and every retry went
+        # back to it: three jobs spent 48 m each failing to install while the
+        # rest of the matrix, on other mirrors, took seconds. Try the primary
+        # archive first and keep the image's mirrors behind it as fallbacks.
+        # Lower priority numbers are tried first. Container jobs have no such
+        # file and keep their own sources.
+        mirrors=/etc/apt/apt-mirrors.txt
+        if [ -f "${mirrors}" ]; then
+          case "$(dpkg --print-architecture)" in
+            amd64 | i386) primary=http://archive.ubuntu.com/ubuntu/ ;;
+            *) primary=http://ports.ubuntu.com/ubuntu-ports/ ;;
+          esac
+          {
+            printf '%s\tpriority:1\n' "${primary}"
+            # Every other line moves 10 behind its old place, keeping its
+            # order and any other fields; a repeat of the primary is dropped.
+            awk -F'\t' -v OFS='\t' -v primary="${primary}" '
+              { url = $1; sub(/^https:/, "http:", url); sub(/\/?$/, "/", url) }
+              url == primary || NF == 0 { next }
+              {
+                p = 0
+                for (i = 2; i <= NF; i++) {
+                  if ($i ~ /^priority:[0-9]+$/) { p = substr($i, 10) + 0; $i = "" }
+                }
+                line = $1 OFS "priority:" (p + 10)
+                for (i = 2; i <= NF; i++) { if ($i != "") line = line OFS $i }
+                print line
+              }' "${mirrors}"
+          } | ${sudo} tee "${mirrors}.ihs" >/dev/null
+          ${sudo} mv "${mirrors}.ihs" "${mirrors}"
+          echo "apt mirrors (lower priority tried first):"
+          sed 's/^/  /' "${mirrors}"
+        fi
 
         # The index is refreshed here, every time, and that is load-bearing.
         # The runner image ships a stale one, and once Ubuntu supersedes a
