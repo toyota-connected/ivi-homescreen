@@ -1573,7 +1573,7 @@ DrmBackend::ModeChange DrmBackend::RequestModeChange(
 void DrmBackend::KickFrameForModeChange() {
   if (auto* engine = engine_handle_.load(std::memory_order_acquire)) {
     if (!vsync_.DeliverParkedBaton()) {
-      LibFlutterEngine->ScheduleFrame(engine);
+      ScheduleFrameOnPlatform(engine);
     }
   }
 }
@@ -1825,7 +1825,7 @@ void DrmBackend::OnSessionResumed(const int new_fd) {
   if (vsync_.DeliverParkedBaton()) {
     ihs::log::info("[DrmBackend] resume: drained pending baton");
   } else {
-    const FlutterEngineResult r = LibFlutterEngine->ScheduleFrame(engine);
+    const FlutterEngineResult r = ScheduleFrameOnPlatform(engine);
     if (r != kSuccess) {
       ihs::log::warn("[DrmBackend] resume: ScheduleFrame failed (rc={})",
                      static_cast<int>(r));
@@ -3077,4 +3077,22 @@ bool DrmBackend::GetEglContext(BackendEglContext* out) const {
   out->share_context = egl_context_;
   out->gbm_device = gbm_device_;
   return true;
+}
+
+FlutterEngineResult DrmBackend::ScheduleFrameOnPlatform(
+    FLUTTER_API_SYMBOL(FlutterEngine) engine) const {
+  // The engine expects ScheduleFrame on the platform thread (#959). Posted,
+  // not waited for, so a flip or resume path never blocks on that thread; a
+  // failure there is logged where it happens.
+  auto* runner = platform_task_runner_.load(std::memory_order_acquire);
+  if (runner == nullptr) {
+    return LibFlutterEngine->ScheduleFrame(engine);
+  }
+  runner->Post([engine]() {
+    if (const auto r = LibFlutterEngine->ScheduleFrame(engine); r != kSuccess) {
+      ihs::log::warn("[DrmBackend] ScheduleFrame failed (rc={})",
+                     static_cast<int>(r));
+    }
+  });
+  return kSuccess;
 }

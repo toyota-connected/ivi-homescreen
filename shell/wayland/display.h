@@ -687,11 +687,16 @@ class Display : public IDisplay,
     struct pointer_event event;
     uint32_t serial;
 
+    // Flutter button bits pressed since the pointer entered. A button
+    // pressed before it entered is not in here, and its release is dropped.
     uint32_t buttons;
     uint32_t state;
     // Between enter and leave. A pointer released in between gets no leave,
     // so the engine is told it went (ReleasePointer).
     bool inside;
+    // The engine has been sent a down and no up since. It checks that every
+    // move and up follows a down, and that a hover does not.
+    bool down;
   } m_pointer{};
 
   struct touch_point {

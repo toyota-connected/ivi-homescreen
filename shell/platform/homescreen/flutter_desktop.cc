@@ -428,10 +428,34 @@ bool ExternalVulkanTextureFrameCallback(
       state->texture_registrar.get(), texture_id, width, height, texture_out);
 }
 
+namespace {
+
+// Registers `id` with the engine on the platform thread, which the engine
+// expects (#959).  `lock` holds texture_mutex and is released while waiting,
+// so a register or unregister already running there can take it.  The entry
+// for `id` is in the registry before this is called.
+bool RegisterWithEngine(FlutterDesktopTextureRegistrarRef texture_registrar,
+                        std::unique_lock<std::mutex>& lock,
+                        const int64_t id) {
+  auto* state = texture_registrar->engine;
+  if (state->platform_task_runner == nullptr) {
+    return kSuccess ==
+           LibFlutterEngine->RegisterExternalTexture(state->flutter_engine, id);
+  }
+  lock.unlock();
+  const auto result = state->platform_task_runner->RunSync([state, id]() {
+    return LibFlutterEngine->RegisterExternalTexture(state->flutter_engine, id);
+  });
+  lock.lock();
+  return result == kSuccess;
+}
+
+}  // namespace
+
 int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
     FlutterDesktopTextureRegistrarRef texture_registrar,
     const FlutterDesktopTextureInfo* texture_info) {
-  std::scoped_lock lock(texture_registrar->texture_mutex);
+  std::unique_lock<std::mutex> lock(texture_registrar->texture_mutex);
   int64_t result = -1;
 
   if (texture_info->type == kFlutterDesktopPixelBufferTexture) {
@@ -461,8 +485,7 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
 
     IHS_TRACE("RegisterExternalTexture (pixel-buffer): {}, {}",
               fmt::ptr(texture_registrar->engine->flutter_engine), id);
-    if (kSuccess == LibFlutterEngine->RegisterExternalTexture(
-                        texture_registrar->engine->flutter_engine, id)) {
+    if (RegisterWithEngine(texture_registrar, lock, id)) {
       result = id;
     } else {
       texture_registrar->texture_registry.erase(id);
@@ -505,8 +528,7 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
 
       IHS_TRACE("RegisterExternalTexture (VkImage): {}, {}",
                 fmt::ptr(texture_registrar->engine->flutter_engine), id);
-      if (kSuccess == LibFlutterEngine->RegisterExternalTexture(
-                          texture_registrar->engine->flutter_engine, id)) {
+      if (RegisterWithEngine(texture_registrar, lock, id)) {
         result = id;
       } else {
         texture_registrar->texture_registry.erase(id);
@@ -551,8 +573,7 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
 
       IHS_TRACE("RegisterExternalTexture (GL per frame): {}, {}",
                 fmt::ptr(texture_registrar->engine->flutter_engine), id);
-      if (kSuccess == LibFlutterEngine->RegisterExternalTexture(
-                          texture_registrar->engine->flutter_engine, id)) {
+      if (RegisterWithEngine(texture_registrar, lock, id)) {
         result = id;
       } else {
         texture_registrar->texture_registry.erase(id);
@@ -611,8 +632,7 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
 
     IHS_TRACE("RegisterExternalTexture: {}, {}",
               fmt::ptr(texture_registrar->engine->flutter_engine), id);
-    if (kSuccess == LibFlutterEngine->RegisterExternalTexture(
-                        texture_registrar->engine->flutter_engine, id)) {
+    if (RegisterWithEngine(texture_registrar, lock, id)) {
       result = id;
     }
   }
@@ -628,10 +648,20 @@ void FlutterDesktopTextureRegistrarUnregisterExternalTexture(
     void (*callback)(void* user_data),
     void* user_data) {
   std::unique_ptr<GL_TEXTURE_2D_DESC> removed;
-  {
-    std::scoped_lock<std::mutex> lock(texture_registrar->texture_mutex);
+  // On the platform thread (#959), and before taking texture_mutex, which a
+  // register running there may hold.
+  if (auto* state = texture_registrar->engine;
+      state->platform_task_runner != nullptr) {
+    state->platform_task_runner->RunSync([state, texture_id]() {
+      return LibFlutterEngine->UnregisterExternalTexture(state->flutter_engine,
+                                                         texture_id);
+    });
+  } else {
     LibFlutterEngine->UnregisterExternalTexture(
         texture_registrar->engine->flutter_engine, texture_id);
+  }
+  {
+    std::scoped_lock<std::mutex> lock(texture_registrar->texture_mutex);
     if (const auto it = texture_registrar->texture_registry.find(texture_id);
         it != texture_registrar->texture_registry.end()) {
       removed = std::move(it->second);
@@ -707,9 +737,23 @@ bool FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
   }
   IHS_TRACE("MarkExternalTextureFrameAvailable: {}, {}",
             fmt::ptr(texture_registrar->engine->flutter_engine), texture_id);
-  const auto result = LibFlutterEngine->MarkExternalTextureFrameAvailable(
-      texture_registrar->engine->flutter_engine, texture_id);
-  return result == kSuccess;
+  auto* state = texture_registrar->engine;
+  if (state->platform_task_runner == nullptr) {
+    return kSuccess == LibFlutterEngine->MarkExternalTextureFrameAvailable(
+                           state->flutter_engine, texture_id);
+  }
+  // Posted, not waited for: streaming threads call this holding their own
+  // locks, which the platform thread may be waiting on (#959).  Re-checked
+  // there, as teardown may have run while this was queued.
+  state->platform_task_runner->Post([texture_registrar, state, texture_id]() {
+    if (state->flutter_engine == nullptr ||
+        texture_registrar->shutting_down.load(std::memory_order_acquire)) {
+      return;
+    }
+    LibFlutterEngine->MarkExternalTextureFrameAvailable(state->flutter_engine,
+                                                        texture_id);
+  });
+  return true;
 }
 
 bool FlutterDesktopTextureMakeCurrent(

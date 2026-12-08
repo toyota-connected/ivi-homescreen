@@ -257,11 +257,15 @@ void SoftwareSeat::NotifyCursorMoved() {
   cursor_->SetPosition(static_cast<int32_t>(pointer_x_),
                        static_cast<int32_t>(pointer_y_));
   // Flutter only presents dirty frames, so without a nudge the cursor would
-  // freeze on an idle UI. ScheduleFrame is thread-safe; the dumb sink then
-  // repaints with the cursor at its new position.
-  if (const EngineRef e = CurrentEngine(); e.engine != nullptr) {
-    LibFlutterEngine->ScheduleFrame(
-        static_cast<FLUTTER_API_SYMBOL(FlutterEngine)>(e.engine));
+  // freeze on an idle UI. The dumb sink then repaints with the cursor at its
+  // new position. Posted to the platform thread, which the engine expects
+  // (#959).
+  if (const EngineRef e = CurrentEngine();
+      e.engine != nullptr && e.platform_runner != nullptr) {
+    auto engine = static_cast<FLUTTER_API_SYMBOL(FlutterEngine)>(e.engine);
+    static_cast<TaskRunner*>(e.platform_runner)->Post([engine]() {
+      LibFlutterEngine->ScheduleFrame(engine);
+    });
   }
 }
 

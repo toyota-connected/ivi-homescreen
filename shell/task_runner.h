@@ -19,11 +19,14 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "asio/executor_work_guard.hpp"
 #include "asio/io_context.hpp"
 #include "asio/io_context_strand.hpp"
+#include "asio/post.hpp"
 
 #include "flutter/shell/platform/embedder/embedder.h"
 
@@ -59,6 +62,33 @@ class TaskRunner {
 
   [[nodiscard]] std::future<FlutterEngineResult> QueueUpdateLocales(
       std::vector<const FlutterLocale*> locales) const;
+
+  /// Runs `fn` on this runner's thread and returns its result: inline when
+  /// called there, otherwise posted and waited for.  The engine expects most
+  /// of its API on the platform thread (#959).  A caller holding a lock that
+  /// a task on this thread takes must use Post instead.
+  template <typename F>
+  std::invoke_result_t<F> RunSync(F&& fn) {
+    if (IsThreadEqual(pthread_self())) {
+      return std::forward<F>(fn)();
+    }
+    std::packaged_task<std::invoke_result_t<F>()> task(std::forward<F>(fn));
+    auto result = task.get_future();
+    asio::post(*strand_, [&task]() { task(); });
+    return result.get();
+  }
+
+  /// Runs `fn` on this runner's thread without waiting for it: inline when
+  /// called there, otherwise queued behind what was posted before.  `fn` must
+  /// own everything it uses.
+  template <typename F>
+  void Post(F&& fn) {
+    if (IsThreadEqual(pthread_self())) {
+      std::forward<F>(fn)();
+      return;
+    }
+    asio::post(*strand_, std::forward<F>(fn));
+  }
 
   std::string GetName() { return name_; }
 

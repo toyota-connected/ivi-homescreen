@@ -760,9 +760,12 @@ bool FlutterView::Initialize() {
       m_backend ? m_backend->RefreshRateHz() : 0.0,
       m_display->GetRefreshRate(static_cast<uint32_t>(m_index)), extent,
       PixelRatio());
-  LibFlutterEngine->NotifyDisplayUpdate(m_flutter_engine->GetFlutterEngine(),
-                                        kFlutterEngineDisplaysUpdateTypeStartup,
-                                        &display, 1);
+  // On the platform thread, which the engine expects (#959).
+  m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
+    return LibFlutterEngine->NotifyDisplayUpdate(
+        m_flutter_engine->GetFlutterEngine(),
+        kFlutterEngineDisplaysUpdateTypeStartup, &display, 1);
+  });
   ihs::log::info("Display metadata: {}x{} logical -> {}x{} px, pixel_ratio={}",
                  extent.width, extent.height, display.width, display.height,
                  display.device_pixel_ratio);
@@ -944,9 +947,12 @@ void FlutterView::UpdateDisplayMetadata() const {
   // kFlutterEngineDisplaysUpdateTypeStartup is the only value the embedder
   // enum defines (embedder.h): the type names which displays are being
   // described, not whether this is the first time they are.
-  LibFlutterEngine->NotifyDisplayUpdate(m_flutter_engine->GetFlutterEngine(),
-                                        kFlutterEngineDisplaysUpdateTypeStartup,
-                                        &display, 1);
+  // On the platform thread, which the engine expects (#959).
+  m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
+    return LibFlutterEngine->NotifyDisplayUpdate(
+        m_flutter_engine->GetFlutterEngine(),
+        kFlutterEngineDisplaysUpdateTypeStartup, &display, 1);
+  });
   ihs::log::debug("Display metadata: {}x{} logical -> {}x{} px, pixel_ratio={}",
                   extent.width, extent.height, display.width, display.height,
                   display.device_pixel_ratio);

@@ -592,11 +592,14 @@ void DrmSeat::FlushCursorMotion() {
     // The composited cursor only repaints on a presented frame, and Flutter
     // presents only dirty frames — so on an idle UI the cursor would freeze
     // between the vsync-paced frames the app happens to produce. Nudge the
-    // engine to render so the cursor tracks the pointer. ScheduleFrame is
-    // thread-safe and coalesces to one frame per vsync. (A HW cursor plane,
+    // engine to render so the cursor tracks the pointer. ScheduleFrame
+    // coalesces to one frame per vsync. (A HW cursor plane,
     // when present, self-commits and needs no frame — hence composited-only.)
+    // Posted to the platform thread, which the engine expects (#959).
+    const auto* state = regions_[active_region_].state;
     if (const auto engine = CurrentEngine(); engine != nullptr) {
-      LibFlutterEngine->ScheduleFrame(engine);
+      state->engine->GetPlatformTaskRunner()->Post(
+          [engine]() { LibFlutterEngine->ScheduleFrame(engine); });
     }
   }
 
