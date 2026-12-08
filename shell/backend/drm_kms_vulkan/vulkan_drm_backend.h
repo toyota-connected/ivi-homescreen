@@ -554,6 +554,9 @@ class VulkanDrmBackend final : public Backend {
   drmModeModeInfo mode_before_change_{};
   // Ask the engine for a frame: return a parked baton, else schedule one.
   void KickFrameForModeChange();
+  // Asks for a frame on the platform thread (#959); kSuccess once posted.
+  FlutterEngineResult ScheduleFrameOnPlatform(FLUTTER_API_SYMBOL(FlutterEngine)
+                                                  engine) const;
 
   // The selected mode's exact refresh period in ns, latched by
   // SetupCompositor; 0 until a mode is set. Reported to the engine via

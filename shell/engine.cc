@@ -377,9 +377,13 @@ void Engine::Shutdown() {
   // rasterizer threads. After this returns nothing in the engine touches the
   // backend (no more VsyncTrampoline / PresentLayers), so the caller may
   // safely release the GL contexts and render surfaces those threads used.
+  // On the platform thread, which the engine tied its platform view to
+  // (#959).
   if (m_flutter_engine) {
-    LibFlutterEngine->Deinitialize(m_flutter_engine);
-    LibFlutterEngine->Shutdown(m_flutter_engine);
+    m_platform_task_runner->RunSync([this]() {
+      LibFlutterEngine->Deinitialize(m_flutter_engine);
+      LibFlutterEngine->Shutdown(m_flutter_engine);
+    });
   }
   // The AOT data is deliberately not collected. FlutterEngineShutdown stops
   // the root isolate, but isolates it spawned live on in the same isolate
@@ -400,8 +404,10 @@ FlutterEngineResult Engine::SendKeyEvent(const FlutterKeyEvent& event,
   if (!m_running) {
     return kInternalInconsistency;
   }
-  return LibFlutterEngine->SendKeyEvent(m_flutter_engine, &event, callback,
-                                        user_data);
+  return m_platform_task_runner->RunSync([&]() {
+    return LibFlutterEngine->SendKeyEvent(m_flutter_engine, &event, callback,
+                                          user_data);
+  });
 }
 
 namespace {
@@ -503,26 +509,33 @@ FlutterEngineResult Engine::Run(FlutterDesktopEngineState* state) {
       m_compositor.create_backing_store_callback != nullptr) {
     m_args.compositor = &m_compositor;
   }
-  FlutterEngineResult result = LibFlutterEngine->Initialize(
-      FLUTTER_ENGINE_VERSION, &config, &m_args, state, &m_flutter_engine);
+  // The engine binds its platform view to the thread it creates it on, the
+  // platform runner's, and expects these calls there too (#959).
+  FlutterEngineResult result = m_platform_task_runner->RunSync([&]() {
+    return LibFlutterEngine->Initialize(FLUTTER_ENGINE_VERSION, &config,
+                                        &m_args, state, &m_flutter_engine);
+  });
   if (result != kSuccess) {
     ihs::log::error("({}) FlutterEngineRun failed or engine is null", m_index);
     return result;
   }
 
-  result = LibFlutterEngine->RunInitialized(m_flutter_engine);
+  result = m_platform_task_runner->RunSync(
+      [this]() { return LibFlutterEngine->RunInitialized(m_flutter_engine); });
   if (result == kSuccess) {
     m_running = true;
-    IHS_DEBUG("({}) Engine::m_running = {}", m_index, m_running);
+    IHS_DEBUG("({}) Engine::m_running = {}", m_index, m_running.load());
   }
 
   // Set available system locales
   SetUpLocales();
 
   // Set Accessibility Features
-  LibFlutterEngine->UpdateAccessibilityFeatures(
-      m_flutter_engine,
-      static_cast<FlutterAccessibilityFeature>(m_accessibility_features));
+  m_platform_task_runner->RunSync([this]() {
+    return LibFlutterEngine->UpdateAccessibilityFeatures(
+        m_flutter_engine,
+        static_cast<FlutterAccessibilityFeature>(m_accessibility_features));
+  });
 
 #if BUILD_ACCESSIBILITY
   // Semantics is no longer switched on unconditionally. The hub reference-
@@ -633,8 +646,10 @@ FlutterEngineResult Engine::SetWindowSize(const size_t height,
       .max_width_constraint = 0,
       .max_height_constraint = 0};
 
-  if (LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine, &fwme) !=
-      kSuccess) {
+  if (m_platform_task_runner->RunSync([&]() {
+        return LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine,
+                                                        &fwme);
+      }) != kSuccess) {
     ihs::log::critical("({}) Failed send initial window size to flutter",
                        m_index);
     assert(false);
@@ -696,7 +711,9 @@ FlutterEngineResult Engine::SetViewSize(const int64_t view_id,
       .min_height_constraint = 0,
       .max_width_constraint = 0,
       .max_height_constraint = 0};
-  return LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine, &fwme);
+  return m_platform_task_runner->RunSync([&]() {
+    return LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine, &fwme);
+  });
 }
 
 FlutterEngineResult Engine::AddView(const int64_t view_id,
@@ -745,7 +762,8 @@ FlutterEngineResult Engine::AddView(const int64_t view_id,
       .view_metrics = &metrics,
       .user_data = this,
       .add_view_callback = &Engine::OnAddViewComplete};
-  return LibFlutterEngine->AddView(m_flutter_engine, &info);
+  return m_platform_task_runner->RunSync(
+      [&]() { return LibFlutterEngine->AddView(m_flutter_engine, &info); });
 }
 
 FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
@@ -760,7 +778,8 @@ FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
       .view_id = view_id,
       .user_data = this,
       .remove_view_callback = &Engine::OnRemoveViewComplete};
-  const auto result = LibFlutterEngine->RemoveView(m_flutter_engine, &info);
+  const auto result = m_platform_task_runner->RunSync(
+      [&]() { return LibFlutterEngine->RemoveView(m_flutter_engine, &info); });
   if (result == kSuccess) {
     const std::lock_guard<std::mutex> lock(m_view_pixel_ratio_mu);
     m_view_pixel_ratio.erase(view_id);
@@ -807,8 +826,9 @@ FlutterEngineResult Engine::SetPixelRatio(double pixel_ratio) {
       .max_width_constraint = 0,
       .max_height_constraint = 0};
 
-  const auto result =
-      LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine, &fwme);
+  const auto result = m_platform_task_runner->RunSync([&]() {
+    return LibFlutterEngine->SendWindowMetricsEvent(m_flutter_engine, &fwme);
+  });
   if (result != kSuccess) {
     ihs::log::critical("({}) Failed send initial window size to flutter",
                        m_index);
@@ -934,8 +954,10 @@ bool Engine::SendPlatformMessage(const char* channel,
 [[maybe_unused]] FlutterEngineResult Engine::UpdateAccessibilityFeatures(
     int32_t value) {
   m_accessibility_features = value;
-  return LibFlutterEngine->UpdateAccessibilityFeatures(
-      m_flutter_engine, static_cast<FlutterAccessibilityFeature>(value));
+  return m_platform_task_runner->RunSync([this, value]() {
+    return LibFlutterEngine->UpdateAccessibilityFeatures(
+        m_flutter_engine, static_cast<FlutterAccessibilityFeature>(value));
+  });
 }
 
 // Passes locale information to the Flutter engine.
@@ -1090,9 +1112,16 @@ void Engine::SendPointerEvents() {
     if (m_pointer_events.empty()) {
       return;
     }
-    LibFlutterEngine->SendPointerEvent(
-        m_flutter_engine, m_pointer_events.data(), m_pointer_events.size());
+    // Posted, not waited for: the main loop flushes here, and the batch keeps
+    // its order behind what was posted before it (#959).
+    m_platform_task_runner->Post([this, batch = std::move(m_pointer_events)]() {
+      if (m_running) {
+        LibFlutterEngine->SendPointerEvent(m_flutter_engine, batch.data(),
+                                           batch.size());
+      }
+    });
     m_pointer_events.clear();
+    m_pointer_events.reserve(kMaxPointerEvent);
   }
 }
 
@@ -1203,7 +1232,14 @@ void Engine::InstallSemanticsHost() {
     if (engine->m_flutter_engine == nullptr) {
       return;
     }
-    LibFlutterEngine->UpdateSemanticsEnabled(engine->m_flutter_engine, enabled);
+    // Posted: the hub calls this with its own lock held, and the platform
+    // thread takes that lock to publish a tree (#959).
+    engine->m_platform_task_runner->Post([engine, enabled]() {
+      if (engine->m_running) {
+        LibFlutterEngine->UpdateSemanticsEnabled(engine->m_flutter_engine,
+                                                 enabled);
+      }
+    });
   };
 
   host.dispatch = [](void* user_data, const int64_t view_id,
@@ -1436,8 +1472,14 @@ void Engine::PublishSemanticsUpdate(const FlutterSemanticsUpdate2* update) {
       if (view->engine->m_flutter_engine == nullptr) {
         return;
       }
-      LibFlutterEngine->UpdateSemanticsEnabled(view->engine->m_flutter_engine,
-                                               enabled);
+      // Posted, for the same reason as the implicit view's.
+      Engine* engine = view->engine;
+      engine->m_platform_task_runner->Post([engine, enabled]() {
+        if (engine->m_running) {
+          LibFlutterEngine->UpdateSemanticsEnabled(engine->m_flutter_engine,
+                                                   enabled);
+        }
+      });
     };
     // The view is the source, so its own id is used rather than the one the
     // hub passes through. That is what makes an action come back to the view

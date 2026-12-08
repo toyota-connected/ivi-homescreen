@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -587,7 +588,7 @@ class Engine {
   // last engine to start receiving every engine's actions.
   IhsSemanticsSource* m_semantics_source = nullptr;
 #endif
-  bool m_running;
+  std::atomic<bool> m_running;
 
   Backend* m_backend;
   FlutterView* m_view;

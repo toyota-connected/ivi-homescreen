@@ -1322,7 +1322,15 @@ void HeadlessVulkanBackend::SendWindowMetrics(uint32_t width, uint32_t height) {
   metrics.pixel_ratio = 1.0;
   metrics.display_id = homescreen::kPrimaryDisplayId;
   metrics.view_id = 0;
-  LibFlutterEngine->SendWindowMetricsEvent(engine_handle_, &metrics);
+  // Posted to the platform thread, like the pointer events (#959).
+  if (platform_task_runner_ == nullptr) {
+    LibFlutterEngine->SendWindowMetricsEvent(engine_handle_, &metrics);
+    return;
+  }
+  auto engine = engine_handle_;
+  platform_task_runner_->Post([engine, metrics]() {
+    LibFlutterEngine->SendWindowMetricsEvent(engine, &metrics);
+  });
 }
 
 void HeadlessVulkanBackend::PerformResize() {

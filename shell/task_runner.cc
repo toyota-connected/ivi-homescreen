@@ -27,7 +27,12 @@ TaskRunner::TaskRunner(std::string name, FlutterEngine& engine)
       work_(io_context_->get_executor()),
       strand_(std::make_unique<asio::io_context::strand>(*io_context_)),
       pri_queue_(std::make_unique<handler_priority_queue>()) {
-  thread_ = std::thread([&]() {
+  // The thread id is known before the constructor returns, so IsThreadEqual
+  // never compares against an unset id.
+  std::promise<pthread_t> started;
+  auto thread_id = started.get_future();
+  thread_ = std::thread([this, &started]() {
+    started.set_value(pthread_self());
     while (io_context_->run_one()) {
       // The custom invocation hook adds the handlers to the priority queue
       // rather than executing them from within the poll_one() call.
@@ -38,10 +43,8 @@ TaskRunner::TaskRunner(std::string name, FlutterEngine& engine)
     }
   });
 
-  asio::post(*strand_, [&]() {
-    pthread_self_ = pthread_self();
-    ihs::log::debug("{} Task Runner, thread_id=0x{:x}", name_, pthread_self_);
-  });
+  pthread_self_ = thread_id.get();
+  ihs::log::debug("{} Task Runner, thread_id=0x{:x}", name_, pthread_self_);
 }
 
 TaskRunner::~TaskRunner() {

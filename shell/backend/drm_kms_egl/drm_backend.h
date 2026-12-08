@@ -619,6 +619,9 @@ class DrmBackend : public Backend, public IFlipSink {
   // Make sure a present runs, so a mode change that only takes effect in one
   // reaches the panel on an idle UI.
   void KickFrameForModeChange();
+  // Asks for a frame on the platform thread (#959); kSuccess once posted.
+  FlutterEngineResult ScheduleFrameOnPlatform(FLUTTER_API_SYMBOL(FlutterEngine)
+                                                  engine) const;
 
   bool SetInitialMode();
   uint32_t AddFb(gbm_bo* bo) const;

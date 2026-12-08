@@ -2152,8 +2152,7 @@ void VulkanDrmBackend::OnSessionResumed(const int new_fd) {
     ihs::log::warn(
         "[VulkanDrmBackend] resume: no baton parked and no engine handle, so "
         "nothing will ask for a frame and the display stays dark");
-  } else if (const FlutterEngineResult r =
-                 LibFlutterEngine->ScheduleFrame(engine);
+  } else if (const FlutterEngineResult r = ScheduleFrameOnPlatform(engine);
              r != kSuccess) {
     ihs::log::warn("[VulkanDrmBackend] resume: ScheduleFrame failed (rc={})",
                    static_cast<int>(r));
@@ -5291,8 +5290,26 @@ void VulkanDrmBackend::KickFrameForModeChange() {
     return;
   }
   if (auto* engine = engine_handle_.load(std::memory_order_acquire)) {
-    LibFlutterEngine->ScheduleFrame(engine);
+    ScheduleFrameOnPlatform(engine);
   }
+}
+
+FlutterEngineResult VulkanDrmBackend::ScheduleFrameOnPlatform(
+    FLUTTER_API_SYMBOL(FlutterEngine) engine) const {
+  // The engine expects ScheduleFrame on the platform thread (#959). Posted,
+  // not waited for, so a flip or resume path never blocks on that thread; a
+  // failure there is logged where it happens.
+  auto* runner = platform_task_runner_.load(std::memory_order_acquire);
+  if (runner == nullptr) {
+    return LibFlutterEngine->ScheduleFrame(engine);
+  }
+  runner->Post([engine]() {
+    if (const auto r = LibFlutterEngine->ScheduleFrame(engine); r != kSuccess) {
+      ihs::log::warn("[VulkanDrmBackend] ScheduleFrame failed (rc={})",
+                     static_cast<int>(r));
+    }
+  });
+  return kSuccess;
 }
 
 bool VulkanDrmBackend::ApplyPendingModeChange() {
