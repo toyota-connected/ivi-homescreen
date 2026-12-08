@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <set>
 #include <string>
@@ -70,7 +71,8 @@ class WaylandWindow {
                 uint32_t activation_area_height,
                 Backend* backend,
                 uint32_t ivi_surface_id,
-                FlutterView* view = nullptr);
+                FlutterView* view = nullptr,
+                int64_t view_id = 0);
 
   ~WaylandWindow();
 
@@ -149,6 +151,24 @@ class WaylandWindow {
 
   [[nodiscard]] uint32_t GetOutputIndex() const { return m_output_index; }
 
+  // The Flutter view this window shows: 0 for the view's own window, N for
+  // the window of [[view.output]] entry N+1 (#963).
+  [[nodiscard]] int64_t ViewId() const { return m_view_id; }
+
+  // An added view's window has a render target and is in the engine. False
+  // when the backend could not give it a target, or once the compositor
+  // closed it.
+  [[nodiscard]] bool ViewLive() const { return m_view_live; }
+
+  // An added view only: take the view out of the engine and stop routing
+  // input to this surface, ahead of destroying the window (its output went
+  // away). A no-op for view 0 and for a view already gone.
+  void LeaveEngine();
+
+  [[nodiscard]] double PixelRatio() const { return m_pixel_ratio * m_scale; }
+  [[nodiscard]] int32_t PhysicalWidth() const { return PhysWidth(); }
+  [[nodiscard]] int32_t PhysicalHeight() const { return PhysHeight(); }
+
   // Called from Display::NotifyOutputResized when wl_output.mode reports
   // new dimensions for output index @p output_index. Runs on the
   // wayland event thread. If this window is bound to that output and
@@ -173,6 +193,21 @@ class WaylandWindow {
   // and outlives it). Used to re-send Flutter display metadata on scale
   // change. Null in unit-test construction.
   FlutterView* m_view;
+  int64_t m_view_id{0};
+  bool m_view_live{false};
+  // An added view is in the engine: AddView succeeded and the compositor has
+  // not closed its window. A configure on the event thread reads it, so a
+  // resize before AddView returns is not sent for a view the engine does not
+  // know yet.
+  std::atomic<bool> m_view_added{false};
+
+  // Resize the render target to the current geometry and scale, and send the
+  // engine the view's metrics: SetWindowSize for view 0 (inside the backend's
+  // Resize), SetViewSize for an added view.
+  void ResizeTarget();
+  // An added view's window was closed by the compositor: take the view out of
+  // the engine and drop its render target, and keep the shell running.
+  void CloseAddedView();
   struct wl_surface* m_base_surface{};
 
   // A one-shot shm buffer committed on the background surface before the

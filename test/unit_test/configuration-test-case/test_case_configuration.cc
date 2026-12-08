@@ -281,6 +281,37 @@ TEST(HomescreenConfigurationGetTomlConfig, OutputRotation) {
 }
 
 /****************************************************************
+Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_OutputSurfaceId
+Use Case Name: Initialization
+Test Summary：Each additional [[view.output]] may carry its window's ivi surface
+id; one that is not a positive 32-bit id is dropped, and an entry without one
+gets the view's surface_id plus its view number (#963).
+***************************************************************/
+TEST(HomescreenConfigurationGetTomlConfig, OutputSurfaceId) {
+  Configuration::Config config{};
+  std::filesystem::path config_toml_path = kSourceRoot;
+  config_toml_path /= "files/GetTomlConfig_OutputSurfaceId.toml";
+
+  Configuration::get_toml_config(config_toml_path.c_str(), config);
+
+  ASSERT_EQ(4u, config.view.additional_outputs.size());
+  const auto& extra = config.view.additional_outputs;
+  EXPECT_EQ(2001u, extra[0].ivi_surface_id.value_or(0));
+  EXPECT_FALSE(extra[1].ivi_surface_id.has_value());
+  EXPECT_FALSE(extra[2].ivi_surface_id.has_value());
+  EXPECT_FALSE(extra[3].ivi_surface_id.has_value());
+
+  const uint32_t base = config.view.ivi_surface_id.value_or(0);
+  EXPECT_EQ(1000u, base);
+  EXPECT_EQ(2001u, homescreen::SurfaceIdForView(extra[0], base, 1));
+  EXPECT_EQ(1002u, homescreen::SurfaceIdForView(extra[1], base, 2));
+  // No id to give: ivi-shell has none to derive from.
+  EXPECT_EQ(0u, homescreen::SurfaceIdForView(extra[1], 0, 2));
+  // An entry's own id stands without a base, too.
+  EXPECT_EQ(2001u, homescreen::SurfaceIdForView(extra[0], 0, 1));
+}
+
+/****************************************************************
 Test Case Name.Test Name： HomescreenConfigurationParseConfig_MultiView
 Use Case Name: Initialization
 Test Summary：A --config master file yields one Config per [[view]], each with

@@ -187,6 +187,19 @@ TEST(OutputResolver, IndexSelectsConnectedInOrder) {
             std::optional<std::string>("DP-2"));
 }
 
+// A compositor whose wl_output is older than v4 sends no names. The bound
+// handle still tells the outputs apart, where the (empty) name cannot.
+TEST(OutputResolver, NamelessOutputsResolveByHandle) {
+  std::vector<OutputInfo> outs = {MakeOutput(""), MakeOutput("")};
+  outs[0].handle = 0x1000;
+  outs[1].handle = 0x2000;
+  OutputMatch m;
+  m.index = 1;
+  const auto r = ResolveOutputDetailed(m, outs, BackendFamily::kWayland);
+  ASSERT_TRUE(r.bound());
+  EXPECT_EQ(r.handle, 0x2000u);
+}
+
 TEST(OutputResolver, IndexOutOfRangeIsParked) {
   OutputMatch m;
   m.index = 5;

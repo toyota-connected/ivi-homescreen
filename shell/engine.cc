@@ -675,8 +675,18 @@ void Engine::OnRemoveViewComplete(const FlutterRemoveViewResult* result) {
   if (result == nullptr) {
     return;
   }
-  const auto* self = static_cast<const Engine*>(result->user_data);
+  // The baton RemoveView allocated: the result carries no view id.
+  const std::unique_ptr<RemoveViewBaton> baton(
+      static_cast<RemoveViewBaton*>(result->user_data));
+  Engine* self = baton ? baton->engine : nullptr;
   const size_t idx = self != nullptr ? self->m_index : 0;
+  if (self != nullptr) {
+    {
+      std::scoped_lock lock(self->m_views_removing_mu);
+      self->m_views_removing.erase(baton->view_id);
+    }
+    self->m_views_removing_cv.notify_all();
+  }
   if (!result->removed) {
     ihs::log::error("({}) FlutterEngineRemoveView failed", idx);
   } else {
@@ -731,6 +741,18 @@ FlutterEngineResult Engine::AddView(const int64_t view_id,
         m_index);
     return kInternalInconsistency;
   }
+  {
+    // A removal of this id still in the engine would collect the new view's
+    // raster state along with the old one's.
+    std::unique_lock lock(m_views_removing_mu);
+    if (!m_views_removing_cv.wait_for(lock, std::chrono::seconds(1), [&] {
+          return m_views_removing.count(view_id) == 0;
+        })) {
+      ihs::log::error("({}) view {} is still being removed; not adding it",
+                      m_index, view_id);
+      return kInternalInconsistency;
+    }
+  }
   RecordViewPixelRatio(view_id, pixel_ratio);
   // view_metrics is copied synchronously inside FlutterEngineAddView (the info
   // may be freed once it returns), so a local is safe. The metric's view_id
@@ -776,13 +798,29 @@ FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
   const FlutterRemoveViewInfo info = {
       .struct_size = sizeof(FlutterRemoveViewInfo),
       .view_id = view_id,
-      .user_data = this,
+      .user_data = new RemoveViewBaton{this, view_id},
       .remove_view_callback = &Engine::OnRemoveViewComplete};
+  {
+    std::scoped_lock lock(m_views_removing_mu);
+    m_views_removing.insert(view_id);
+  }
   const auto result = m_platform_task_runner->RunSync(
       [&]() { return LibFlutterEngine->RemoveView(m_flutter_engine, &info); });
-  if (result == kSuccess) {
-    const std::lock_guard<std::mutex> lock(m_view_pixel_ratio_mu);
-    m_view_pixel_ratio.erase(view_id);
+  if (result != kSuccess) {
+    // Refused before the engine took it: no callback will come.
+    delete static_cast<RemoveViewBaton*>(info.user_data);
+    {
+      std::scoped_lock lock(m_views_removing_mu);
+      m_views_removing.erase(view_id);
+    }
+    m_views_removing_cv.notify_all();
+  } else {
+    {
+      const std::lock_guard<std::mutex> lock(m_view_pixel_ratio_mu);
+      m_view_pixel_ratio.erase(view_id);
+    }
+    std::scoped_lock lock(m_pointer_mutex);
+    m_view_pointer_scale.erase(view_id);
   }
   return result;
 }
@@ -1021,12 +1059,13 @@ void Engine::CoalesceMouseEvent(const FlutterPointerSignalKind signal,
 #elif ENV32BIT
   e.timestamp = static_cast<size_t>(timestamp & 0xFFFFFFFFULL);
 #endif
-  e.x = x * m_pointer_scale;
-  e.y = y * m_pointer_scale;
+  const double pointer_scale = PointerScaleLocked(view_id);
+  e.x = x * pointer_scale;
+  e.y = y * pointer_scale;
   e.device = 0;
   e.signal_kind = signal;
-  e.scroll_delta_x = scroll_delta_x * m_pointer_scale;
-  e.scroll_delta_y = scroll_delta_y * m_pointer_scale;
+  e.scroll_delta_x = scroll_delta_x * pointer_scale;
+  e.scroll_delta_y = scroll_delta_y * pointer_scale;
   e.device_kind = kFlutterPointerDeviceKindMouse;
   e.buttons = buttons;
   // Which view receives it. Zero is the implicit view, which is what every
@@ -1053,9 +1092,29 @@ void Engine::CoalesceTouchEvent(const FlutterPointerPhase phase,
   CoalesceTouchFrame(&e, 1);
 }
 
+void Engine::SetPointerScale(const double scale, const int64_t view_id) {
+  std::scoped_lock lock(m_pointer_mutex);
+  if (view_id == 0) {
+    m_pointer_scale = scale;
+  } else {
+    m_view_pointer_scale[view_id] = scale;
+  }
+}
+
+double Engine::PointerScaleLocked(const int64_t view_id) const {
+  if (view_id != 0) {
+    if (const auto it = m_view_pointer_scale.find(view_id);
+        it != m_view_pointer_scale.end()) {
+      return it->second;
+    }
+  }
+  return m_pointer_scale;
+}
+
 void Engine::CoalesceTouchFrame(const TouchEvent* events,
                                 const size_t count,
-                                const uint64_t timestamp_us) {
+                                const uint64_t timestamp_us,
+                                const int64_t view_id) {
   if (events == nullptr || count == 0) {
     return;
   }
@@ -1070,6 +1129,7 @@ void Engine::CoalesceTouchFrame(const TouchEvent* events,
                              : LibFlutterEngine->GetCurrentTime() / 1000;
 
   std::scoped_lock lock(m_pointer_mutex);
+  const double pointer_scale = PointerScaleLocked(view_id);
   for (size_t i = 0; i < count; ++i) {
     FlutterPointerEvent e{};
     e.struct_size = sizeof(FlutterPointerEvent);
@@ -1079,9 +1139,10 @@ void Engine::CoalesceTouchFrame(const TouchEvent* events,
 #elif ENV32BIT
     e.timestamp = static_cast<size_t>(timestamp & 0xFFFFFFFFULL);
 #endif
-    e.x = events[i].x * m_pointer_scale;
-    e.y = events[i].y * m_pointer_scale;
+    e.x = events[i].x * pointer_scale;
+    e.y = events[i].y * pointer_scale;
     e.device = events[i].device;
+    e.view_id = view_id;
     e.signal_kind = kFlutterPointerSignalKindNone;
     e.scroll_delta_x = 0.0;
     e.scroll_delta_y = 0.0;

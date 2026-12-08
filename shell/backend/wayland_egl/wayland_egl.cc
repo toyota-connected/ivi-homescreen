@@ -499,9 +499,12 @@ FlutterCompositor WaylandEglBackend::GetCompositorConfig() {
     return static_cast<WaylandEglBackend*>(ud)->CollectBackingStore(store);
   };
 
-  compositor.present_layers_callback = [](const FlutterLayer** layers,
-                                          size_t count, void* ud) -> bool {
-    return static_cast<WaylandEglBackend*>(ud)->PresentLayers(layers, count);
+  // present_view_callback, not present_layers_callback: the engine refuses
+  // FlutterEngineAddView with the latter, and an added view per wl_surface
+  // (#963) is how this backend drives more than one output.
+  compositor.present_view_callback =
+      [](const FlutterPresentViewInfo* info) -> bool {
+    return static_cast<WaylandEglBackend*>(info->user_data)->PresentView(info);
   };
 #else
   compositor.avoid_backing_store_cache = true;
@@ -659,6 +662,10 @@ void WaylandEglBackend::ReleaseRenderSurfaces() {
 #endif
   // eglDestroySurface must not run on a bound surface — unbind first.
   ClearCurrent();
+  {
+    const std::lock_guard<std::mutex> lock(m_view_targets_mu_);
+    DestroyViewTargetsLocked();
+  }
   if (m_egl_surface != EGL_NO_SURFACE) {
     eglDestroySurface(GetDisplay(), m_egl_surface);
     m_egl_surface = EGL_NO_SURFACE;
@@ -760,6 +767,98 @@ void WaylandEglBackend::CreateSurface(size_t /* index */,
     IHS_DEBUG("[WaylandEglBackend] eglSwapInterval set to {}", swap_interval);
   }
   ClearCurrent();
+}
+
+bool WaylandEglBackend::CreateViewSurface(const int64_t view_id,
+                                          wl_surface* surface,
+                                          const int32_t width,
+                                          const int32_t height) {
+#if BUILD_COMPOSITOR
+  if (surface == nullptr || width <= 0 || height <= 0) {
+    return false;
+  }
+  ViewTarget target;
+  target.window = wl_egl_window_create(surface, width, height);
+  if (target.window == nullptr) {
+    return false;
+  }
+  target.surface = create_egl_surface(target.window, nullptr);
+  if (target.surface == EGL_NO_SURFACE) {
+    wl_egl_window_destroy(target.window);
+    return false;
+  }
+  target.width = static_cast<uint32_t>(width);
+  target.height = static_cast<uint32_t>(height);
+  {
+    const std::lock_guard<std::mutex> lock(m_view_targets_mu_);
+    if (const auto it = m_view_targets_.find(view_id);
+        it != m_view_targets_.end()) {
+      ihs::log::error("[WaylandEglBackend] view {} already has a surface",
+                      view_id);
+      eglDestroySurface(GetDisplay(), target.surface);
+      wl_egl_window_destroy(target.window);
+      return false;
+    }
+    m_view_targets_.emplace(view_id, target);
+  }
+  ihs::log::info("[WaylandEglBackend] view {}: {}x{} surface", view_id, width,
+                 height);
+  return true;
+#else
+  ihs::log::error(
+      "[WaylandEglBackend] view {} needs a BUILD_COMPOSITOR build: the engine "
+      "adds views only with present_view_callback",
+      view_id);
+  (void)surface;
+  (void)width;
+  (void)height;
+  return false;
+#endif
+}
+
+void WaylandEglBackend::ResizeView(const int64_t view_id,
+                                   const int32_t width,
+                                   const int32_t height) {
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(m_view_targets_mu_);
+  const auto it = m_view_targets_.find(view_id);
+  if (it == m_view_targets_.end() || it->second.window == nullptr) {
+    return;
+  }
+  it->second.width = static_cast<uint32_t>(width);
+  it->second.height = static_cast<uint32_t>(height);
+  wl_egl_window_resize(it->second.window, width, height, 0, 0);
+}
+
+void WaylandEglBackend::DestroyViewSurface(const int64_t view_id) {
+  const std::lock_guard<std::mutex> lock(m_view_targets_mu_);
+  const auto it = m_view_targets_.find(view_id);
+  if (it == m_view_targets_.end()) {
+    return;
+  }
+  // Not bound anywhere: a present binds an added view's surface only under
+  // this lock, and rebinds view 0's before it lets go.
+  if (it->second.surface != EGL_NO_SURFACE) {
+    eglDestroySurface(GetDisplay(), it->second.surface);
+  }
+  if (it->second.window != nullptr) {
+    wl_egl_window_destroy(it->second.window);
+  }
+  m_view_targets_.erase(it);
+}
+
+void WaylandEglBackend::DestroyViewTargetsLocked() {
+  for (auto& [id, target] : m_view_targets_) {
+    if (target.surface != EGL_NO_SURFACE) {
+      eglDestroySurface(GetDisplay(), target.surface);
+    }
+    if (target.window != nullptr) {
+      wl_egl_window_destroy(target.window);
+    }
+  }
+  m_view_targets_.clear();
 }
 
 #if 0  // TODO
@@ -1116,7 +1215,7 @@ bool WaylandEglBackend::DrawPaintedStore(const GLuint tex,
     // picture's bottom.
     m_gl_compositor->CompositeLayerToFbo(
         0, tex, /*external=*/false, FlipRows(UvForRect(r, tex_w, tex_h)),
-        ox + r.x, static_cast<GLint>(m_initial_height) - (oy + r.y) - r.h, r.w,
+        ox + r.x, static_cast<GLint>(m_present_height) - (oy + r.y) - r.h, r.w,
         r.h, /*blend=*/true, /*opaque=*/false);
   }
   return true;
@@ -1136,9 +1235,11 @@ bool WaylandEglBackend::BlitBackingStoreToWindow(
                         : baton->tex_store->Height();
   CompositeLayer(store, 0, 0, w, h);
 #if BUILD_HUD
-  MaybeRenderHud(nullptr, 0);  // fast path: single backing store, no PVs
+  if (m_present_primary) {
+    MaybeRenderHud(nullptr, 0);  // fast path: single backing store, no PVs
+  }
 #endif
-  return SwapBuffers();
+  return SwapPresentSurface();
 }
 
 bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
@@ -1152,8 +1253,13 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   // path below end in eglSwapBuffers, and both want feedback — do it once
   // here at the entry so the request and the commit are not interleaved
   // with anything else on the wl_display proxy queue.
-  presentation_->Discard();
-  const uint64_t feedback = RequestPresentationFeedback();
+  // An added view's present has no feedback of its own: view 0's surface is
+  // the one the vsync and the platform-view frame tracking follow.
+  uint64_t feedback = 0;
+  if (m_present_primary) {
+    presentation_->Discard();
+    feedback = RequestPresentationFeedback();
+  }
 
   // Fast path: a single Flutter-rendered layer, no platform views.
   if (count == 1 && layers[0]->type == kFlutterLayerContentTypeBackingStore &&
@@ -1189,8 +1295,8 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
         layer->backing_store) {
       first_layer_covers_window =
           layer->offset.x == 0.0 && layer->offset.y == 0.0 &&
-          static_cast<uint32_t>(layer->size.width) == m_initial_width &&
-          static_cast<uint32_t>(layer->size.height) == m_initial_height;
+          static_cast<uint32_t>(layer->size.width) == m_present_width &&
+          static_cast<uint32_t>(layer->size.height) == m_present_height;
       break;
     }
     if (layer->type == kFlutterLayerContentTypePlatformView) {
@@ -1303,7 +1409,7 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
           // layer->offset.y is Flutter top-left-origin; the default GL
           // framebuffer is bottom-left-origin. Convert so the plugin texture
           // lands where Flutter's overlay markers are drawn.
-          const auto dy = static_cast<GLint>(m_initial_height) -
+          const auto dy = static_cast<GLint>(m_present_height) -
                           static_cast<GLint>(layer->offset.y) - dh;
           // Orientation: FBO 0 on Wayland uses standard GL window NDC.
           // GL-native plugin textures (bottom-first memory) sample correctly
@@ -1341,7 +1447,7 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
           // Layer 0 was imported above for a one-layer surface; draw that
           // frame rather than importing over it.
           if (m_gl_compositor->CompositeSurfaceLayers(
-                  0, surface, view, static_cast<GLint>(m_initial_height),
+                  0, surface, view, static_cast<GLint>(m_present_height),
                   /*target_top_first=*/false, blend,
                   [this,
                    &surface_sp](const ICompositorSurface::GlLayerTexture& t) {
@@ -1375,6 +1481,9 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   }
   frame_sampled_surfaces_.clear();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (!m_present_primary) {
+    return SwapPresentSurface() && ok;
+  }
 #if BUILD_HUD
   MaybeRenderHud(layers, count);
 #endif
@@ -1383,9 +1492,66 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   if (vsync_ != nullptr) {
     vsync_->BindLatch(feedback);
   }
-  const bool swapped = SwapBuffers();
+  const bool swapped = SwapPresentSurface();
   FinishPresentation(feedback, swapped);
   return swapped && ok;
+}
+
+bool WaylandEglBackend::SwapPresentSurface() {
+  return eglSwapBuffers(GetDisplay(), m_present_surface) == EGL_TRUE;
+}
+
+bool WaylandEglBackend::PresentView(const FlutterPresentViewInfo* info) {
+  // Raster thread, with the engine's raster context current. One context
+  // draws every view, so the draw surface is rebound to the view's before
+  // its layers go down, and back to view 0's after: Egl::MakeCurrent only
+  // binds when the context is not current at all, and would leave the last
+  // added view's surface bound under view 0's next frame.
+  EGLContext ctx = eglGetCurrentContext();
+  if (info->view_id == 0) {
+    m_present_surface = m_egl_surface;
+    m_present_width = m_initial_width;
+    m_present_height = m_initial_height;
+    m_present_primary = true;
+    if (eglGetCurrentSurface(EGL_DRAW) != m_egl_surface) {
+      eglMakeCurrent(GetDisplay(), m_egl_surface, m_egl_surface, ctx);
+    }
+    return PresentLayers(info->layers, info->layers_count);
+  }
+
+  const std::lock_guard<std::mutex> lock(m_view_targets_mu_);
+  const auto it = m_view_targets_.find(info->view_id);
+  if (it == m_view_targets_.end() || it->second.surface == EGL_NO_SURFACE) {
+    // Removed, or closed by the compositor, with a frame still in flight.
+    return true;
+  }
+  ViewTarget& target = it->second;
+  if (eglMakeCurrent(GetDisplay(), target.surface, target.surface, ctx) !=
+      EGL_TRUE) {
+    ihs::log::error("[WaylandEglBackend] view {}: eglMakeCurrent: 0x{:x}",
+                    info->view_id, eglGetError());
+    return false;
+  }
+  // Never block in this swap: the engine presents every view in one raster
+  // turn, so a swap that waits for this surface's frame holds up the next
+  // view's, and two such waits a frame halve the rate. View 0's surface
+  // paces. The interval belongs to the surface bound when it is set, so it
+  // is set here, the first time this one is.
+  if (!target.interval_set) {
+    if (eglSwapInterval(GetDisplay(), 0) != EGL_TRUE) {
+      ihs::log::warn("[WaylandEglBackend] view {}: eglSwapInterval(0) failed",
+                     info->view_id);
+    }
+    target.interval_set = true;
+  }
+  m_present_surface = target.surface;
+  m_present_width = target.width;
+  m_present_height = target.height;
+  m_present_primary = false;
+  const bool ok = PresentLayers(info->layers, info->layers_count);
+  m_present_primary = true;
+  eglMakeCurrent(GetDisplay(), m_egl_surface, m_egl_surface, ctx);
+  return ok;
 }
 
 void WaylandEglBackend::RegisterCompositorSurface(

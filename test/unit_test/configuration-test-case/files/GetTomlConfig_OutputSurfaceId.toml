@@ -1,0 +1,30 @@
+# Per-output ivi surface id (#963): an additional [[view.output]] may name the
+# ivi-shell surface id of its window; one that is not a positive 32-bit id is
+# dropped, and an entry without one takes the view's id plus its view number.
+[global]
+app_id = 'gallery'
+
+[view]
+width = 1920
+height = 1080
+
+  [view.shell]
+  surface_id = 1000
+
+  [[view.output]]
+  name = 'HDMI-A-1'
+
+  [[view.output]]
+  name = 'HDMI-A-2'
+  surface_id = 2001
+
+  [[view.output]]
+  name = 'HDMI-A-3'
+
+  [[view.output]]
+  name = 'HDMI-A-4'
+  surface_id = 0
+
+  [[view.output]]
+  name = 'HDMI-A-5'
+  surface_id = 4294967296

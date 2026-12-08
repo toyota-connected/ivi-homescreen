@@ -202,7 +202,10 @@ more views:
   predate the multi-view API.  Each added view is on a display of its own
   (`DisplayIdForView`), at its own output's pixel ratio, and every
   `FlutterEngineNotifyDisplayUpdate` publishes all of the engine's displays.
-  Only drm-kms-egl adds views today.  Accessibility refuses semantics actions
+  drm-kms-egl adds a view per additional output on its card; wayland-egl
+  (with `BUILD_COMPOSITOR`) adds one per additional `[[view.output]]`, each in
+  a window of its own on its own `wl_surface`, presented through
+  `present_view_callback`.  Accessibility refuses semantics actions
   while an engine has more than one view (`kRefuseMultiview`).
 
 ### 3.4. Task Runner and Threading Model (`task_runner.{h,cc}`)

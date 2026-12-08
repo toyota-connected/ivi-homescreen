@@ -18,6 +18,7 @@ compositor-mediated vsync path in particular.
 | Per-frame cadence profiling | Opt-in | `IVI_WL_PROFILE` |
 | Motion-to-photon profiling | Opt-in | `IVI_M2P_PROFILE` / `IVI_PROFILE` |
 | EGL share-context export to plugins (`GetEglContext`) | Built-in | Always |
+| One engine, a view per `wl_surface` (`[[view.output]]` entries 2..N) | Opt-in | `BUILD_COMPOSITOR` |
 
 ---
 
@@ -178,6 +179,42 @@ emitted at `info` level.
 | `IVI_WL_VSYNC` | (on) | `0` disables both the `vsync_callback` wiring AND the per-commit `wp_presentation_feedback` requests, falling back to Flutter's internal wall-clock scheduler. Use to bisect pacing regressions or to work around a compositor whose `presented` events are unreliable. The two gates must move together — otherwise feedback objects would accumulate without a baton consumer. |
 | `IVI_WL_PROFILE` | (off) | Anything non-empty enables per-frame cadence profiling. Every 60 presented frames, `on_feedback_presented` logs: `profile (n=60): fps=X mean_interval=Yus max_interval=Zus discarded=N refresh=Mus flags=0xF`. Useful to confirm the compositor's presented timestamps line up with its advertised refresh and to spot stalls. |
 | `IVI_M2P_PROFILE` | (off) | Anything non-empty enables the **motion-to-photon** (input-to-scanout) profiler. Joins kernel input time from `zwp_input_timestamps_v1` (pointer/touch) with compositor scanout time from `wp_presentation` feedback. Reports two latencies per window: **frame-accurate** — each input is attributed to the frame whose build cutoff (the baton's `frame_start_time`) is at or after it, i.e. the frame that actually rendered it, giving true `present − input`; and **floor** — `present − input` for the first scanout at or after the input, which under-counts by the engine pipeline depth. Every 120 presents logs `[wayland] motion->photon: frame-accurate p50=Xms p99=Yms max=Zms \| floor p50=xms p99=yms \| n=N dropped=D`, plus a session summary (both metrics) at teardown; their difference is the pipeline depth (typically one to two frames). `IVI_PROFILE` enables it too. |
+
+## Multi-view
+
+A `[[view.output]]` entry after the first gives the view's engine another view
+on another output: FlutterView builds a `WaylandWindow` per entry, on the
+`wl_output` the entry matches, with an ivi-shell surface id of its own
+(`surface_id`, or the view's plus the view number). The backend keeps an
+`EGLSurface` and `wl_egl_window` per added view (`CreateViewSurface`), and the
+compositor config uses `present_view_callback` -- the engine refuses
+`FlutterEngineAddView` with `present_layers_callback` -- so each present names
+the view it is for.
+
+- **One context.** Every view is drawn with the raster context. `PresentView`
+  binds the view's surface before drawing and rebinds view 0's after, so the
+  engine's next frame finds the surface it expects.
+- **One clock.** View 0's surface paces the engine: it takes the
+  `wp_presentation` feedback and keeps its swap interval. An added view's
+  surface swaps with interval 0, so presenting it never waits on its own frame
+  callback; on an output at another rate its frames are dropped or repeated.
+- **Sizing.** Each window's configure and scale go to the engine as that
+  view's metrics (`SetViewSize`), with a display of its own
+  (`DisplayIdForView`).
+- **Input.** Display maps each `wl_surface` to its engine and view, so pointer
+  and touch events carry the view id, scaled by that surface's scale. Keyboard
+  focus and text input are not yet tied to a view.
+- **Closing.** The compositor closing an added view's window removes the view
+  from the engine; closing view 0's ends the shell, as before.
+- **Hotplug.** Each output event matches the entries against the live
+  `wl_output`s again (`FlutterView::SyncAddedViews`, posted to the loop, since
+  a new window waits for its configure). An entry whose output went away loses
+  its window and its view; when the output returns, the window is made again
+  and the view added back under the same id. An entry that matches a different
+  output now moves there. Outputs are matched by `wl_output` handle, so a
+  compositor that sends no `wl_output` names (older than v4) still tells
+  `index` entries apart.
+- **Not yet.** Platform views are supported in view 0 only (#965).
 
 ## Architectural notes
 

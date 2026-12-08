@@ -371,6 +371,7 @@ file see
 | `[view.output]` | `preload` | `bool` | `false` | `true\|false` | all |
 | `[view.output]` | `rotation` | `int` | `0` | `0\|90\|180\|270` | drm |
 | `[view.output]` | `serial` | `string` | `(none)` | `EDID serial` | drm |
+| `[view.output]` | `surface_id` | `int` | `(view surface_id + N)` | `positive 32-bit id` | wayland |
 | `[view.output]` | `touch_device` | `string` | `(primary)` | `device-name substring` | all |
 | `[view.output]` | `wl_name` | `string` | `(none)` | `e.g. DP-1` | wayland |
 | `[view.output]` | `x` | `int` | `0` | `int (px)` | all |

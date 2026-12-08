@@ -21,6 +21,7 @@
 
 #include <cassert>
 #include <memory>
+#include <set>
 #include <utility>
 
 #include "asio/post.hpp"
@@ -234,18 +235,6 @@ FlutterView::FlutterView(Configuration::Config config,
   // in too; their IDisplay is not a wayland Display, so the cast is null and we
   // skip (those backends render without a WaylandWindow).
   if (auto* wl = dynamic_cast<Display*>(display.get())) {
-    // A [[view.output]] array binds one engine to several outputs, but the
-    // one-engine -> N-outputs present router is drm-kms-egl only (the Wayland
-    // backend has no per-output surface / present_view path). Drive the primary
-    // output here and say so, rather than dropping the rest silently: use one
-    // view per output (a bundle each) on Wayland, or the DRM backend for a
-    // single engine spanning outputs.
-    if (!m_config.view.additional_outputs.empty()) {
-      ihs::log::warn(
-          "[FlutterView] additional [[view.output]] entries are ignored: the "
-          "Wayland backend drives one output per view. Use one view/bundle per "
-          "output, or the drm-kms-egl backend for one engine across outputs.");
-    }
     // Pin the view to a physical output by name when [view.output] names one:
     // OutputManager applies the view's OutputMatch through the Display's
     // IOutputProvider (the same resolver the DRM path uses for connectors) and
@@ -283,6 +272,7 @@ FlutterView::FlutterView(Configuration::Config config,
         m_config.view.activation_area_width,
         m_config.view.activation_area_height, m_backend.get(),
         m_config.view.ivi_surface_id.value_or(0), this);
+    InitAddedViews();
   }
 #endif
 
@@ -454,6 +444,90 @@ FlutterView::~FlutterView() {
   }
 }
 
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+void FlutterView::InitAddedViews() {
+  // [[view.output]] entries 2..N: view 1..N of this one engine, each with a
+  // window on its own output (#963). The windows are made here, before the
+  // engine runs, since an xdg window waits for its first configure; the
+  // views join the engine in Initialize. An entry whose output is absent
+  // gets its window when the output appears (SyncAddedViews).
+  const uint32_t base_id = m_config.view.ivi_surface_id.value_or(0);
+  std::set<uint32_t> surface_ids;
+  if (base_id != 0) {
+    surface_ids.insert(base_id);
+  }
+  int64_t view_id = 0;
+  for (const auto& entry : m_config.view.additional_outputs) {
+    AddedView view;
+    view.view_id = ++view_id;
+    view.surface_id = homescreen::SurfaceIdForView(entry, base_id, view_id);
+    if (view.surface_id != 0 && !surface_ids.insert(view.surface_id).second) {
+      ihs::log::error(
+          "[FlutterView] view {}: ivi surface id {} is already taken; set a "
+          "surface_id on its [[view.output]] entry. It is left out",
+          view_id, view.surface_id);
+      view.usable = false;
+    }
+    m_added_views.push_back(std::move(view));
+  }
+  SyncAddedViews();
+  for (const auto& view : m_added_views) {
+    if (view.usable && !view.window) {
+      ihs::log::warn(
+          "[FlutterView] [[view.output]] entry {} matches no live wl_output; "
+          "view {} waits for it",
+          view.view_id + 1, view.view_id);
+    }
+  }
+}
+
+bool FlutterView::CreateAddedWindow(Display& wl,
+                                    AddedView& view,
+                                    const uint64_t output) {
+  const auto output_index = wl.WlOutputIndexForHandle(output);
+  if (!output_index.has_value()) {
+    return false;
+  }
+  auto window = std::make_shared<WaylandWindow>(
+      m_index, std::dynamic_pointer_cast<Display>(m_display),
+      m_config.view.window_type, wl.GetWlOutput(*output_index), *output_index,
+      m_config.app_id, m_config.view.fullscreen.value_or(false),
+      m_config.view.width.value_or(kDefaultViewWidth),
+      m_config.view.height.value_or(kDefaultViewHeight), PixelRatio(),
+      m_config.view.activation_area_x, m_config.view.activation_area_y,
+      m_config.view.activation_area_width, m_config.view.activation_area_height,
+      m_backend.get(), view.surface_id, this, view.view_id);
+  if (!window->ViewLive()) {
+    return false;  // the window said why
+  }
+  ihs::log::info(
+      "[FlutterView] view {}: window on wl_output {} ({}), ivi surface {}",
+      view.view_id, *output_index,
+      wl.WlOutputNameForIndex(*output_index).value_or("?"), view.surface_id);
+  view.window = std::move(window);
+  view.output = output;
+  return true;
+}
+
+void FlutterView::JoinAddedView(Display& wl, const AddedView& view) const {
+  // SetEngine adds the view at the window's size; only then does the
+  // surface route input to it.
+  view.window->SetEngine(m_flutter_engine);
+  if (view.window->ViewLive()) {
+    wl.SetEngine(view.window->GetBaseSurface(), m_flutter_engine.get(),
+                 view.view_id);
+  }
+}
+
+void FlutterView::DropAddedView(AddedView& view) {
+  if (view.window) {
+    view.window->LeaveEngine();
+    view.window.reset();
+  }
+  view.output = 0;
+}
+#endif
+
 #if BUILD_BACKEND_DRM_KMS_EGL
 namespace {
 // An output's density from the size its backend reports.
@@ -484,6 +558,20 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
           OutputPixelRatio(DensityOf(v.physical)),
           homescreen::DisplayIdForView(v.view_id), false));
     }
+  }
+#endif
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  // An added view's window is on an output of its own (#963).
+  for (const auto& view : m_added_views) {
+    const auto& window = view.window;
+    if (!window || !window->ViewLive()) {
+      continue;
+    }
+    const auto [width, height] = window->GetSize();
+    displays.push_back(homescreen::MakeDisplayMetadata(
+        0.0, m_display->GetRefreshRate(window->GetOutputIndex()),
+        homescreen::ViewExtent{width, height, window->GetScale()}, PixelRatio(),
+        homescreen::DisplayIdForView(window->ViewId()), false));
   }
 #endif
   // The engine refuses single_display alongside other displays.
@@ -840,6 +928,15 @@ bool FlutterView::Initialize() {
       wl->SetEngine(m_wayland_window->GetBaseSurface(), m_flutter_engine.get());
     }
     m_wayland_window->SetEngine(m_flutter_engine);
+    // An added view's window joins the engine now it runs: its surface routes
+    // input to its view, and SetEngine adds the view at the window's size.
+    if (auto* wl = dynamic_cast<Display*>(m_display.get())) {
+      for (const auto& view : m_added_views) {
+        if (view.window) {
+          JoinAddedView(*wl, view);
+        }
+      }
+    }
     handled_by_wayland = true;
   }
 #endif
@@ -976,6 +1073,62 @@ void FlutterView::OnAdditionalOutputChanged(
       "result={}",
       spec->view_id, output_name, spec->width, spec->height,
       static_cast<int>(r));
+#endif
+}
+
+void FlutterView::SyncAddedViews() {
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  auto* wl = dynamic_cast<Display*>(m_display.get());
+  if (wl == nullptr || m_added_views.empty()) {
+    return;
+  }
+  auto* provider = wl->GetOutputProvider();
+  if (provider == nullptr) {
+    return;
+  }
+  const bool running = m_flutter_engine && m_flutter_engine->IsRunning();
+  const auto outputs = provider->EnumerateOutputs();
+  bool changed = false;
+  for (auto& view : m_added_views) {
+    if (!view.usable) {
+      continue;
+    }
+    // By handle, not name: a wl_output older than v4 has no name, and every
+    // output would then look like the first.
+    const auto& entry =
+        m_config.view.additional_outputs[static_cast<size_t>(view.view_id - 1)];
+    const auto r = homescreen::ResolveOutputDetailed(
+        entry, outputs, homescreen::BackendFamily::kWayland);
+    const uint64_t want =
+        r.bound() && wl->WlOutputIndexForHandle(r.handle) ? r.handle : 0;
+    if (view.window && view.output == want) {
+      continue;
+    }
+    if (view.window) {
+      ihs::log::info("[FlutterView] view {}: {}; removing it", view.view_id,
+                     want == 0 ? "its output went away"
+                               : "it belongs on another output now");
+      DropAddedView(view);
+      changed = true;
+    }
+    bool created = false;
+    if (want != 0) {
+      wl->WithoutPendingRead(
+          [&] { created = CreateAddedWindow(*wl, view, want); });
+    }
+    if (created && running) {
+      // The display first: the view's metrics name it, and an app looking
+      // its view's display up as the view arrives must find it.
+      UpdateDisplayMetadata();
+      JoinAddedView(*wl, view);
+      changed = false;  // displays are current
+    } else if (created) {
+      changed = true;
+    }
+  }
+  if (changed && running) {
+    UpdateDisplayMetadata();
+  }
 #endif
 }
 

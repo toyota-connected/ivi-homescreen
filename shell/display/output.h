@@ -107,6 +107,12 @@ struct OutputMatch {
   // backend.drm.rotation instead. Not a match field -- excluded from empty().
   std::optional<int> rotation;
 
+  // ivi-shell surface id of an additional output's window ([[view.output]]
+  // entries 2..N, wayland-egl). Unset takes the view's shell.surface_id plus
+  // the view number; see SurfaceIdForView. The first entry's window uses
+  // shell.surface_id itself. Not a match field -- excluded from empty().
+  std::optional<uint32_t> ivi_surface_id;
+
   // True when no match field is set: the bundle binds to the primary output
   // immediately (preserves single-view behavior). Layout position is not a
   // match constraint, so it does not affect this.
@@ -114,6 +120,21 @@ struct OutputMatch {
     return !output_id && !wl_name && !drm_connector && !edid_serial && !index;
   }
 };
+
+// The ivi-shell surface id for the window of view |view_id|: the entry's own
+// surface_id when it sets one, else |base| + |view_id|. View 0 is |base|. 0
+// when |base| is 0 and the entry sets none -- ivi-shell has no id to give it.
+[[nodiscard]] inline uint32_t SurfaceIdForView(const OutputMatch& entry,
+                                               const uint32_t base,
+                                               const int64_t view_id) {
+  if (entry.ivi_surface_id.has_value()) {
+    return *entry.ivi_surface_id;
+  }
+  if (base == 0) {
+    return 0;
+  }
+  return base + static_cast<uint32_t>(view_id);
+}
 
 // The outcome of resolving a view's [view.output] against the live set.
 //
@@ -129,7 +150,8 @@ struct OutputResolution {
     kUnresolved,     // a constraint was set and nothing satisfied it
   };
   Status status = Status::kUnconstrained;
-  std::string name;  // set only when kBound
+  std::string name;     // set only when kBound
+  uint64_t handle = 0;  // the bound OutputInfo::handle; names can be empty
 
   [[nodiscard]] bool bound() const { return status == Status::kBound; }
 };

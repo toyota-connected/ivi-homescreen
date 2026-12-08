@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -296,11 +297,33 @@ class Display : public IDisplay,
    * @brief Set Engine
    * @param[in] surface Image
    * @param[in] engine Engine
+   * @param[in] view_id The engine's view on @p surface: 0, or an added
+   *            view's id when one engine has a surface per view (#963)
    * @return void
    * @relation
    * wayland
    */
-  void SetEngine(wl_surface* surface, Engine* engine);
+  void SetEngine(wl_surface* surface, Engine* engine, int64_t view_id = 0);
+
+  /**
+   * @brief Stop routing input to @p surface; its window is going away.
+   *
+   * A pointer or touch target on it falls back to none until the compositor
+   * names the next surface.
+   */
+  void ForgetSurface(wl_surface* surface);
+
+  /**
+   * @brief Run @p fn with the reactor's pending read released.
+   *
+   * Between events the reactor holds a wl_display_prepare_read on this
+   * thread while it waits on the fd. Work posted to the same loop that
+   * dispatches on its own (a new window waiting for its configure) would then
+   * wait in wl_display_read_events for that reader -- itself -- forever. The
+   * read is canceled for the length of @p fn and prepared again after; the fd
+   * wait stays queued.
+   */
+  void WithoutPendingRead(const std::function<void()>& fn);
 
   // Track WaylandWindows so wl_output.mode changes after startup can fan
   // out to their geometry-clamp path (Weston re-resizes its nested
@@ -397,6 +420,23 @@ class Display : public IDisplay,
     if (index < m_all_outputs.size() && m_all_outputs[index] &&
         m_all_outputs[index]->done) {
       return m_all_outputs[index]->name;
+    }
+    return std::nullopt;
+  }
+
+  /**
+   * @brief Index of the wl_output whose OutputInfo::handle is @p handle.
+   *
+   * Unlike a name, a handle is always unique: a compositor whose wl_output is
+   * older than v4 sends no names, so every output's name is empty.
+   */
+  [[nodiscard]] std::optional<uint32_t> WlOutputIndexForHandle(
+      const uint64_t handle) const {
+    for (size_t i = 0; i < m_all_outputs.size(); ++i) {
+      if (m_all_outputs[i] && m_all_outputs[i]->done &&
+          reinterpret_cast<uint64_t>(m_all_outputs[i]->output) == handle) {
+        return static_cast<uint32_t>(i);
+      }
     }
     return std::nullopt;
   }
@@ -501,10 +541,18 @@ class Display : public IDisplay,
   struct wl_shm* m_shm{};
   struct wl_surface* m_base_surface{};
 
-  std::map<wl_surface*, Engine*> m_surface_engine_map;
+  // Which engine, and which of its views, a surface shows.
+  struct SurfaceTarget {
+    Engine* engine{};
+    int64_t view_id{0};
+  };
+  [[nodiscard]] SurfaceTarget TargetFor(wl_surface* surface) const;
+  std::map<wl_surface*, SurfaceTarget> m_surface_engine_map;
   wl_surface* m_active_surface{};
   Engine* m_active_engine{};
+  int64_t m_active_view_id{0};
   Engine* m_touch_engine{};
+  int64_t m_touch_view_id{0};
 
   struct FlutterDesktopViewControllerState* m_view_controller_state{};
 

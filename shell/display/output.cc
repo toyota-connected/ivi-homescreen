@@ -58,7 +58,7 @@ OutputResolution ResolveOutputDetailed(const OutputMatch& match,
       }
     }
     if (count == 1) {
-      return {OutputResolution::Status::kBound, hit->name};
+      return {OutputResolution::Status::kBound, hit->name, hit->handle};
     }
     if (count > 1) {
       // Two connectors claiming one role is a mistake in the rule, and the
@@ -93,7 +93,7 @@ OutputResolution ResolveOutputDetailed(const OutputMatch& match,
       }
     }
     if (count == 1) {
-      return {OutputResolution::Status::kBound, hit->name};
+      return {OutputResolution::Status::kBound, hit->name, hit->handle};
     }
     if (count > 1) {
       ihs::log::warn(
@@ -111,7 +111,7 @@ OutputResolution ResolveOutputDetailed(const OutputMatch& match,
   if (want) {
     for (const auto& o : outputs) {
       if (o.connected && o.name == *want) {
-        return {OutputResolution::Status::kBound, o.name};
+        return {OutputResolution::Status::kBound, o.name, o.handle};
       }
     }
     // Named but not currently connected: a constraint that is not satisfied,
@@ -131,7 +131,7 @@ OutputResolution ResolveOutputDetailed(const OutputMatch& match,
         continue;
       }
       if (i == *match.index) {
-        return {OutputResolution::Status::kBound, o.name};
+        return {OutputResolution::Status::kBound, o.name, o.handle};
       }
       ++i;
     }

@@ -28,6 +28,7 @@
 #include "engine.h"
 #include "fractional_scale_v1_client.hpp"
 #include "shutdown_flag.h"
+#include "view/display_metadata.h"
 #include "view/flutter_view.h"
 #include "viewporter_client.hpp"
 
@@ -71,7 +72,8 @@ WaylandWindow::WaylandWindow(const size_t index,
                              const uint32_t activation_area_height,
                              Backend* backend,
                              const uint32_t ivi_surface_id,
-                             FlutterView* view)
+                             FlutterView* view,
+                             const int64_t view_id)
     : m_index(index),
       m_display(std::move(display)),
       m_wl_output(output),
@@ -79,6 +81,7 @@ WaylandWindow::WaylandWindow(const size_t index,
       m_flutter_engine(nullptr),
       m_pixel_ratio(pixel_ratio),
       m_view(view),
+      m_view_id(view_id),
       m_backend(backend),
       m_ivi_surface_id(ivi_surface_id),
       m_fullscreen(fullscreen),
@@ -185,10 +188,15 @@ WaylandWindow::WaylandWindow(const size_t index,
     m_wait_for_configure = false;
     // Geometry may have changed: refresh the mapping, resize in buffer px.
     DeclareSurfaceMapping();
-    m_backend->Resize(m_index, m_flutter_engine.get(), PhysWidth(),
-                      PhysHeight());
+    ResizeTarget();
   };
-  cfg.on_close = [this]() { HandleCompositorClose(m_index); };
+  cfg.on_close = [this]() {
+    if (m_view_id == 0) {
+      HandleCompositorClose(m_index);
+    } else {
+      CloseAddedView();
+    }
+  };
 
   auto& shell = m_display->ActiveShell();
   m_shell_surface = shell.CreateSurface(m_base_surface, cfg);
@@ -264,7 +272,19 @@ WaylandWindow::WaylandWindow(const size_t index,
   }
 
   DeclareSurfaceMapping();
-  m_backend->CreateSurface(m_index, m_base_surface, PhysWidth(), PhysHeight());
+  if (m_view_id == 0) {
+    m_backend->CreateSurface(m_index, m_base_surface, PhysWidth(),
+                             PhysHeight());
+  } else {
+    m_view_live = m_backend->CreateViewSurface(m_view_id, m_base_surface,
+                                               PhysWidth(), PhysHeight());
+    if (!m_view_live) {
+      ihs::log::error(
+          "({}) the backend cannot present view {} on a surface of its own; "
+          "it is left out",
+          m_index, m_view_id);
+    }
+  }
 
   // Register *after* initial geometry has settled so the event-thread
   // OnOutputResized path never observes a partially-constructed window.
@@ -285,6 +305,14 @@ WaylandWindow::~WaylandWindow() {
 
   if (m_base_frame_callback)
     wl_callback_destroy(m_base_frame_callback);
+
+  // An added view's EGL surface and wl_egl_window go before the wl_surface
+  // they wrap. The view is out of the engine by now (FlutterView removes it,
+  // or the engine is gone).
+  if (m_view_id != 0 && m_view_live && m_backend != nullptr) {
+    m_backend->DestroyViewSurface(m_view_id);
+    m_view_live = false;
+  }
 
   // The role (xdg_surface/toplevel, ivi_surface, ...) is destroyed by
   // m_shell_surface's destructor.
@@ -327,8 +355,9 @@ void WaylandWindow::DeclareSurfaceMapping() const {
     wl_proxy_marshal(m_viewport,
                      viewporter::client::wp_viewport_traits::Op::SetDestination,
                      m_geometry.width, m_geometry.height);
-    // Surface coordinates are the destination we just declared.
-    if (m_backend != nullptr) {
+    // Surface coordinates are the destination we just declared. Backend-wide
+    // state, so view 0's window only.
+    if (m_backend != nullptr && m_view_id == 0) {
       m_backend->SetSurfaceLogicalSize(m_geometry.width, m_geometry.height);
     }
   } else {
@@ -338,7 +367,7 @@ void WaylandWindow::DeclareSurfaceMapping() const {
     // On this path the compositor derives the surface size as buffer / scale,
     // so report that rather than m_geometry -- the two differ when m_scale is
     // fractional, which is exactly why the viewport path is preferred.
-    if (m_backend != nullptr) {
+    if (m_backend != nullptr && m_view_id == 0) {
       m_backend->SetSurfaceLogicalSize(PhysWidth() / scale,
                                        PhysHeight() / scale);
     }
@@ -366,10 +395,12 @@ void WaylandWindow::ApplyScale(const int32_t scale_120) {
 
   DeclareSurfaceMapping();
   if (m_flutter_engine) {
-    m_backend->Resize(m_index, m_flutter_engine.get(), PhysWidth(),
-                      PhysHeight());
-    m_flutter_engine->SetPixelRatio(m_pixel_ratio * m_scale);
-    m_flutter_engine->SetPointerScale(m_scale);
+    // An added view's ratio travels with its size, in ResizeTarget.
+    ResizeTarget();
+    if (m_view_id == 0) {
+      m_flutter_engine->SetPixelRatio(m_pixel_ratio * m_scale);
+    }
+    m_flutter_engine->SetPointerScale(m_scale, m_view_id);
   }
   if (m_view != nullptr) {
     m_view->UpdateDisplayMetadata();
@@ -459,7 +490,7 @@ void WaylandWindow::OnOutputResized(const size_t output_index,
   m_geometry.width = target_w;
   m_geometry.height = target_h;
   DeclareSurfaceMapping();
-  m_backend->Resize(m_index, m_flutter_engine.get(), PhysWidth(), PhysHeight());
+  ResizeTarget();
 }
 
 bool WaylandWindow::ActivateSystemCursor(int32_t device,
@@ -469,6 +500,29 @@ bool WaylandWindow::ActivateSystemCursor(int32_t device,
 
 void WaylandWindow::SetEngine(const std::shared_ptr<Engine>& engine) {
   m_flutter_engine = engine;
+  if (m_flutter_engine && m_view_id != 0) {
+    // An added view joins the running engine at its settled size. The engine
+    // must be running: AddView is refused before Engine::Run.
+    if (!m_view_live) {
+      return;
+    }
+    m_flutter_engine->SetPointerScale(m_scale, m_view_id);
+    const auto result = m_flutter_engine->AddView(
+        m_view_id, static_cast<size_t>(PhysWidth()),
+        static_cast<size_t>(PhysHeight()), PixelRatio(),
+        homescreen::DisplayIdForView(m_view_id));
+    ihs::log::info(
+        "({}) AddView id={} {}x{} pixel_ratio={} display={} result={}", m_index,
+        m_view_id, PhysWidth(), PhysHeight(), PixelRatio(),
+        homescreen::DisplayIdForView(m_view_id), static_cast<int>(result));
+    if (result == kSuccess) {
+      m_view_added.store(true, std::memory_order_release);
+    } else {
+      m_backend->DestroyViewSurface(m_view_id);
+      m_view_live = false;
+    }
+    return;
+  }
   if (m_flutter_engine) {
     // Flutter window metrics are physical (buffer) pixels.
     auto result = m_flutter_engine->SetWindowSize(
@@ -510,6 +564,55 @@ WaylandWindow::window_type WaylandWindow::get_window_type(
     return WINDOW_PANEL_RIGHT;
   }
   return WINDOW_NORMAL;
+}
+
+void WaylandWindow::ResizeTarget() {
+  if (m_view_id == 0) {
+    m_backend->Resize(m_index, m_flutter_engine.get(), PhysWidth(),
+                      PhysHeight());
+    return;
+  }
+  if (!m_view_live) {
+    return;
+  }
+  m_backend->ResizeView(m_view_id, PhysWidth(), PhysHeight());
+  if (m_flutter_engine && m_view_added.load(std::memory_order_acquire)) {
+    const auto result = m_flutter_engine->SetViewSize(
+        m_view_id, static_cast<size_t>(PhysWidth()),
+        static_cast<size_t>(PhysHeight()), PixelRatio(),
+        homescreen::DisplayIdForView(m_view_id));
+    if (result != kSuccess && result != kInternalInconsistency) {
+      ihs::log::error("({}) SetViewSize for view {} failed: {}", m_index,
+                      m_view_id, static_cast<int>(result));
+    }
+  }
+}
+
+void WaylandWindow::CloseAddedView() {
+  if (!m_view_live) {
+    return;
+  }
+  ihs::log::info("({}) compositor closed the window of view {}; removing it",
+                 m_index, m_view_id);
+  LeaveEngine();
+  // Unmap: no buffer is attached from here on.
+  wl_surface_attach(m_base_surface, nullptr, 0, 0);
+  wl_surface_commit(m_base_surface);
+}
+
+void WaylandWindow::LeaveEngine() {
+  if (m_view_id == 0 || !m_view_live) {
+    return;
+  }
+  // Input first: nothing may be routed to the view once it is gone.
+  if (m_display) {
+    m_display->ForgetSurface(m_base_surface);
+  }
+  if (m_flutter_engine && m_view_added.exchange(false)) {
+    (void)m_flutter_engine->RemoveView(m_view_id);
+  }
+  m_backend->DestroyViewSurface(m_view_id);
+  m_view_live = false;
 }
 
 void WaylandWindow::HandleCompositorClose(const size_t index) {

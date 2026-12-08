@@ -163,6 +163,14 @@ class FlutterView {
   // for any other output.
   void OnAdditionalOutputChanged(std::string_view output_name) const;
 
+  // Wayland: match [[view.output]] entries 2..N against the live wl_outputs
+  // again after one came, went or changed. An entry whose output appeared
+  // gets its window and view; one whose output went (or that now matches a
+  // different one) loses them, and moves when it matches elsewhere (#963).
+  // Must not run inside Wayland dispatch: making a window waits for its
+  // configure. A no-op elsewhere.
+  void SyncAddedViews();
+
   void UpdateDisplayMetadata() const;
 
   /**
@@ -320,6 +328,22 @@ class FlutterView {
   // Tells the engine about every display it draws to: @p primary, view 0's,
   // then one per additional output, each under DisplayIdForView.
   void NotifyDisplays(FlutterEngineDisplay primary) const;
+
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  // [[view.output]] entry 2..N: view 1..N of this engine, with a window of
+  // its own while its output is there (#963).
+  struct AddedView {
+    int64_t view_id = 0;
+    uint32_t surface_id = 0;  // ivi surface id; 0 without one
+    bool usable = true;       // false: its surface id collides
+    uint64_t output = 0;      // OutputInfo::handle its window is on
+    std::shared_ptr<WaylandWindow> window;
+  };
+  void InitAddedViews();
+  bool CreateAddedWindow(Display& wl, AddedView& view, uint64_t output);
+  void JoinAddedView(Display& wl, const AddedView& view) const;
+  static void DropAddedView(AddedView& view);
+#endif
   // With [view] reference_dpi and no pixel_ratio: the output's pixel density
   // over reference_dpi, from the physical size the backend reports.
   void ResolveAutoPixelRatio();
@@ -470,6 +494,11 @@ class FlutterView {
   // Default-null on non-Wayland backends (only assigned under the
   // BUILD_BACKEND_WAYLAND_* gate in flutter_view.cc::Initialize).
   std::shared_ptr<WaylandWindow> m_wayland_window;
+  // [[view.output]] entries 2..N, views 1..N (#963). After m_wayland_window,
+  // so their windows go first.
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  std::vector<AddedView> m_added_views;
+#endif
   std::shared_ptr<Engine> m_flutter_engine;
 #if BUILD_ACCESSIBILITY
   std::shared_ptr<AccessibilityTree> m_accessibility_tree;
