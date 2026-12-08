@@ -2668,7 +2668,8 @@ bool WaylandVulkanBackend::PresentLayersImpl(const FlutterLayer** layers,
     ok = CompositeLayersBlend(cmd, layers, count,
                               swapchain_image_views_[image_index],
                               swapchain_extent_.width, swapchain_extent_.height,
-                              m_compositor_current_frame_);
+                              m_compositor_current_frame_, *layer_compositor_,
+                              *presentation_, /*primary=*/true);
 
 #if BUILD_HUD
     // Image is already in GENERAL; the HUD leaves it there.
@@ -3171,13 +3172,17 @@ void WaylandVulkanBackend::PublishReleaseFences(const int release_fd) {
   frame_pv_surfaces_.clear();
 }
 
-bool WaylandVulkanBackend::CompositeLayersBlend(VkCommandBuffer cmd,
-                                                const FlutterLayer** layers,
-                                                size_t count,
-                                                VkImageView target_view,
-                                                uint32_t width,
-                                                uint32_t height,
-                                                uint64_t frame) {
+bool WaylandVulkanBackend::CompositeLayersBlend(
+    VkCommandBuffer cmd,
+    const FlutterLayer** layers,
+    size_t count,
+    VkImageView target_view,
+    uint32_t width,
+    uint32_t height,
+    uint64_t frame,
+    wl_vulkan::LayerCompositor& comp,
+    PresentationTracker& tracker,
+    const bool primary) {
   struct Draw {
     VkImage src;
     VkFormat format;
@@ -3349,11 +3354,11 @@ bool WaylandVulkanBackend::CompositeLayersBlend(VkCommandBuffer cmd,
         if (!img.top_first) {
           place.uv = FlipRows(place.uv);
         }
-        presentation_->Note(surface->GetPresentationSink(), img.frame,
-                            /*zero_copy=*/false);
+        tracker.Note(surface->GetPresentationSink(), img.frame,
+                     /*zero_copy=*/false);
         // The views' newest frames are taken now; this is the latch they aim
-        // at.
-        if (vsync_ != nullptr) {
+        // at. View 0's present only: its surface paces the producers.
+        if (vsync_ != nullptr && primary) {
           vsync_->NoteLatch();
         }
         auto src = reinterpret_cast<VkImage>(img.image);
@@ -3420,13 +3425,13 @@ bool WaylandVulkanBackend::CompositeLayersBlend(VkCommandBuffer cmd,
   // on failure (e.g. framebuffer creation) recording them would emit commands
   // outside a render pass and produce an invalid command buffer. Phase 3 below
   // still runs so the backing stores are restored regardless.
-  if (layer_compositor_->BeginFrame(cmd, target_view, width, height, frame)) {
+  if (comp.BeginFrame(cmd, target_view, width, height, frame)) {
     for (const Draw& dr : draws) {
-      layer_compositor_->DrawLayer(
-          cmd, dr.src, dr.format, dr.ycbcr_model, dr.ycbcr_range, dr.dx, dr.dy,
-          dr.dw, dr.dh, dr.uv, dr.opaque, dr.alpha,
-          dr.rounded ? &*dr.rounded : nullptr, dr.quad ? &*dr.quad : nullptr,
-          dr.shapes ? &*dr.shapes : nullptr);
+      comp.DrawLayer(cmd, dr.src, dr.format, dr.ycbcr_model, dr.ycbcr_range,
+                     dr.dx, dr.dy, dr.dw, dr.dh, dr.uv, dr.opaque, dr.alpha,
+                     dr.rounded ? &*dr.rounded : nullptr,
+                     dr.quad ? &*dr.quad : nullptr,
+                     dr.shapes ? &*dr.shapes : nullptr);
     }
     wl_vulkan::LayerCompositor::EndFrame(cmd);
   } else {
@@ -3764,7 +3769,8 @@ bool WaylandVulkanBackend::PresentLayersDmabuf(const FlutterLayer** layers,
     // Correct src-over alpha compositing (a platform view under a transparent
     // Flutter overlay blends instead of being overwritten to black).
     ok = CompositeLayersBlend(cmd, layers, count, slot.image->view(), w, h,
-                              dmabuf_frame_);
+                              dmabuf_frame_, *layer_compositor_, *presentation_,
+                              /*primary=*/true);
     slot.layout = VK_IMAGE_LAYOUT_GENERAL;  // render pass finalLayout
   } else {
     // Fallback: overwrite blits. Correct only when layers don't overlap; a

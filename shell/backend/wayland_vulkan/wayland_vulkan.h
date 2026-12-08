@@ -578,13 +578,19 @@ class WaylandVulkanBackend final : public Backend {
   /// view).
   /// @p frame drives layer_compositor_'s per-frame resource recycling. Returns
   /// the per-view OnPresent success.
+  // @p comp draws into @p target_view; platform-view frames are noted in
+  // @p tracker. @p primary: view 0's present, whose surface paces the
+  // producers' latch.
   bool CompositeLayersBlend(VkCommandBuffer cmd,
                             const FlutterLayer** layers,
                             size_t count,
                             VkImageView target_view,
                             uint32_t width,
                             uint32_t height,
-                            uint64_t frame);
+                            uint64_t frame,
+                            wl_vulkan::LayerCompositor& comp,
+                            PresentationTracker& tracker,
+                            bool primary);
 
   /// Explicit-sync acquire: a platform-view producer may hand over a sync_file
   /// that signals when its render/copy completed. Import it into a binary
@@ -792,8 +798,9 @@ class WaylandVulkanBackend final : public Backend {
   // raster thread at the first present after creation or a resize, and
   // presents in MAILBOX (else IMMEDIATE) so a present never waits on this
   // surface's frame callback: view 0's surface paces the engine, and a hidden
-  // added view must not stall it. Backing stores are blitted in; platform
-  // views stay in view 0 (#965).
+  // added view must not stall it. Backing stores are blitted in; a frame
+  // with a platform view is blended through a LayerCompositor of its own
+  // instead (#965).
   struct ViewTarget {
     wl_surface* window{nullptr};  // the window's surface; it outlives this
     VkSurfaceKHR surface{VK_NULL_HANDLE};
@@ -808,6 +815,21 @@ class WaylandVulkanBackend final : public Backend {
     std::vector<FrameSlot> slots;
     std::vector<VkSemaphore> render_finished;  // per image, as for view 0
     uint64_t frame{0};
+    // For blending platform views (#965): the images' format and a view of
+    // each, when the surface takes color attachments, and a compositor built
+    // at the first frame with a platform view in it.
+    VkFormat format{VK_FORMAT_UNDEFINED};
+    std::vector<VkImageView> views;
+    std::unique_ptr<wl_vulkan::LayerCompositor> compositor;
+    bool compositor_failed{false};
+    // Platform-view producers' acquire semaphores, per slot, freed once the
+    // slot's fence says the submit that waited them is done.
+    std::vector<std::vector<VkSemaphore>> slot_waits;
+    // Platform-view frames drawn here, reported at the present: there is no
+    // presentation feedback for an added view's surface.
+    std::shared_ptr<PresentationTracker> presentation{
+        std::make_shared<PresentationTracker>()};
+    uint64_t presentation_serial{0};
   };
   // Held across an added view's present (raster thread) and while one is
   // created, resized or destroyed (platform thread).

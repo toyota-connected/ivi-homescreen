@@ -388,9 +388,14 @@ through `PresentLayersImpl` exactly as before.
 - **Building.** The swapchain is built on the raster thread at the first
   present after the view is created or resized, and freed (after a queue
   idle) when the view goes.
-- **Content.** Backing stores are blitted in. Platform views are drawn in
-  view 0 only (#965), and the dma-buf present path (`IVI_VK_DMABUF`) is view
-  0's only.
+- **Content.** Backing stores are blitted in. A frame with a platform view
+  is blended instead, as view 0's is, by a `LayerCompositor` of the view's own
+  built at its first such frame (#965, ABI 1.29); for that the swapchain
+  images are color attachments too, when the surface allows. The producers'
+  acquire fences and release fence ride the view's submit, and its frames are
+  reported presented at the view's present (the surface has no
+  `wp_presentation` feedback). The dma-buf present path (`IVI_VK_DMABUF`) is
+  view 0's only.
 
 ## Architectural notes
 
