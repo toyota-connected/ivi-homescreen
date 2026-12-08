@@ -122,15 +122,15 @@ class App::OutputWatch final : public homescreen::IOutputListener {
 
   void OnOutputAdded(const homescreen::OutputInfo& output) override {
     app_->OnDisplayOutputsChanged(display_, homescreen::OutputEvent::kAdded,
-                                  output.name);
+                                  output);
   }
-  void OnOutputRemoved(const std::string_view name) override {
+  void OnOutputRemoved(const homescreen::OutputInfo& output) override {
     app_->OnDisplayOutputsChanged(display_, homescreen::OutputEvent::kRemoved,
-                                  name);
+                                  output);
   }
   void OnOutputChanged(const homescreen::OutputInfo& output) override {
     app_->OnDisplayOutputsChanged(display_, homescreen::OutputEvent::kChanged,
-                                  output.name);
+                                  output);
   }
 
  private:
@@ -551,7 +551,9 @@ void App::ApplyOnDisconnect(FlutterView* view) {
 
 void App::OnDisplayOutputsChanged(IDisplay* display,
                                   const homescreen::OutputEvent event,
-                                  const std::string_view output_name) {
+                                  const homescreen::OutputInfo& output) {
+  const std::string_view output_name = output.name;
+  const homescreen::OutputRef changed{output.name, output.handle};
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
   const auto family = dynamic_cast<Display*>(display) != nullptr
                           ? homescreen::BackendFamily::kWayland
@@ -586,13 +588,12 @@ void App::OnDisplayOutputsChanged(IDisplay* display,
     if (event != homescreen::OutputEvent::kRemoved) {
       view->OnAdditionalOutputChanged(output_name);
     }
-    const std::optional<std::string> current = view->BoundOutput();
+    const std::optional<homescreen::OutputRef> current = view->BoundOutputRef();
     const homescreen::OutputResolution wanted =
         homescreen::OutputManager::ResolveForViewDetailed(view->GetConfig(),
                                                           display, family);
     const homescreen::OutputTransition transition =
-        homescreen::ClassifyOutputTransition(current, wanted, event,
-                                             output_name);
+        homescreen::ClassifyOutputTransition(current, wanted, event, changed);
     if (transition == homescreen::OutputTransition::kNone) {
       continue;
     }
@@ -634,7 +635,8 @@ void App::OnDisplayOutputsChanged(IDisplay* display,
     // that itself rather than being announced for in advance.
     ihs::log::info("[App] output '{}' {}: view {} {} (on '{}', wants '{}')",
                    output_name, EventName(event), view->GetIndex(), what,
-                   current.value_or("-"), wanted.bound() ? wanted.name : "-");
+                   current ? current->name : "-",
+                   wanted.bound() ? wanted.name : "-");
 
     // The engine was last told this view's display metadata for the output it
     // started on, so re-send it where the transition changes which output that

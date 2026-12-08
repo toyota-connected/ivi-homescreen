@@ -102,7 +102,10 @@ currently-connected outputs, runs the view's `[view.output]` constraint through
 - **`DiffOutputs` / `ClassifyOutputTransition`**
   ([output.{h,cc}](output.h)) — pure functions that turn two enumerations into
   a list of changes, and a change + view state into an `OutputTransition`
-  (`kNone` / `kMoved` / `kAppeared` / `kLost` / `kReconfigured`).
+  (`kNone` / `kMoved` / `kAppeared` / `kLost` / `kReconfigured`).  Outputs
+  are compared with `SameOutput`: by handle when both sides carry one, since
+  a Wayland output's name is empty when the `wl_output` is older than v4 or
+  the client's libwayland is older than 1.20 (#974).
 - **`ProbeConnectorInfo`** ([connector_edid.{h,cc}](connector_edid.h)) —
   reads and parses a connector's EDID. Returns nullopt when the connector has
   no EDID (ordinary on embedded DSI panels).

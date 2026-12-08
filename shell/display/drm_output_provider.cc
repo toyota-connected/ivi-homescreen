@@ -208,7 +208,7 @@ void DrmOutputProvider::RescanAndNotify() {
   for (const auto& c : changes) {
     switch (c.event) {
       case OutputEvent::kRemoved:
-        listener_->OnOutputRemoved(c.output.name);
+        listener_->OnOutputRemoved(c.output);
         break;
       case OutputEvent::kAdded:
         listener_->OnOutputAdded(c.output);

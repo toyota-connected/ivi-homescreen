@@ -31,7 +31,8 @@ class IOutputListener {
   virtual ~IOutputListener() = default;
 
   virtual void OnOutputAdded(const OutputInfo& output) = 0;
-  virtual void OnOutputRemoved(std::string_view name) = 0;
+  // @p output is the output's last state; it is gone from the live set.
+  virtual void OnOutputRemoved(const OutputInfo& output) = 0;
   virtual void OnOutputChanged(const OutputInfo& output) = 0;  // mode/EDID
 };
 

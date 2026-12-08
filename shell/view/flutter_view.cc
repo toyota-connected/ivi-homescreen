@@ -235,31 +235,45 @@ FlutterView::FlutterView(Configuration::Config config,
   // in too; their IDisplay is not a wayland Display, so the cast is null and we
   // skip (those backends render without a WaylandWindow).
   if (auto* wl = dynamic_cast<Display*>(display.get())) {
-    // Pin the view to a physical output by name when [view.output] names one:
+    // Pin the view to a physical output when [view.output] names one:
     // OutputManager applies the view's OutputMatch through the Display's
-    // IOutputProvider (the same resolver the DRM path uses for connectors) and
-    // returns the wl_output name, which maps back to the index a WaylandWindow
-    // targets. Fall back to the explicit wl_output_index when no [view.output]
-    // constraint is set or the named output is not live -- preserving
+    // IOutputProvider (the same resolver the DRM path uses for connectors),
+    // and the matched output's handle maps back to the index a WaylandWindow
+    // targets.  By handle, not by name: a compositor whose wl_output is older
+    // than v4, or a client built against libwayland older than 1.20, sees no
+    // names, and the first output would match whatever was asked (#974).
+    // Fall back to the explicit wl_output_index when no [view.output]
+    // constraint is set or nothing live satisfies it -- preserving
     // single-output behavior.
     uint32_t wl_output_index = m_config.view.wl_output_index.value_or(0);
-    if (const auto resolved = homescreen::OutputManager::ResolveForView(
-            m_config, display.get(), homescreen::BackendFamily::kWayland)) {
-      if (const auto idx = wl->WlOutputIndexForName(*resolved)) {
+    const auto resolved = homescreen::OutputManager::ResolveForViewDetailed(
+        m_config, display.get(), homescreen::BackendFamily::kWayland);
+    if (resolved.bound()) {
+      if (const auto idx = wl->WlOutputIndexForHandle(resolved.handle)) {
         wl_output_index = *idx;
+        ihs::log::info("[FlutterView] view {} bound to wl_output {} ('{}')",
+                       m_index, wl_output_index, resolved.name);
       } else {
         ihs::log::warn(
             "[FlutterView] resolved wl_output '{}' is not live; using "
             "wl_output_index {}",
-            *resolved, wl_output_index);
+            resolved.name, wl_output_index);
       }
+    } else if (resolved.status ==
+               homescreen::OutputResolution::Status::kUnresolved) {
+      const auto& match = m_config.view.output;
+      ihs::log::warn(
+          "[FlutterView] no connected output satisfies view {}'s match "
+          "(output_id='{}' wl_name='{}' index={}); using wl_output_index {}",
+          m_index, match.output_id.value_or("-"), match.wl_name.value_or("-"),
+          match.index ? std::to_string(*match.index) : "-", wl_output_index);
     }
     // Record the output the view actually landed on, by index rather than by
     // what the config asked for. Those differ in two ordinary cases: no
     // [view.output] at all, and a named output that is not live -- in both the
     // view still sits on some real output, and a listener that cannot name it
     // cannot tell that a mode change underneath it matters.
-    m_wayland_bound_output = wl->WlOutputNameForIndex(wl_output_index);
+    m_wayland_bound_output = wl->WlOutputRefForIndex(wl_output_index);
 
     m_wayland_window = std::make_shared<WaylandWindow>(
         m_index, std::dynamic_pointer_cast<Display>(display),
@@ -647,13 +661,20 @@ Display* FlutterView::GetDisplay() const {
 #endif
 
 std::optional<std::string> FlutterView::BoundOutput() const {
+  if (auto ref = BoundOutputRef()) {
+    return std::move(ref->name);
+  }
+  return std::nullopt;
+}
+
+std::optional<homescreen::OutputRef> FlutterView::BoundOutputRef() const {
   // Ask the backend first: it is the only party that knows which output was
   // actually programmed, including the connector it picked on its own when no
   // [view.output] constraint applied. Only the Wayland backends have nothing
   // to say here, and for those the view recorded its own placement.
   if (m_backend) {
     if (auto name = m_backend->BoundOutputName()) {
-      return name;
+      return homescreen::OutputRef{std::move(*name), 0};
     }
   }
   return m_wayland_bound_output;

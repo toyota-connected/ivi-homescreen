@@ -25,6 +25,7 @@
 
 #include "configuration/configuration.h"
 #include "display/idisplay.h"
+#include "display/output.h"
 #include "flutter/fml/macros.h"
 #include "flutter_desktop_view_controller_state.h"
 #include "view/display_metadata.h"
@@ -198,6 +199,14 @@ class FlutterView {
    * internal
    */
   [[nodiscard]] std::optional<std::string> BoundOutput() const;
+
+  /**
+   * @brief As BoundOutput(), with the output's handle where the view knows it.
+   *
+   * A Wayland output's name can be empty, so App compares outputs by this.
+   * The DRM backends report a connector name only (handle 0).
+   */
+  [[nodiscard]] std::optional<homescreen::OutputRef> BoundOutputRef() const;
 
   /**
    * @brief The engine's platform view registry, or nullptr before Initialize().
@@ -522,13 +531,13 @@ class FlutterView {
 
   uint64_t m_pointer_events{};
 
-  // The Wayland output this view was placed on, by name -- taken from the
+  // The Wayland output this view was placed on, by name and handle -- from the
   // index actually used, so it is set whether the placement came from
   // [view.output], from wl_output_index, or from the default. The DRM side is
   // not mirrored here: DrmBackend knows which connector it programmed, so
   // BoundOutput() asks it rather than keeping a second copy that could
   // disagree.
-  std::optional<std::string> m_wayland_bound_output;
+  std::optional<homescreen::OutputRef> m_wayland_bound_output;
 
   // Parked: the view's output went away and its platform views were told to
   // stop producing. Not a teardown -- the engine and surface are untouched.

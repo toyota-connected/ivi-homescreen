@@ -209,19 +209,27 @@ std::vector<OutputChange> DiffOutputs(const std::vector<OutputInfo>& before,
   return out;
 }
 
+bool SameOutput(const OutputRef& a, const OutputRef& b) {
+  if (a.handle != 0 && b.handle != 0) {
+    return a.handle == b.handle;
+  }
+  return a.name == b.name;
+}
+
 OutputTransition ClassifyOutputTransition(
-    const std::optional<std::string>& current,
+    const std::optional<OutputRef>& current,
     const OutputResolution& wanted,
     const OutputEvent event,
-    const std::string_view changed) {
+    const OutputRef& changed) {
   const bool on_the_changed_output = event == OutputEvent::kChanged &&
-                                     current.has_value() && changed == *current;
+                                     current.has_value() &&
+                                     SameOutput(changed, *current);
 
   if (wanted.bound()) {
     if (!current.has_value()) {
       return OutputTransition::kAppeared;
     }
-    if (*current != wanted.name) {
+    if (!SameOutput(*current, OutputRef{wanted.name, wanted.handle})) {
       return OutputTransition::kMoved;
     }
     // Where it belongs. Still worth a notification if that output was itself

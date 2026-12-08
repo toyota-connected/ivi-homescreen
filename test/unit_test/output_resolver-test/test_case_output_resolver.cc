@@ -30,6 +30,7 @@ using homescreen::OutputChange;
 using homescreen::OutputEvent;
 using homescreen::OutputInfo;
 using homescreen::OutputMatch;
+using homescreen::OutputRef;
 using homescreen::OutputResolution;
 using homescreen::OutputTransition;
 using homescreen::ResolveOutput;
@@ -337,8 +338,11 @@ TEST(OutputResolver, DetailedResultSeparatesUnconstrainedFromUnresolved) {
 
 namespace {
 
-OutputResolution Bound(std::string name) {
-  return {OutputResolution::Status::kBound, std::move(name)};
+OutputResolution Bound(std::string name, const uint64_t handle = 0) {
+  return {OutputResolution::Status::kBound, std::move(name), handle};
+}
+OutputRef Out(std::string name, const uint64_t handle = 0) {
+  return {std::move(name), handle};
 }
 OutputResolution Unconstrained() {
   return {OutputResolution::Status::kUnconstrained, {}};
@@ -351,66 +355,93 @@ OutputResolution Unresolved() {
 
 TEST(OutputTransitions, StayingPutIsNotAnEvent) {
   // The common case by far: something changed elsewhere on the display.
-  EXPECT_EQ(
-      ClassifyOutputTransition(std::optional<std::string>{"DSI-1"},
-                               Bound("DSI-1"), OutputEvent::kAdded, "HDMI-A-1"),
-      OutputTransition::kNone);
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Bound("DSI-1"),
+                                     OutputEvent::kAdded, Out("HDMI-A-1")),
+            OutputTransition::kNone);
 }
 
 TEST(OutputTransitions, ConstraintNowResolvesElsewhere) {
-  EXPECT_EQ(
-      ClassifyOutputTransition(std::optional<std::string>{"HDMI-A-1"},
-                               Bound("DSI-1"), OutputEvent::kAdded, "DSI-1"),
-      OutputTransition::kMoved);
+  EXPECT_EQ(ClassifyOutputTransition(Out("HDMI-A-1"), Bound("DSI-1"),
+                                     OutputEvent::kAdded, Out("DSI-1")),
+            OutputTransition::kMoved);
 }
 
 TEST(OutputTransitions, AnUnboundViewGainsAnOutput) {
   EXPECT_EQ(ClassifyOutputTransition(std::nullopt, Bound("DSI-1"),
-                                     OutputEvent::kAdded, "DSI-1"),
+                                     OutputEvent::kAdded, Out("DSI-1")),
             OutputTransition::kAppeared);
 }
 
 TEST(OutputTransitions, AConstraintThatStopsResolvingLosesTheOutput) {
-  EXPECT_EQ(
-      ClassifyOutputTransition(std::optional<std::string>{"HDMI-A-1"},
-                               Unresolved(), OutputEvent::kRemoved, "HDMI-A-1"),
-      OutputTransition::kLost);
+  EXPECT_EQ(ClassifyOutputTransition(Out("HDMI-A-1"), Unresolved(),
+                                     OutputEvent::kRemoved, Out("HDMI-A-1")),
+            OutputTransition::kLost);
 }
 
 TEST(OutputTransitions, AnUnconstrainedViewIsNeverLost) {
   // No constraint means the backend's own pick stands, and re-resolving says
   // nothing about it -- reporting "lost" here would park a view that is still
   // perfectly placed.
-  EXPECT_EQ(ClassifyOutputTransition(std::optional<std::string>{"DSI-1"},
-                                     Unconstrained(), OutputEvent::kRemoved,
-                                     "HDMI-A-1"),
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Unconstrained(),
+                                     OutputEvent::kRemoved, Out("HDMI-A-1")),
             OutputTransition::kNone);
 }
 
 TEST(OutputTransitions, ReconfiguringTheViewsOwnOutputCounts) {
-  EXPECT_EQ(
-      ClassifyOutputTransition(std::optional<std::string>{"DSI-1"},
-                               Bound("DSI-1"), OutputEvent::kChanged, "DSI-1"),
-      OutputTransition::kReconfigured);
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Bound("DSI-1"),
+                                     OutputEvent::kChanged, Out("DSI-1")),
+            OutputTransition::kReconfigured);
   // ... and an unconstrained view on that output is equally affected: its mode
   // may have changed underneath it.
-  EXPECT_EQ(
-      ClassifyOutputTransition(std::optional<std::string>{"DSI-1"},
-                               Unconstrained(), OutputEvent::kChanged, "DSI-1"),
-      OutputTransition::kReconfigured);
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Unconstrained(),
+                                     OutputEvent::kChanged, Out("DSI-1")),
+            OutputTransition::kReconfigured);
 }
 
 TEST(OutputTransitions, ReconfiguringSomeOtherOutputDoesNot) {
-  EXPECT_EQ(ClassifyOutputTransition(std::optional<std::string>{"DSI-1"},
-                                     Bound("DSI-1"), OutputEvent::kChanged,
-                                     "HDMI-A-1"),
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Bound("DSI-1"),
+                                     OutputEvent::kChanged, Out("HDMI-A-1")),
             OutputTransition::kNone);
 }
 
 TEST(OutputTransitions, AViewWithNoBindingAndNoConstraintHasNothingToDo) {
   EXPECT_EQ(ClassifyOutputTransition(std::nullopt, Unconstrained(),
-                                     OutputEvent::kChanged, "DSI-1"),
+                                     OutputEvent::kChanged, Out("DSI-1")),
             OutputTransition::kNone);
+}
+
+TEST(OutputTransitions, NamelessOutputsAreToldApartByHandle) {
+  // A compositor whose wl_output is older than v4 sends no names (#974).  By
+  // name the view would already be where it belongs, and a mode change on
+  // either output would look like its own.
+  EXPECT_EQ(ClassifyOutputTransition(Out("", 0xA), Bound("", 0xB),
+                                     OutputEvent::kAdded, Out("", 0xB)),
+            OutputTransition::kMoved);
+  EXPECT_EQ(ClassifyOutputTransition(Out("", 0xA), Bound("", 0xA),
+                                     OutputEvent::kChanged, Out("", 0xB)),
+            OutputTransition::kNone);
+  EXPECT_EQ(ClassifyOutputTransition(Out("", 0xA), Unconstrained(),
+                                     OutputEvent::kChanged, Out("", 0xA)),
+            OutputTransition::kReconfigured);
+}
+
+TEST(OutputTransitions, AViewWithoutAHandleIsComparedByName) {
+  // The DRM backends report their connector by name only.
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Bound("DSI-1", 42),
+                                     OutputEvent::kChanged, Out("DSI-1", 42)),
+            OutputTransition::kReconfigured);
+  EXPECT_EQ(ClassifyOutputTransition(Out("DSI-1"), Bound("HDMI-A-1", 43),
+                                     OutputEvent::kAdded, Out("HDMI-A-1", 43)),
+            OutputTransition::kMoved);
+}
+
+TEST(SameOutput, HandlesDecideWhenBothHaveOne) {
+  EXPECT_TRUE(homescreen::SameOutput(Out("", 1), Out("", 1)));
+  EXPECT_FALSE(homescreen::SameOutput(Out("", 1), Out("", 2)));
+  // Same handle, different names: a v4 name can arrive after the first done.
+  EXPECT_TRUE(homescreen::SameOutput(Out("DP-1", 1), Out("", 1)));
+  EXPECT_TRUE(homescreen::SameOutput(Out("DP-1"), Out("DP-1", 1)));
+  EXPECT_FALSE(homescreen::SameOutput(Out("DP-1"), Out("DP-2", 1)));
 }
 
 // ---------------------------------------------------------------------------

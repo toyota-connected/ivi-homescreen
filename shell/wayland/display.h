@@ -396,24 +396,9 @@ class Display : public IDisplay,
   }
 
   /**
-   * @brief Index in m_all_outputs of the wl_output with the given name
-   *
-   * Maps a wl_output name resolved by OutputManager::ResolveForView (the
-   * IOutputProvider match against [view.output]) back to the numeric index a
-   * WaylandWindow stores as m_output_index and GetWlOutput() takes. Returns
-   * nullopt when no live output carries that name.
-   *
-   * @param[in] name wl_output v4 name (OutputInfo::name)
-   * @return std::optional<uint32_t>
-   * @relation
-   * wayland, flutter
-   */
-  /**
    * @brief Name of the wl_output at @p index, as OutputInfo::name carries it.
    *
-   * The inverse of WlOutputIndexForName. A view records this so it knows which
-   * output it was actually placed on, including when it was placed by index
-   * rather than by name.
+   * Empty when the compositor sends no names (wl_output older than v4).
    */
   [[nodiscard]] std::optional<std::string> WlOutputNameForIndex(
       const uint32_t index) const {
@@ -441,12 +426,19 @@ class Display : public IDisplay,
     return std::nullopt;
   }
 
-  [[nodiscard]] std::optional<uint32_t> WlOutputIndexForName(
-      const std::string& name) const {
-    for (size_t i = 0; i < m_all_outputs.size(); ++i) {
-      if (m_all_outputs[i] && m_all_outputs[i]->name == name) {
-        return static_cast<uint32_t>(i);
-      }
+  /**
+   * @brief The wl_output at @p index, by name and handle.
+   *
+   * A view records this so it knows which output it was actually placed on,
+   * including when it was placed by index rather than by [view.output].
+   */
+  [[nodiscard]] std::optional<homescreen::OutputRef> WlOutputRefForIndex(
+      const uint32_t index) const {
+    if (index < m_all_outputs.size() && m_all_outputs[index] &&
+        m_all_outputs[index]->done) {
+      return homescreen::OutputRef{
+          m_all_outputs[index]->name,
+          reinterpret_cast<uint64_t>(m_all_outputs[index]->output)};
     }
     return std::nullopt;
   }
