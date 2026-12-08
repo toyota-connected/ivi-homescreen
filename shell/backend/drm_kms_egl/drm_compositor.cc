@@ -6227,6 +6227,16 @@ void DrmCompositor::UnregisterSurface(FlutterPlatformViewIdentifier id) {
   }
 }
 
+void DrmCompositor::CopySurfacesFrom(const DrmCompositor& other) {
+  if (&other == this) {
+    return;
+  }
+  std::scoped_lock lock(surfaces_mu_, other.surfaces_mu_);
+  for (const auto& [id, surface] : other.surfaces_) {
+    surfaces_.emplace(id, surface);
+  }
+}
+
 void DrmCompositor::ResizeSurface(FlutterPlatformViewIdentifier id,
                                   int32_t width,
                                   int32_t height) {

@@ -55,6 +55,9 @@ class Frame {
   void PresentTo(PlatformViewScene& scene) {
     scene.Presented(layers_.data(), layers_.size());
   }
+  void PresentTo(PlatformViewScene& scene, const int64_t view_id) {
+    scene.Presented(view_id, layers_.data(), layers_.size());
+  }
 
  private:
   FlutterLayer backing_store_{};
@@ -103,4 +106,64 @@ TEST(PlatformViewScene, NewViewsAreNotResumed) {
   // No platform views at all: every one there was leaves.
   Frame({}).PresentTo(scene);
   EXPECT_EQ(changes, (std::vector<Change>{{7, true}}));
+}
+
+TEST(PlatformViewScene, AViewShownInAnyFlutterViewIsInTheScene) {
+  // One engine, a Flutter view per output (#965): each has its own frames.
+  std::vector<Change> changes;
+  PlatformViewScene scene([&](const int64_t id, const bool suspended) {
+    changes.emplace_back(id, suspended);
+  });
+  Frame({1}).PresentTo(scene, 0);
+  Frame({2}).PresentTo(scene, 1);
+  // View 0's next frame has no 2 in it; view 1 still shows it.
+  Frame({1}).PresentTo(scene, 0);
+  EXPECT_TRUE(changes.empty());
+  EXPECT_FALSE(scene.Suspended(2));
+
+  // 1 moves from view 1 to view 0, which the engine presents first: never
+  // out of the scene.
+  Frame({1}).PresentTo(scene, 0);
+  Frame({2}).PresentTo(scene, 1);
+  EXPECT_TRUE(changes.empty());
+
+  // 2 leaves view 1, the only one showing it.
+  Frame({}).PresentTo(scene, 1);
+  EXPECT_EQ(changes, (std::vector<Change>{{2, true}}));
+  EXPECT_TRUE(scene.Suspended(2));
+}
+
+TEST(PlatformViewScene, AMoveToALaterViewIsUndoneInTheSameTurn) {
+  // View 0's frame comes first, so a platform view moving to view 1 leaves
+  // the scene for the moment between the two. The scene says so; FlutterView
+  // delivers the state current when its task runs, which is "in" (#965).
+  std::vector<Change> changes;
+  PlatformViewScene scene([&](const int64_t id, const bool suspended) {
+    changes.emplace_back(id, suspended);
+  });
+  Frame({1}).PresentTo(scene, 0);
+  Frame({}).PresentTo(scene, 1);
+  Frame({}).PresentTo(scene, 0);
+  Frame({1}).PresentTo(scene, 1);
+  EXPECT_EQ(changes, (std::vector<Change>{{1, true}, {1, false}}));
+  EXPECT_FALSE(scene.Suspended(1));
+}
+
+TEST(PlatformViewScene, ForgettingAFlutterViewSuspendsWhatOnlyItShowed) {
+  std::vector<Change> changes;
+  PlatformViewScene scene([&](const int64_t id, const bool suspended) {
+    changes.emplace_back(id, suspended);
+  });
+  Frame({1}).PresentTo(scene, 0);
+  Frame({1, 2}).PresentTo(scene, 1);
+  scene.ForgetView(1);
+  EXPECT_EQ(changes, (std::vector<Change>{{2, true}}));
+  EXPECT_FALSE(scene.Suspended(1));
+  // Unknown or already forgotten: nothing.
+  scene.ForgetView(1);
+  scene.ForgetView(9);
+  EXPECT_EQ(changes.size(), 1u);
+  // The view comes back with its output, showing 2 again.
+  Frame({2}).PresentTo(scene, 1);
+  EXPECT_EQ(changes, (std::vector<Change>{{2, true}, {2, false}}));
 }

@@ -30,6 +30,10 @@
 #   STARTUP_GRACE  seconds before liveness   (default 3)
 #   MIN_COMMITS    commits each surface must make (default 10)
 #   KEEP_LOG       1 = keep the logs and say where (default 0)
+#   MULTI_VIEW_PV_PRODUCER
+#                  a built pv_bench producer (test/integration/pv_bench); the
+#                  app then shows its platform view in view 1, and the harness
+#                  asserts the producer's frames are reported presented (#965)
 #   CYCLE_MS       with --hotplug: headless-2 is unplugged this long after
 #                  weston starts and plugged back in as long after (default 3000)
 #
@@ -272,7 +276,27 @@ if [ "$HOTPLUG" = "1" ]; then
   fi
 fi
 
-# 6. No errors.
+# 6. With a producer: the platform view is in view 1 and its frames are
+# reported presented (the producer logs both rates once a second). The best
+# second, not the last: with --hotplug the returning window maps over view 0
+# (see above), and the engine then draws at the app's own 10 Hz tick.
+if [ -n "${MULTI_VIEW_PV_PRODUCER:-}" ]; then
+  if grep -aq "multi_view_test platform view in view 1" "$LOG"; then
+    rate=$(grep -aoE "[0-9.]+ presented/s" "$LOG" | cut -d' ' -f1 \
+           | sort -n | tail -1)
+    if awk -v r="${rate:-0}" 'BEGIN { exit !(r >= 10) }'; then
+      note "platform view in view 1: ${rate} presented/s"
+    else
+      echo "FAIL: the platform view in view 1 reported ${rate:-no} presented/s" >&2
+      fail=1
+    fi
+  else
+    echo "FAIL: the app put no platform view in view 1 (producer not loaded?)" >&2
+    fail=1
+  fi
+fi
+
+# 7. No errors.
 if grep -aqE '^[0-9][0-9:.]* \[[CE]\] ' "$LOG"; then
   echo "FAIL: error/critical log lines:" >&2
   grep -aE '^[0-9][0-9:.]* \[[CE]\] ' "$LOG" | head >&2

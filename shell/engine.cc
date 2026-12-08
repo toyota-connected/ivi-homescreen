@@ -442,12 +442,9 @@ bool ScenePresentLayers(const FlutterLayer** layers,
 
 bool ScenePresentView(const FlutterPresentViewInfo* info) {
   auto* engine = static_cast<Engine*>(info->user_data);
-  // The implicit view only: with several views (one engine on several
-  // outputs), a platform view on one is absent from the others' frames.
-  if (info->view_id == 0) {
-    engine->GetView()->GetPlatformViewScene().Presented(info->layers,
-                                                        info->layers_count);
-  }
+  // Every view: the scene is the union of each view's last frame (#965).
+  engine->GetView()->GetPlatformViewScene().Presented(
+      info->view_id, info->layers, info->layers_count);
   const auto& inner = engine->BackendCompositor();
   FlutterPresentViewInfo forwarded = *info;
   forwarded.user_data = inner.user_data;
@@ -686,6 +683,11 @@ void Engine::OnRemoveViewComplete(const FlutterRemoveViewResult* result) {
       self->m_views_removing.erase(baton->view_id);
     }
     self->m_views_removing_cv.notify_all();
+    // The engine presents the view no more: what only it showed has left
+    // the scene (#965).
+    if (result->removed && self->GetView() != nullptr) {
+      self->GetView()->GetPlatformViewScene().ForgetView(baton->view_id);
+    }
   }
   if (!result->removed) {
     ihs::log::error("({}) FlutterEngineRemoveView failed", idx);

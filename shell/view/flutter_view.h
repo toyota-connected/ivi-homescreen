@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "configuration/configuration.h"
 #include "display/idisplay.h"
@@ -547,6 +548,19 @@ class FlutterView {
   // leaves it is suspended on its own, parked view or not.
   PlatformViewScene m_platform_view_scene;
 
+  // What each platform view was last told, suspended or not. Platform thread.
+  // A scene change is delivered as the state current when its task runs, and
+  // not at all when that is what the plugin has: a platform view moving from
+  // view 0 to view 1 leaves view 0's frame before it enters view 1's, in one
+  // raster turn, and should not be paused for it (#965).
+  std::unordered_map<int32_t, bool> m_pv_told_suspended;
+
+ public:
+  // Tell platform view @p id it is suspended or not, and remember it; with
+  // @p if_changed, only when that is news. Platform thread.
+  void TellPlatformViewSuspended(int32_t id, bool suspended, bool if_changed);
+
+ private:
   // Temporary owner of FlutterDesktopEngineState between FlutterView
   // construction (where engine_state is allocated and populated) and
   // Initialize() (where it's moved into m_flutter_engine via

@@ -21,8 +21,14 @@
 #include "wayland_vulkan.h"
 
 #include <algorithm>
+#include <array>
+#include <ctime>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "logging/logging.h"
+#include "wl_layer_compositor.h"
 
 namespace {
 
@@ -174,6 +180,10 @@ bool WaylandVulkanBackend::BuildViewSwapchain(ViewTarget& t) {
         "destination");
     return false;
   }
+  // A color attachment too, when the surface allows: a frame with a platform
+  // view is blended into the image by a render pass (#965).
+  const bool attach =
+      (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
   uint32_t count = 0;
   d().vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, t.surface, &count,
                                            nullptr);
@@ -218,7 +228,8 @@ bool WaylandVulkanBackend::BuildViewSwapchain(ViewTarget& t) {
   info.imageColorSpace = format.colorSpace;
   info.imageExtent = extent;
   info.imageArrayLayers = 1;
-  info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                    (attach ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0U);
   info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   info.preTransform = caps.currentTransform;
   info.compositeAlpha =
@@ -237,6 +248,34 @@ bool WaylandVulkanBackend::BuildViewSwapchain(ViewTarget& t) {
   d().vkGetSwapchainImagesKHR(device_, t.swapchain, &count, nullptr);
   t.images.resize(count);
   d().vkGetSwapchainImagesKHR(device_, t.swapchain, &count, t.images.data());
+  if (t.compositor && t.format != format.format) {
+    // Its pipeline is for the old format; the next platform-view frame
+    // builds one for this.
+    t.compositor.reset();
+    t.compositor_failed = false;
+  }
+  t.format = format.format;
+  for (VkImage image : t.images) {
+    if (!attach) {
+      break;
+    }
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    if (d().vkCreateImageView(device_, &vi, nullptr, &view) != VK_SUCCESS) {
+      // No views, no blending: platform views are left out of this view.
+      for (VkImageView v : t.views) {
+        d().vkDestroyImageView(device_, v, nullptr);
+      }
+      t.views.clear();
+      break;
+    }
+    t.views.push_back(view);
+  }
 
   VkCommandPoolCreateInfo pool_info{};
   pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -248,6 +287,7 @@ bool WaylandVulkanBackend::BuildViewSwapchain(ViewTarget& t) {
     return false;
   }
   t.slots.resize(t.images.size());
+  t.slot_waits.assign(t.slots.size(), {});
   std::vector<VkCommandBuffer> cmds(t.slots.size());
   VkCommandBufferAllocateInfo alloc{};
   alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -295,6 +335,20 @@ void WaylandVulkanBackend::ReleaseViewSwapchain(ViewTarget& t) {
     std::lock_guard<std::mutex> queue_lock(queue_mutex_);
     d().vkQueueWaitIdle(queue_);
   }
+  // The compositor's framebuffers name the image views freed below.
+  if (t.compositor) {
+    t.compositor->ClearFramebuffers();
+  }
+  for (VkImageView v : t.views) {
+    d().vkDestroyImageView(device_, v, nullptr);
+  }
+  t.views.clear();
+  for (auto& waits : t.slot_waits) {
+    for (VkSemaphore sem : waits) {
+      d().vkDestroySemaphore(device_, sem, nullptr);
+    }
+  }
+  t.slot_waits.clear();
   for (auto& s : t.slots) {
     if (s.image_available != VK_NULL_HANDLE) {
       d().vkDestroySemaphore(device_, s.image_available, nullptr);
@@ -323,6 +377,8 @@ void WaylandVulkanBackend::ReleaseViewSwapchain(ViewTarget& t) {
 
 void WaylandVulkanBackend::DestroyViewTarget(ViewTarget& t) {
   ReleaseViewSwapchain(t);
+  // The queue is idle (ReleaseViewSwapchain waited for it).
+  t.compositor.reset();
   if (t.surface != VK_NULL_HANDLE) {
     d().vkDestroySurfaceKHR(instance_, t.surface, nullptr);
     t.surface = VK_NULL_HANDLE;
@@ -337,6 +393,32 @@ void WaylandVulkanBackend::DestroyViewTargets() {
   view_targets_.clear();
 }
 
+namespace {
+
+// An added view's platform-view frames, reported at its present (#965). The
+// host gives this surface no presentation feedback, so the present is the
+// best time there is; the commit is keyed apart from view 0's serials.
+void ReportViewPresented(PresentationTracker& tracker,
+                         uint64_t& serial,
+                         const bool presented) {
+  if (!presented) {
+    tracker.Discard();
+    return;
+  }
+  const uint64_t key = (uint64_t{1} << 63U) | ++serial;
+  tracker.Commit(key);
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  PresentationTime now;
+  now.ust_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
+               static_cast<uint64_t>(ts.tv_nsec);
+  // Early: the present is not proof the GPU is done with the producers'
+  // buffers; their release fences say when it is.
+  tracker.PresentedEarly(key, now);
+}
+
+}  // namespace
+
 bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
                                             const FlutterLayer** layers,
                                             const size_t count) {
@@ -345,11 +427,18 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
   if ((t.rebuild || t.swapchain == VK_NULL_HANDLE) && !BuildViewSwapchain(t)) {
     return true;
   }
-  const FrameSlot& slot = t.slots[t.frame % t.slots.size()];
+  const size_t slot_index = t.frame % t.slots.size();
+  const FrameSlot& slot = t.slots[slot_index];
   if (d().vkWaitForFences(device_, 1, &slot.in_flight, VK_TRUE,
                           kViewAcquireTimeoutNs) != VK_SUCCESS) {
     return true;
   }
+  // The submit that waited these is done.
+  for (VkSemaphore sem : t.slot_waits[slot_index]) {
+    d().vkDestroySemaphore(device_, sem, nullptr);
+  }
+  t.slot_waits[slot_index].clear();
+  t.presentation->Discard();
   uint32_t index = 0;
   const VkResult acquired =
       d().vkAcquireNextImageKHR(device_, t.swapchain, kViewAcquireTimeoutNs,
@@ -369,25 +458,78 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   d().vkBeginCommandBuffer(cmd, &begin);
 
+  bool has_platform_view = false;
+  for (size_t i = 0; i < count; ++i) {
+    if (layers[i] != nullptr &&
+        layers[i]->type == kFlutterLayerContentTypePlatformView &&
+        layers[i]->platform_view != nullptr) {
+      has_platform_view = true;
+      break;
+    }
+  }
+  // Built once, at the first frame that needs it; a failure is not retried
+  // every frame.
+  if (has_platform_view && !t.compositor && !t.compositor_failed &&
+      !t.views.empty()) {
+    std::string err;
+    t.compositor = wl_vulkan::LayerCompositor::Create(
+        device_, t.format, err, wl_vulkan::LayerCompositor::ContentMode::kClear,
+        physical_device_);
+    if (!t.compositor) {
+      t.compositor_failed = true;
+      ihs::log::warn(
+          "[WaylandVulkanBackend] an added view's layer compositor is "
+          "unavailable ({}); its platform views are left out",
+          err);
+    }
+  }
+  const bool blend = has_platform_view && t.compositor && !t.views.empty();
+  if (has_platform_view && !blend && !t.warned_platform_view) {
+    t.warned_platform_view = true;
+    ihs::log::warn(
+        "[WaylandVulkanBackend] an added view's surface cannot be drawn "
+        "into by a render pass; its platform views are left out");
+  }
+
   VkImageMemoryBarrier barrier{};
   barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-  barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = dst;
   barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-  d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                           nullptr, 1, &barrier);
-  for (size_t i = 0; i < count; ++i) {
-    const FlutterLayer* layer = layers[i];
-    if (layer == nullptr) {
-      continue;
-    }
-    if (layer->type == kFlutterLayerContentTypeBackingStore &&
-        layer->backing_store != nullptr) {
+  bool ok = true;
+  if (blend) {
+    // As view 0's blend: the whole stack, platform views included, drawn
+    // into the image by this view's compositor. Its producers' acquire
+    // fences and release fence ride this submit.
+    ReapDeferredDestroys();
+    frame_acquire_waits_.clear();
+    frame_pv_surfaces_.clear();
+    ok = CompositeLayersBlend(cmd, layers, count, t.views[index],
+                              t.extent.width, t.extent.height, t.frame,
+                              *t.compositor, *t.presentation,
+                              /*primary=*/false);
+    barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &barrier);
+  } else {
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &barrier);
+    for (size_t i = 0; i < count; ++i) {
+      const FlutterLayer* layer = layers[i];
+      if (layer == nullptr ||
+          layer->type != kFlutterLayerContentTypeBackingStore ||
+          layer->backing_store == nullptr) {
+        continue;
+      }
       auto* baton =
           static_cast<VulkanStoreBaton*>(layer->backing_store->user_data);
       if (baton == nullptr || !baton->store) {
@@ -398,34 +540,42 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
                            static_cast<int32_t>(layer->offset.y),
                            static_cast<int32_t>(layer->size.width),
                            static_cast<int32_t>(layer->size.height));
-    } else if (layer->type == kFlutterLayerContentTypePlatformView &&
-               !t.warned_platform_view) {
-      t.warned_platform_view = true;
-      ihs::log::warn(
-          "[WaylandVulkanBackend] platform views are drawn in view 0 only "
-          "(#965); this view's are left out");
     }
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &barrier);
   }
-  barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-  barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-  d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
-                           0, nullptr, 1, &barrier);
   d().vkEndCommandBuffer(cmd);
 
-  const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  // The first write to the acquired image: the render pass, or the blit.
+  std::vector<VkSemaphore> wait_sems = {slot.image_available};
+  std::vector<VkPipelineStageFlags> wait_stages = {
+      blend ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            : VK_PIPELINE_STAGE_TRANSFER_BIT};
+  if (blend) {
+    for (VkSemaphore sem : frame_acquire_waits_) {
+      wait_sems.push_back(sem);
+      wait_stages.push_back(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    }
+  }
   VkSemaphore render_finished = t.render_finished[index];
+  std::array<VkSemaphore, 2> signal_sems = {render_finished, release_sem_};
+  const bool signal_release =
+      blend && !frame_pv_surfaces_.empty() && release_sem_ != VK_NULL_HANDLE;
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-  submit.waitSemaphoreCount = 1;
-  submit.pWaitSemaphores = &slot.image_available;
-  submit.pWaitDstStageMask = &wait_stage;
+  submit.waitSemaphoreCount = static_cast<uint32_t>(wait_sems.size());
+  submit.pWaitSemaphores = wait_sems.data();
+  submit.pWaitDstStageMask = wait_stages.data();
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
-  submit.signalSemaphoreCount = 1;
-  submit.pSignalSemaphores = &render_finished;
+  submit.signalSemaphoreCount = signal_release ? 2 : 1;
+  submit.pSignalSemaphores = signal_sems.data();
   VkPresentInfoKHR present{};
   present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   present.waitSemaphoreCount = 1;
@@ -434,21 +584,39 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
   present.pSwapchains = &t.swapchain;
   present.pImageIndices = &index;
   VkResult result;
+  int release_fd = -1;
+  bool submitted = false;
   {
     std::lock_guard<std::mutex> queue_lock(queue_mutex_);
-    if (d().vkQueueSubmit(queue_, 1, &submit, slot.in_flight) != VK_SUCCESS) {
-      // The acquire semaphore is now signaled with nothing to wait on it:
-      // build afresh rather than reuse it.
-      t.rebuild = true;
-      return true;
+    submitted =
+        d().vkQueueSubmit(queue_, 1, &submit, slot.in_flight) == VK_SUCCESS;
+    if (submitted && signal_release) {
+      release_fd = ExportReleaseFence();
     }
-    result = d().vkQueuePresentKHR(queue_, &present);
+    result =
+        submitted ? d().vkQueuePresentKHR(queue_, &present) : VK_ERROR_UNKNOWN;
   }
+  if (blend) {
+    // The release fence (or -1, when the submit failed) to each platform
+    // view drawn; the acquire semaphores are freed at this slot's next use.
+    PublishReleaseFences(release_fd);
+    t.slot_waits[slot_index] = std::move(frame_acquire_waits_);
+    frame_acquire_waits_.clear();
+  }
+  if (!submitted) {
+    // The acquire semaphore is now signaled with nothing to wait on it:
+    // build afresh rather than reuse it.
+    t.presentation->Discard();
+    t.rebuild = true;
+    return true;
+  }
+  const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
   if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
     t.rebuild = true;
   }
+  ReportViewPresented(*t.presentation, t.presentation_serial, presented);
   ++t.frame;
-  return true;
+  return ok;
 }
 
 #endif  // BUILD_COMPOSITOR

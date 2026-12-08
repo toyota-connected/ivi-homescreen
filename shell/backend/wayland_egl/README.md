@@ -214,7 +214,12 @@ the view it is for.
   output now moves there. Outputs are matched by `wl_output` handle, so a
   compositor that sends no `wl_output` names (older than v4) still tells
   `index` entries apart.
-- **Not yet.** Platform views are supported in view 0 only (#965).
+- **Platform views.** A platform view is drawn in whichever view's frame
+  holds its layer (#965, ABI 1.29). Its frames are reported presented with
+  that view's swap, through the view's own `PresentationTracker`: an added
+  view's surface gets no `wp_presentation` feedback, so the time is the swap's
+  rather than the display's, and only view 0's present latches the producers'
+  frames for the vsync.
 
 ## Architectural notes
 

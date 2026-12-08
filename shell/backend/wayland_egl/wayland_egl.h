@@ -298,6 +298,11 @@ class WaylandEglBackend : public Egl, public Backend {
     uint32_t width{0};
     uint32_t height{0};
     bool interval_set{false};  // raster thread
+    // Platform-view frames drawn into this view (#965), reported at the swap:
+    // the vsync follows view 0's surface, so this one has no feedback.
+    std::shared_ptr<PresentationTracker> presentation{
+        std::make_shared<PresentationTracker>()};
+    uint64_t presentation_serial{0};
   };
   // Held by the raster thread for a whole present of an added view, and by
   // the platform thread to create, resize or destroy one, so a target cannot
@@ -312,8 +317,11 @@ class WaylandEglBackend : public Egl, public Backend {
   uint32_t m_present_width{0};
   uint32_t m_present_height{0};
   // View 0's present: the one that takes wp_presentation feedback, latches
-  // the vsync, tracks platform-view frames and draws the HUD.
+  // the vsync and draws the HUD.
   bool m_present_primary{true};
+  // An added view's present: its target, which the present holds
+  // m_view_targets_mu_ for. Null for view 0's.
+  ViewTarget* m_present_target{nullptr};
 
   // False when Impeller is the active renderer: the partial-repaint path
   // (existing-damage query + damage swap) is bypassed in favor of full-surface
@@ -503,6 +511,20 @@ class WaylandEglBackend : public Egl, public Backend {
   uint64_t presentation_fallback_serial_{0};
   // The frame was swapped (or not, @p swapped false) under feedback @p serial.
   void FinishPresentation(uint64_t serial, bool swapped);
+  // The same, for @p tracker; @p fallback_serial keys a commit with no
+  // feedback.
+  static void FinishPresentation(PresentationTracker& tracker,
+                                 uint64_t& fallback_serial,
+                                 uint64_t serial,
+                                 bool swapped);
+  // The tracker of the present in progress. Raster thread.
+  [[nodiscard]] PresentationTracker& PresentTracker() const {
+    return m_present_target != nullptr ? *m_present_target->presentation
+                                       : *presentation_;
+  }
+  // A going view's waiting buffer releases, handed to view 0's tracker so
+  // they still run once, after a later frame.
+  void AdoptRetires(ViewTarget& target);
 #if BUILD_COMPOSITOR
   // A platform view's frame was drawn into this frame: note it for the
   // presentation report and for its release. Raster thread.
