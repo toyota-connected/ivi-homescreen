@@ -46,10 +46,15 @@
  * flutter_texture_registrar.h) and has ihs_pv_egl_context answer on
  * headless-egl; an older shell refuses the type at registration. 1.28 adds
  * ihs_pv_flutter_frame_clock: when the engine's frames begin, for a texture
- * producer pacing to them.
+ * producer pacing to them. 1.29 draws a platform view in whichever Flutter
+ * view shows it when one engine has several (one per output); before it, a
+ * platform view outside view 0 was left out or not reported presented, so a
+ * plugin should keep to view 0 against an older shell. Its frames are reported
+ * presented per view: at the flip of that view's output on DRM, and at the
+ * present on Wayland, whose added views have no presentation feedback.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 28u
+#define IHS_SHARED_ABI_MINOR 29u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 
