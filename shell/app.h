@@ -147,7 +147,7 @@ class App final {
   // FlutterView::PostToPlatformThread.
   void OnDisplayOutputsChanged(IDisplay* display,
                                homescreen::OutputEvent event,
-                               std::string_view output_name);
+                               const homescreen::OutputInfo& output);
 
   // Park a view whose output went away, per its [view.output] on_disconnect.
   static void ApplyOnDisconnect(FlutterView* view);

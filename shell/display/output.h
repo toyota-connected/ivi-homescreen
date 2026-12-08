@@ -156,6 +156,19 @@ struct OutputResolution {
   [[nodiscard]] bool bound() const { return status == Status::kBound; }
 };
 
+// An output as a view or an event refers to it.  A Wayland output's name can be
+// empty (a wl_output older than v4, or a client built against libwayland older
+// than 1.20), so every output would compare equal by name; the handle tells
+// them apart.
+struct OutputRef {
+  std::string name;
+  uint64_t handle = 0;  // OutputInfo::handle; 0 when the source has none
+};
+
+// By handle when both sides carry one, else by name.  The DRM backends report
+// their bound connector by name only, and a DRM connector name is never empty.
+[[nodiscard]] bool SameOutput(const OutputRef& a, const OutputRef& b);
+
 // What the output layer reported.
 enum class OutputEvent {
   kAdded,
@@ -215,16 +228,19 @@ struct OutputChange {
  * whatever the backend chose, so its output vanishing is the backend's problem
  * to report, not a resolution failure.
  *
- * @param[in] current the view's actual output, from FlutterView::BoundOutput()
+ * Outputs are compared with SameOutput.
+ *
+ * @param[in] current the view's actual output, from
+ *                    FlutterView::BoundOutputRef()
  * @param[in] wanted  the freshly re-resolved constraint
  * @param[in] event   what happened
  * @param[in] changed the output the event names; only meaningful for kChanged
  */
 [[nodiscard]] OutputTransition ClassifyOutputTransition(
-    const std::optional<std::string>& current,
+    const std::optional<OutputRef>& current,
     const OutputResolution& wanted,
     OutputEvent event,
-    std::string_view changed);
+    const OutputRef& changed);
 
 // As ResolveOutput, but distinguishing kUnconstrained from kUnresolved.
 [[nodiscard]] OutputResolution ResolveOutputDetailed(

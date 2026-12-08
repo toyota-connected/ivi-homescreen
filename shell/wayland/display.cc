@@ -1500,11 +1500,11 @@ void Display::HandleGlobalRemove(const uint32_t global_name) {
     // EnumerateOutputs() to decide what the removal means, and it must not
     // still find the output that just went away -- doing so makes a departed
     // output look present and the event look like a no-op.
-    const std::string name = oi->name;
+    const homescreen::OutputInfo gone = ToOutputInfo(*oi);
     const bool was_announced = oi->announced;
     m_all_outputs.erase(it);
     if (m_output_listener != nullptr && was_announced) {
-      m_output_listener->OnOutputRemoved(name);
+      m_output_listener->OnOutputRemoved(gone);
     }
     return;
   }
