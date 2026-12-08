@@ -207,9 +207,11 @@ FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
       .user_data = this,
       .create_backing_store_callback = CreateBackingStore,
       .collect_backing_store_callback = CollectBackingStore,
-      .present_layers_callback = PresentLayers,
+      // present_view_callback, not present_layers_callback: the engine
+      // refuses FlutterEngineAddView without it (#964).
+      .present_layers_callback = nullptr,
       .avoid_backing_store_cache = false,
-      .present_view_callback = nullptr,
+      .present_view_callback = PresentView,
   };
 #else
   return {
@@ -309,6 +311,9 @@ WaylandVulkanBackend::~WaylandVulkanBackend() {
     DestroyScratchImage();
 #if BUILD_COMPOSITOR
     CompositorPipeliningCleanup();
+    // Added views' swapchains and surfaces, while the device and the
+    // connection are still up (the device is idle from the wait above).
+    DestroyViewTargets();
     // Tear down explicit sync before the device: it destroys its acquire
     // timeline VkSemaphore with device_ (safe after the vkDeviceWaitIdle above)
     // and its wp_linux_drm_syncobj proxies while the connection is still up.
@@ -2324,13 +2329,6 @@ bool WaylandVulkanBackend::TextureClearCurrent() {
 }
 
 #if BUILD_COMPOSITOR
-
-namespace {
-struct VulkanStoreBaton {
-  WaylandVulkanBackend* backend;
-  VulkanBackingStore* store;
-};
-}  // namespace
 
 void WaylandVulkanBackend::RegisterCompositorSurface(
     FlutterPlatformViewIdentifier id,

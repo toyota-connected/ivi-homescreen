@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -208,6 +209,16 @@ class WaylandVulkanBackend final : public Backend {
    * wayland
    */
   FlutterCompositor GetCompositorConfig() override;
+
+  // An added view's surface (#964): a VkSurfaceKHR and swapchain of its own on
+  // @p surface, presented through present_view_callback. Needs
+  // BUILD_COMPOSITOR; without it the view is refused.
+  bool CreateViewSurface(int64_t view_id,
+                         wl_surface* surface,
+                         int32_t width,
+                         int32_t height) override;
+  void ResizeView(int64_t view_id, int32_t width, int32_t height) override;
+  void DestroyViewSurface(int64_t view_id) override;
 
   // Expose this backend's Vulkan handles so a platform-view plugin can render
   // into a VkImage on the same device Flutter uses (mirrors GetEglContext for
@@ -772,6 +783,45 @@ class WaylandVulkanBackend final : public Backend {
   /// swapchain recreation.
   void CompositorPipeliningInit();
   void CompositorPipeliningCleanup();
+
+  // present_view_callback: view 0 goes through PresentLayersImpl as before;
+  // an added view through PresentAddedView.
+  static bool PresentView(const FlutterPresentViewInfo* info);
+
+  // An added view's render target (#964). Its swapchain is built on the
+  // raster thread at the first present after creation or a resize, and
+  // presents in MAILBOX (else IMMEDIATE) so a present never waits on this
+  // surface's frame callback: view 0's surface paces the engine, and a hidden
+  // added view must not stall it. Backing stores are blitted in; platform
+  // views stay in view 0 (#965).
+  struct ViewTarget {
+    wl_surface* window{nullptr};  // the window's surface; it outlives this
+    VkSurfaceKHR surface{VK_NULL_HANDLE};
+    VkSwapchainKHR swapchain{VK_NULL_HANDLE};
+    VkExtent2D extent{};
+    uint32_t width{0};
+    uint32_t height{0};
+    bool rebuild{true};
+    bool warned_platform_view{false};
+    std::vector<VkImage> images;
+    VkCommandPool pool{VK_NULL_HANDLE};
+    std::vector<FrameSlot> slots;
+    std::vector<VkSemaphore> render_finished;  // per image, as for view 0
+    uint64_t frame{0};
+  };
+  // Held across an added view's present (raster thread) and while one is
+  // created, resized or destroyed (platform thread).
+  std::mutex view_targets_mu_;
+  std::map<int64_t, std::unique_ptr<ViewTarget>> view_targets_;
+  bool PresentAddedView(ViewTarget& target,
+                        const FlutterLayer** layers,
+                        size_t count);
+  bool BuildViewSwapchain(ViewTarget& target);
+  // Waits for the queue, then frees the swapchain and what was made for it.
+  // The VkSurfaceKHR stays.
+  void ReleaseViewSwapchain(ViewTarget& target);
+  void DestroyViewTarget(ViewTarget& target);
+  void DestroyViewTargets();
 #endif
 
   // Refresh pacing. Each present arms a wl_surface.frame callback (fires on the

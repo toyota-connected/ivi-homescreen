@@ -172,3 +172,12 @@ class VulkanBackingStore {
 
   FlutterVulkanImage engine_image_{};
 };
+
+class WaylandVulkanBackend;
+
+// FlutterBackingStore::user_data for a store the Wayland Vulkan compositor
+// made. Every view's present (view 0's and an added view's) reads it.
+struct VulkanStoreBaton {
+  WaylandVulkanBackend* backend;
+  VulkanBackingStore* store;
+};

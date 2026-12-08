@@ -1108,7 +1108,10 @@ void FlutterView::SyncAddedViews() {
       ihs::log::info("[FlutterView] view {}: {}; removing it", view.view_id,
                      want == 0 ? "its output went away"
                                : "it belongs on another output now");
-      DropAddedView(view);
+      // Released too: a Vulkan swapchain's destroy makes a roundtrip in the
+      // WSI, which would wait on the reactor's read just as a new window's
+      // configure does.
+      wl->WithoutPendingRead([&] { DropAddedView(view); });
       changed = true;
     }
     bool created = false;

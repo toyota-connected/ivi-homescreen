@@ -15,6 +15,7 @@ profiler used to characterize them.
 | Wall-clock scheduler fallback | Built-in | Auto when vsync unusable / `IVI_VK_VSYNC=0` |
 | Selectable swapchain present mode (`fifo`/`fifo_relaxed`/`mailbox`/`immediate`) | Built-in | `IVI_VK_PRESENT_MODE` (default `fifo`); falls back to FIFO if unadvertised |
 | Vulkan compositor for platform-view layers | Opt-in | `BUILD_COMPOSITOR` |
+| A view per extra `[[view.output]]`, each with its own surface and swapchain | Opt-in | `BUILD_COMPOSITOR` (see [Multi-view](#multi-view)) |
 | Zero-copy dma-buf present path (bypasses WSI swapchain) | Experimental | `IVI_VK_DMABUF`; needs `zwp_linux_dmabuf_v1` v3+ and a renderable modifier |
 | Explicit sync on the dma-buf path via `wp_linux_drm_syncobj` | Experimental | Auto when advertised + timeline semaphores; `IVI_VK_NO_EXPLICIT_SYNC` forces CPU fence |
 | VkQueue host-access serialization (queue interposer) | Built-in | Always (embedder proc-address swap) |
@@ -144,6 +145,7 @@ internal wall-clock scheduler. The decision is logged once at startup.
 | [wl_dmabuf_present.h](wl_dmabuf_present.h) / [wl_dmabuf_present.cc](wl_dmabuf_present.cc) | `DmabufImage` / `WlDmabufBuffer` + `NegotiateModifiers` — modifier-tiled dma-buf slots and modifier negotiation (`IVI_VK_DMABUF`) |
 | [dmabuf_feedback_start.h](dmabuf_feedback_start.h) | `StartDmabufFeedback` — where the compositor's modifiers come from: per-surface feedback (v4+), the bind's format events (v3), or none |
 | [wl_explicit_sync.h](wl_explicit_sync.h) / [wl_explicit_sync.cc](wl_explicit_sync.cc) | `ExplicitSync` — `wp_linux_drm_syncobj` producer/consumer timeline sync for the dma-buf path |
+| [wl_view_targets.cc](wl_view_targets.cc) | Added views (#964): a `VkSurfaceKHR` and swapchain per added view's `wl_surface`, and `present_view_callback` (`BUILD_COMPOSITOR`) |
 | [shaders/](shaders/) | GLSL/SPIR-V shaders for the `LayerCompositor` blend pipeline |
 
 ### Threading model
@@ -367,6 +369,28 @@ right default. MAILBOX + vsync ON is the right choice when input
 responsiveness matters more than rasterizer power: telematics
 dashboards reacting to vehicle data, low-latency map panning, etc.
 MAILBOX + vsync OFF is a degenerate case — pick FIFO instead.
+
+## Multi-view
+
+A `[[view.output]]` entry after the first gives the engine another view on
+another output, as on wayland-egl (see that backend's README): FlutterView
+builds a window per entry, follows its output through hotplug, and routes
+input by surface. On this backend each added view gets a `VkSurfaceKHR` and a
+swapchain of its own, and the compositor config uses `present_view_callback`
+(the engine refuses `FlutterEngineAddView` without it). View 0 presents
+through `PresentLayersImpl` exactly as before.
+
+- **Pacing.** View 0's surface paces the engine (presentation feedback, its
+  present mode). An added view's swapchain is MAILBOX, else IMMEDIATE, so its
+  present never waits on that surface's frame callback; a hidden added view
+  does not hold up the others. Its acquire waits at most 100 ms, then skips
+  that view's frame.
+- **Building.** The swapchain is built on the raster thread at the first
+  present after the view is created or resized, and freed (after a queue
+  idle) when the view goes.
+- **Content.** Backing stores are blitted in. Platform views are drawn in
+  view 0 only (#965), and the dma-buf present path (`IVI_VK_DMABUF`) is view
+  0's only.
 
 ## Architectural notes
 
