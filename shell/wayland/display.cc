@@ -502,8 +502,29 @@ const wl_seat_listener Display::seat_listener = {
 };
 
 bool Display::pointerButtonStatePressed(struct pointer const* p) {
-  return (p->buttons) && (p->event.state == WL_POINTER_BUTTON_STATE_PRESSED);
+  return p->down;
 }
+
+namespace {
+
+uint32_t FlutterButtonFor(const uint32_t button) {
+  switch (button) {
+    case BTN_LEFT:
+      return kFlutterPointerButtonMousePrimary;
+    case BTN_MIDDLE:
+      return kFlutterPointerButtonMouseMiddle;
+    case BTN_RIGHT:
+      return kFlutterPointerButtonMouseSecondary;
+    case BTN_SIDE:
+      return kFlutterPointerButtonMouseBack;
+    case BTN_EXTRA:
+      return kFlutterPointerButtonMouseForward;
+    default:
+      return 0;
+  }
+}
+
+}  // namespace
 
 void Display::pointer_handle_enter(void* data,
                                    struct wl_pointer* /* pointer */,
@@ -519,6 +540,9 @@ void Display::pointer_handle_enter(void* data,
   d->m_pointer.event.surface_y = wl_fixed_to_double(sy);
   d->m_pointer.serial = serial;
   d->m_pointer.inside = true;
+  // Buttons already held belong to a press the engine never saw.
+  d->m_pointer.buttons = 0;
+  d->m_pointer.down = false;
 
   // The cursor image is undefined on enter until the client sets it with this
   // enter's serial, so a shape set once survives only until the pointer leaves
@@ -529,7 +553,7 @@ void Display::pointer_handle_enter(void* data,
   if (d->m_active_engine) {
     d->m_active_engine->CoalesceMouseEvent(
         kFlutterPointerSignalKindNone, kAdd, d->m_pointer.event.surface_x,
-        d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons);
+        d->m_pointer.event.surface_y, 0.0, 0.0, 0);
   }
 }
 
@@ -542,11 +566,13 @@ void Display::pointer_handle_leave(void* data,
   d->m_pointer.serial = serial;
   d->m_pointer.inside = false;
 
+  // A remove while down is taken by the engine as a cancel of the gesture.
   if (d->m_active_engine) {
     d->m_active_engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone,
-                                           kRemove, 0.0, 0.0, 0.0, 0.0,
-                                           d->m_pointer.buttons);
+                                           kRemove, 0.0, 0.0, 0.0, 0.0, 0);
   }
+  d->m_pointer.buttons = 0;
+  d->m_pointer.down = false;
 }
 
 void Display::pointer_handle_motion(void* data,
@@ -591,18 +617,25 @@ void Display::pointer_handle_button(void* data,
     d->m_pointer.event.state = state;
     d->m_pointer.serial = serial;
 
-    if (button == BTN_LEFT)
-      d->m_pointer.buttons = kFlutterPointerButtonMousePrimary;
-    else if (button == BTN_MIDDLE)
-      d->m_pointer.buttons = kFlutterPointerButtonMouseMiddle;
-    else if (button == BTN_RIGHT)
-      d->m_pointer.buttons = kFlutterPointerButtonMouseSecondary;
-
+    // The engine wants down, then moves, then up, with a change of buttons
+    // while down sent as a move. A release whose press it never saw is
+    // dropped.
+    const uint32_t bit = FlutterButtonFor(button);
+    if (bit == 0) {
+      return;
+    }
     FlutterPointerPhase phase{};
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-      phase = kDown;
-    } else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
-      phase = kUp;
+      d->m_pointer.buttons |= bit;
+      phase = d->m_pointer.down ? kMove : kDown;
+      d->m_pointer.down = true;
+    } else {
+      if ((d->m_pointer.buttons & bit) == 0) {
+        return;
+      }
+      d->m_pointer.buttons &= ~bit;
+      phase = d->m_pointer.buttons != 0 ? kMove : kUp;
+      d->m_pointer.down = d->m_pointer.buttons != 0;
     }
 
     if (d->m_active_engine) {
@@ -628,7 +661,7 @@ void Display::pointer_handle_axis(void* data,
 
     if (d->m_active_engine) {
       d->m_active_engine->CoalesceMouseEvent(
-          kFlutterPointerSignalKindScroll, FlutterPointerPhase::kMove,
+          kFlutterPointerSignalKindScroll, d->m_pointer.down ? kMove : kHover,
           d->m_pointer.event.surface_x, d->m_pointer.event.surface_y,
           d->m_pointer.event.axes[1].value, d->m_pointer.event.axes[0].value,
           d->m_pointer.buttons, ts_us);
@@ -1302,6 +1335,7 @@ void Display::ReleasePointer() {
   }
   m_pointer.inside = false;
   m_pointer.buttons = 0;
+  m_pointer.down = false;
   // Detach (destroys the subscription proxy) before releasing the device it
   // references.
   input_timestamps_.AttachPointer(nullptr);
