@@ -201,6 +201,28 @@ class PresentationTracker {
   // nothing to report, but what it used is free.
   void Discarded(const uint64_t key) { Finish(key, nullptr, /*retire=*/true); }
 
+  // Every retire action still waiting, for a source of frames that is going
+  // away (an added view, #965): the caller hands them to one that is not, so
+  // each still runs once and after a later frame. Reports are dropped.
+  [[nodiscard]] std::vector<Retire> Abandon() {
+    std::vector<Retire> out;
+    const std::lock_guard<std::mutex> lock(mu_);
+    for (Retire& r : held_) {
+      out.push_back(std::move(r));
+    }
+    for (Committed& c : in_flight_) {
+      TakeRetires(c, &out);
+    }
+    for (Retire& r : retires_) {
+      out.push_back(std::move(r));
+    }
+    held_.clear();
+    in_flight_.clear();
+    retires_.clear();
+    building_.clear();
+    return out;
+  }
+
   // Everything committed, however long it has waited. For teardown, which
   // drops reports and retire actions rather than make them.
   void Reset() {

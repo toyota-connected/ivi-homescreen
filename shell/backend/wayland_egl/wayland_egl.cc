@@ -560,19 +560,27 @@ uint64_t WaylandEglBackend::RequestPresentationFeedback() {
 
 void WaylandEglBackend::FinishPresentation(const uint64_t serial,
                                            const bool swapped) {
+  FinishPresentation(*presentation_, presentation_fallback_serial_, serial,
+                     swapped);
+}
+
+void WaylandEglBackend::FinishPresentation(PresentationTracker& tracker,
+                                           uint64_t& fallback_serial,
+                                           const uint64_t serial,
+                                           const bool swapped) {
   if (!swapped) {
-    presentation_->Discard();
+    tracker.Discard();
     return;
   }
   if (serial != 0) {
-    presentation_->Commit(serial);
+    tracker.Commit(serial);
     return;
   }
   // No presentation feedback from the host: the swap is the best time there
   // is, with no claim about vblank or the hardware. Keyed apart from the
   // feedback serials, which count up from 1.
-  const uint64_t key = (uint64_t{1} << 63U) | ++presentation_fallback_serial_;
-  presentation_->Commit(key);
+  const uint64_t key = (uint64_t{1} << 63U) | ++fallback_serial;
+  tracker.Commit(key);
   timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   PresentationTime now;
@@ -580,17 +588,27 @@ void WaylandEglBackend::FinishPresentation(const uint64_t serial,
                static_cast<uint64_t>(ts.tv_nsec);
   // Early: the swap is not proof the GPU has finished with the frame's
   // platform-view buffers, so their release waits a frame.
-  presentation_->PresentedEarly(key, now);
+  tracker.PresentedEarly(key, now);
+}
+
+void WaylandEglBackend::AdoptRetires(ViewTarget& target) {
+  for (auto& retire : target.presentation->Abandon()) {
+    presentation_->NoteRetire(std::move(retire));
+  }
 }
 
 #if BUILD_COMPOSITOR
 void WaylandEglBackend::NoteSampled(
     const std::shared_ptr<ICompositorSurface>& surface,
     const ICompositorSurface::GlLayerTexture& texture) {
-  presentation_->Note(surface->GetPresentationSink(), texture.frame,
-                      /*zero_copy=*/false);
+  // Into the tracker of the view being drawn: an added view's frames are
+  // reported with its own swap (#965).
+  PresentationTracker& tracker = PresentTracker();
+  tracker.Note(surface->GetPresentationSink(), texture.frame,
+               /*zero_copy=*/false);
   // The views' newest frames are taken now; this is the latch they aim at.
-  if (vsync_ != nullptr) {
+  // View 0's present only: its surface paces the producers.
+  if (vsync_ != nullptr && m_present_primary) {
     vsync_->NoteLatch();
   }
   // Hand the producer its buffer back once this frame is off the host's hands
@@ -602,7 +620,7 @@ void WaylandEglBackend::NoteSampled(
   // what makes returning it safe, the same as the drm-kms-egl path. A repeat
   // release of the same buffer finds nothing and costs nothing.
   const uint32_t buffer_id = texture.buffer_id;
-  presentation_->NoteRetire(
+  tracker.NoteRetire(
       [surface, buffer_id] { surface->OnScanoutRelease(buffer_id); });
   // Remembered so a release fence can be exported for this frame's draws once
   // they are all queued; see the PublishGlReleaseFence call after EndFrame.
@@ -843,6 +861,7 @@ void WaylandEglBackend::DestroyViewSurface(const int64_t view_id) {
   if (it->second.surface != EGL_NO_SURFACE) {
     eglDestroySurface(GetDisplay(), it->second.surface);
   }
+  AdoptRetires(it->second);
   if (it->second.window != nullptr) {
     wl_egl_window_destroy(it->second.window);
   }
@@ -851,6 +870,7 @@ void WaylandEglBackend::DestroyViewSurface(const int64_t view_id) {
 
 void WaylandEglBackend::DestroyViewTargetsLocked() {
   for (auto& [id, target] : m_view_targets_) {
+    AdoptRetires(target);
     if (target.surface != EGL_NO_SURFACE) {
       eglDestroySurface(GetDisplay(), target.surface);
     }
@@ -1254,10 +1274,11 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   // here at the entry so the request and the commit are not interleaved
   // with anything else on the wl_display proxy queue.
   // An added view's present has no feedback of its own: view 0's surface is
-  // the one the vsync and the platform-view frame tracking follow.
+  // the one the vsync follows. Its platform-view frames are reported at its
+  // swap, through its own tracker.
   uint64_t feedback = 0;
+  PresentTracker().Discard();
   if (m_present_primary) {
-    presentation_->Discard();
     feedback = RequestPresentationFeedback();
   }
 
@@ -1482,7 +1503,10 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   frame_sampled_surfaces_.clear();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   if (!m_present_primary) {
-    return SwapPresentSurface() && ok;
+    const bool swapped = SwapPresentSurface();
+    FinishPresentation(*m_present_target->presentation,
+                       m_present_target->presentation_serial, 0, swapped);
+    return swapped && ok;
   }
 #if BUILD_HUD
   MaybeRenderHud(layers, count);
@@ -1548,7 +1572,9 @@ bool WaylandEglBackend::PresentView(const FlutterPresentViewInfo* info) {
   m_present_width = target.width;
   m_present_height = target.height;
   m_present_primary = false;
+  m_present_target = &target;
   const bool ok = PresentLayers(info->layers, info->layers_count);
+  m_present_target = nullptr;
   m_present_primary = true;
   eglMakeCurrent(GetDisplay(), m_egl_surface, m_egl_surface, ctx);
   return ok;
