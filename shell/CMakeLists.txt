@@ -116,6 +116,7 @@ if (BUILD_BACKEND_WAYLAND_VULKAN)
             backend/wayland_vulkan/wl_dmabuf_present.cc
             backend/wayland_vulkan/wl_explicit_sync.cc
             backend/wayland_vulkan/wl_layer_compositor.cc
+            backend/wayland_vulkan/wl_view_targets.cc
     )
     # The dma-buf present path needs drm_fourcc.h (DRM_FORMAT_* constants), a
     # libdrm header. On a cross sysroot it lives under <libdrm/>, so the include
