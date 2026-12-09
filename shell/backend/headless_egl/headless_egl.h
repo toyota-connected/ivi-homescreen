@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 #include "asio/steady_timer.hpp"
 
@@ -52,8 +53,19 @@ class Engine;
 // instead.
 //
 // Surfaceless GBM/EGL on the render node. Consumer selected by IVI_ENC_SINK,
-// which is the bare consumer spec -- "file:<path>" (default "file:out.h264") or
-// "webrtc:<host>:<port>".
+// which is the bare consumer spec -- "file:<path>" (default "file:out.h264"),
+// "webrtc:<host>:<port>", or "none" to render without encoding.
+//
+// Without a consumer nothing is encoded: frames are rendered and dropped, and a
+// consumer-paced vsync runs at its rate ceiling.
+// IVI_ENC_SINK's value for rendering without encoding.
+inline constexpr std::string_view kHeadlessEglSinkNone = "none";
+
+// The consumer an IVI_ENC_SINK value names; nullptr (unset) is the default
+// "file:out.h264". Returns nullptr for "none", without opening an encoder, and
+// for a spec that names no consumer, which is logged.
+std::unique_ptr<INv12Consumer> MakeHeadlessEglConsumer(const char* spec);
+
 class HeadlessEglBackend final : public Backend {
  public:
   HeadlessEglBackend(uint32_t initial_width,
@@ -151,10 +163,10 @@ class HeadlessEglBackend final : public Backend {
       nullptr};  // front buffer held until the next swap frees it
 
   bool target_ready_{false};
-  // The packer or its consumer failed to start: frames are swapped and
-  // dropped. Set on the raster thread; the platform strand reads it when it
-  // starts the pacer.
-  std::atomic<bool> packer_failed_{false};
+  // Nothing is encoded -- no consumer was given, or the packer or its consumer
+  // failed to start: frames are swapped and dropped. Set on the raster thread;
+  // the platform strand reads it when it starts the pacer.
+  std::atomic<bool> encode_off_{false};
 
   // Synthetic-vsync pacing. vsync_ holds the baton machinery. Two drivers of
   // it: the default free-running steady_timer (fixed target rate), or -- when

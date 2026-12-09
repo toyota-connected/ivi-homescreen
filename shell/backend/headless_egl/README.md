@@ -100,7 +100,13 @@ flowchart TD
   its internal wall-clock scheduler.
 - **Consumer.** The `INv12Consumer` is supplied at construction. The sink is
   selected by `IVI_ENC_SINK` (default `file:out.h264`); `file:<path>` writes
-  an H.264 file, `webrtc:<host>:<port>` streams via WebRTC.
+  an H.264 file, `webrtc:<host>:<port>` streams via WebRTC, and `none` opens
+  no encoder.
+- **No encoder.** With `IVI_ENC_SINK=none`, or when the packer or its
+  consumer cannot start (no `/dev/video11`, an import the GPU refuses), the
+  app keeps running: frames are rendered and dropped, a consumer-paced vsync
+  runs at its rate ceiling, and the reason is logged once.  `none` suits a
+  host with no encoder and no display, such as a CI runner.
 
 ### File map
 
@@ -175,7 +181,7 @@ on its wall-clock scheduler.
 | `IVI_HEADLESS_PACED` | `0` | Any non-zero value enables consumer-paced vsync: the packer's ring depth is the credit budget and `IVI_ENC_MAX_FPS` is the rate ceiling. The engine renders at the consumer's real rate and stalls when the encoder backs up. |
 | `IVI_HEADLESS_FREERUN` | `0` | Any non-zero value starts the paced vsync source in ceiling-only (detached) mode. |
 | `IVI_ENC_RENDER_NODE` | `/dev/dri/renderD128` | DRM render node to open for GBM. |
-| `IVI_ENC_SINK` | `file:out.h264` | Consumer spec: `file:<path>` (H.264 file) or `webrtc:<host>:<port>` (WebRTC stream). |
+| `IVI_ENC_SINK` | `file:out.h264` | Consumer spec: `file:<path>` (H.264 file), `webrtc:<host>:<port>` (WebRTC stream), or `none` (render without encoding). |
 
 ---
 
