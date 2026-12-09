@@ -834,6 +834,19 @@ class DrmBackendVkmsTightWindow : public DrmBackendVkms {
   }
 };
 
+// The GL compositor with a fixed 2 ms repaint window: a present after a flip
+// that is held waits most of a refresh.
+class DrmBackendVkmsFixedWindow : public DrmBackendVkms {
+ protected:
+  void SetUp() override {
+    setenv("IVI_DRM_REPAINT_WINDOW_US", "2000", 1);
+    setenv("IVI_DRM_REPAINT_WINDOW_ADAPT", "0", 1);
+    DrmBackendVkms::SetUp();
+    unsetenv("IVI_DRM_REPAINT_WINDOW_US");
+    unsetenv("IVI_DRM_REPAINT_WINDOW_ADAPT");
+  }
+};
+
 // The plane compositor with a framebuffer smaller than the mode, which is what
 // puts every present through PresentFramed -- the path #530 was found on, and
 // the one the GL fixture above cannot reach. Needs a card with overlay planes;
@@ -3928,6 +3941,63 @@ TEST_F(DrmBackendVkmsTightWindow, AWindowTooTightForTheCompositeWidens) {
       << "missed vblanks did not widen the window";
 
   compositor_->UnregisterSurface(12);
+}
+
+// The repaint window holds a present only for a frame with a platform view
+// in it (#980): nothing else is latched late, and the hold is Flutter's
+// raster thread's.
+TEST(DrmCompositorRepaintWindow, OnlyAFrameWithAPlatformViewIsHeld) {
+  FlutterLayer store{};
+  store.type = kFlutterLayerContentTypeBackingStore;
+  FlutterLayer pv{};
+  pv.type = kFlutterLayerContentTypePlatformView;
+  const FlutterLayer* none[] = {&store, &store};
+  const FlutterLayer* some[] = {&store, &pv, &store};
+  EXPECT_FALSE(DrmCompositor::LatchesPlatformViews(nullptr, 0));
+  EXPECT_FALSE(DrmCompositor::LatchesPlatformViews(none, 2));
+  EXPECT_TRUE(DrmCompositor::LatchesPlatformViews(some, 3));
+}
+
+// A present just after a flip waits most of a refresh for the window -- but
+// not one with no platform view, which commits at once.
+TEST_F(DrmBackendVkmsFixedWindow, AFrameWithNoPlatformViewIsNotHeld) {
+  auto view = std::make_shared<FakePlatformView>(13);
+  view->set_texture(tex_);
+  compositor_->RegisterSurface(13, view);
+  const auto settle = [&] {
+    ASSERT_TRUE(PresentPlatformView(13));
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (backend_->FlipPendingForTest() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    ASSERT_FALSE(backend_->FlipPendingForTest()) << "no flip completed";
+  };
+  const uint64_t period = backend_->RefreshPeriodNs();
+  ASSERT_GT(period, 0U);
+
+  // Twice: the first flip is the modeset's, which leaves no vblank to time
+  // the window from.
+  settle();
+  settle();
+  auto t0 = std::chrono::steady_clock::now();
+  ASSERT_TRUE(PresentPlatformView(13));
+  const auto held = std::chrono::steady_clock::now() - t0;
+
+  settle();
+  t0 = std::chrono::steady_clock::now();
+  ASSERT_TRUE(compositor_->PresentLayers(nullptr, 0));
+  const auto not_held = std::chrono::steady_clock::now() - t0;
+
+  EXPECT_GT(std::chrono::nanoseconds(held).count(),
+            static_cast<int64_t>(period / 4))
+      << "the platform view's frame was not held for the window";
+  EXPECT_LT(std::chrono::nanoseconds(not_held).count(),
+            static_cast<int64_t>(period / 4))
+      << "a frame with no platform view waited for the window";
+
+  compositor_->UnregisterSurface(13);
 }
 
 // An early flip completion must not strand a slot generation.
