@@ -91,6 +91,32 @@ class WpFeedbackHandler final
   WaylandVsyncProvider* owner_;
 };
 
+/// wp_presentation_feedback for an added view's commit: the presented time is
+/// published as that view's clock (ViewFrameClocks, #966). It drives nothing:
+/// the engine's vsync is view 0's.
+class ViewFeedbackHandler final
+    : public presentation_time::client::CWpPresentationFeedback<
+          ViewFeedbackHandler> {
+ public:
+  ViewFeedbackHandler(WaylandVsyncProvider* owner, int64_t view_id)
+      : owner_(owner), view_id_(view_id) {}
+  ~ViewFeedbackHandler();
+
+  void OnSyncOutput(wl_proxy* /*output*/) override {}
+  void OnPresented(uint32_t tv_sec_hi,
+                   uint32_t tv_sec_lo,
+                   uint32_t tv_nsec,
+                   uint32_t refresh,
+                   uint32_t seq_hi,
+                   uint32_t seq_lo,
+                   uint32_t flags) override;
+  void OnDiscarded() override;
+
+ private:
+  WaylandVsyncProvider* owner_;
+  int64_t view_id_;
+};
+
 /**
  * @brief Owns wp_presentation and turns its per-commit
  * wp_presentation_feedback.presented events into vblank-locked
@@ -149,6 +175,13 @@ class WaylandVsyncProvider : public IVsyncProvider {
   /// Returns the serial the commit's presented event will report to the
   /// presentation tracker, or 0 when no feedback was requested.
   uint64_t RequestFeedback();
+
+  /// Mint a wp_presentation_feedback for an added view's next commit on
+  /// @p surface, whose presented time is published as @p view_id's clock
+  /// (ihs_pv_flutter_view_frame_clock). Call before that commit, from the
+  /// thread that makes it. A no-op when !Usable(), as the clock would not be
+  /// CLOCK_MONOTONIC or vsync is off.
+  void RequestViewFeedback(wl_surface* surface, int64_t view_id);
 
   /// Where presented events are reported, by the serial RequestFeedback
   /// returned; null detaches. The owner detaches before it goes away.
@@ -341,6 +374,10 @@ class WaylandVsyncProvider : public IVsyncProvider {
 
   std::mutex feedback_mu_;
   std::vector<std::unique_ptr<WpFeedbackHandler>> feedback_in_flight_;
+  // Added views' feedback (RequestViewFeedback), under feedback_mu_.
+  std::vector<std::unique_ptr<ViewFeedbackHandler>> view_feedback_in_flight_;
+  friend class ViewFeedbackHandler;
+  void RetireViewFeedback(ViewFeedbackHandler* fb);
   std::atomic<uint64_t> feedback_serial_{0};
   std::mutex tracker_mu_;
   std::shared_ptr<PresentationTracker> tracker_;

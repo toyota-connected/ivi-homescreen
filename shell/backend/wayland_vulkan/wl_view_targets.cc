@@ -68,6 +68,7 @@ bool WaylandVulkanBackend::CreateViewSurface(
     return false;
   }
   auto target = std::make_unique<ViewTarget>();
+  target->view_id = view_id;
   target->window = surface;
   target->width = static_cast<uint32_t>(width);
   target->height = static_cast<uint32_t>(height);
@@ -586,6 +587,11 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
   VkResult result;
   int release_fd = -1;
   bool submitted = false;
+  // Before the present, whose commit it binds to (Mesa's WSI commits inside
+  // vkQueuePresentKHR): this view's display's clock (#966).
+  if (vsync_ != nullptr) {
+    vsync_->RequestViewFeedback(t.window, t.view_id);
+  }
   {
     std::lock_guard<std::mutex> queue_lock(queue_mutex_);
     submitted =

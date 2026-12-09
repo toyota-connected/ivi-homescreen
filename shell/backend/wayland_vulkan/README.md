@@ -393,9 +393,13 @@ through `PresentLayersImpl` exactly as before.
   built at its first such frame (#965, ABI 1.29); for that the swapchain
   images are color attachments too, when the surface allows. The producers'
   acquire fences and release fence ride the view's submit, and its frames are
-  reported presented at the view's present (the surface has no
-  `wp_presentation` feedback). The dma-buf present path (`IVI_VK_DMABUF`) is
-  view 0's only.
+  reported presented at the view's present. The dma-buf present path
+  (`IVI_VK_DMABUF`) is view 0's only.
+- **Each display's clock.** Each added view's present takes
+  `wp_presentation` feedback of its own, requested before
+  `vkQueuePresentKHR` as view 0's is, whose presented time and refresh are
+  that view's clock for `ihs_pv_flutter_view_frame_clock` (#966, ABI 1.30).
+  It drives nothing: the engine's vsync is view 0's.
 
 ## Architectural notes
 

@@ -216,10 +216,14 @@ the view it is for.
   `index` entries apart.
 - **Platform views.** A platform view is drawn in whichever view's frame
   holds its layer (#965, ABI 1.29). Its frames are reported presented with
-  that view's swap, through the view's own `PresentationTracker`: an added
-  view's surface gets no `wp_presentation` feedback, so the time is the swap's
-  rather than the display's, and only view 0's present latches the producers'
-  frames for the vsync.
+  that view's swap, through the view's own `PresentationTracker`, so the time
+  is the swap's rather than the display's, and only view 0's present latches
+  the producers' frames for the vsync.
+- **Each display's clock.** An added view's commit takes `wp_presentation`
+  feedback of its own, whose presented time and refresh are that view's
+  clock for `ihs_pv_flutter_view_frame_clock` (#966, ABI 1.30). It drives
+  nothing: the engine's vsync is view 0's. Like view 0's, it needs a
+  `CLOCK_MONOTONIC` presentation clock and `IVI_WL_VSYNC` on.
 
 ## Architectural notes
 

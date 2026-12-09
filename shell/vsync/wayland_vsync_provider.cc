@@ -31,6 +31,7 @@
 #include "logging/logging.h"
 #include "profiling/motion_to_photon.h"
 #include "task_runner.h"
+#include "vsync/frame_clock.h"
 
 namespace ivi {
 
@@ -91,6 +92,33 @@ void WpFeedbackHandler::OnPresented(const uint32_t tv_sec_hi,
 
 void WpFeedbackHandler::OnDiscarded() {
   owner_->OnDiscarded(this);
+}
+
+ViewFeedbackHandler::~ViewFeedbackHandler() {
+  if (auto* p = this->GetProxy()) {
+    wl_proxy_destroy(p);
+  }
+}
+
+void ViewFeedbackHandler::OnPresented(const uint32_t tv_sec_hi,
+                                      const uint32_t tv_sec_lo,
+                                      const uint32_t tv_nsec,
+                                      const uint32_t refresh,
+                                      const uint32_t /*seq_hi*/,
+                                      const uint32_t /*seq_lo*/,
+                                      const uint32_t /*flags*/) {
+  // The checks view 0's feedback makes: a sane second count, and a refresh
+  // no slower than 10 Hz (0, unknown, publishes nothing).
+  if (tv_sec_hi == 0 && refresh <= kMaxPlausibleRefreshNs) {
+    ViewFrameClocks::Instance().Publish(
+        view_id_, static_cast<uint64_t>(tv_sec_lo) * 1'000'000'000ULL + tv_nsec,
+        refresh);
+  }
+  owner_->RetireViewFeedback(this);  // destroys this
+}
+
+void ViewFeedbackHandler::OnDiscarded() {
+  owner_->RetireViewFeedback(this);  // destroys this
 }
 
 WaylandVsyncProvider::~WaylandVsyncProvider() {
@@ -352,6 +380,49 @@ uint64_t WaylandVsyncProvider::RequestFeedback() {
   return serial;
 }
 
+void WaylandVsyncProvider::RequestViewFeedback(wl_surface* surface,
+                                               const int64_t view_id) {
+  if (!Usable() || surface == nullptr || view_id <= 0) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(feedback_mu_);
+    // An added view that is not shown gets no replies until it is; its
+    // clock is then simply old, so stop asking rather than grow.
+    if (view_feedback_in_flight_.size() >= kFeedbackInFlightCap) {
+      return;
+    }
+  }
+  auto* raw = wl::construct_at_end<ptc::wp_presentation_feedback_traits,
+                                   ptc::wp_presentation_traits::Op::Feedback>(
+      *presentation_, reinterpret_cast<wl_proxy*>(surface));
+  if (raw == nullptr) {
+    return;
+  }
+  auto handler = std::make_unique<ViewFeedbackHandler>(this, view_id);
+  handler->_SetProxy(raw);
+  std::lock_guard<std::mutex> lock(feedback_mu_);
+  view_feedback_in_flight_.push_back(std::move(handler));
+}
+
+void WaylandVsyncProvider::RetireViewFeedback(ViewFeedbackHandler* fb) {
+  // As RetireFeedback: whoever removes it from the vector destroys it, here
+  // or in Stop().
+  std::unique_ptr<ViewFeedbackHandler> owned;
+  {
+    std::lock_guard<std::mutex> lock(feedback_mu_);
+    auto& vec = view_feedback_in_flight_;
+    auto it = std::find_if(vec.begin(), vec.end(),
+                           [fb](const std::unique_ptr<ViewFeedbackHandler>& h) {
+                             return h.get() == fb;
+                           });
+    if (it != vec.end()) {
+      owned = std::move(*it);
+      vec.erase(it);
+    }
+  }
+}
+
 void WaylandVsyncProvider::RetireFeedback(WpFeedbackHandler* fb) {
   // Race-safe: only the path that removes `fb` from the vector destroys it (the
   // unique_ptr's dtor). If Stop() swapped the vector out, IT owns destruction.
@@ -455,11 +526,14 @@ void WaylandVsyncProvider::OnDiscarded(WpFeedbackHandler* fb) {
 
 void WaylandVsyncProvider::Stop() {
   std::vector<std::unique_ptr<WpFeedbackHandler>> drained;
+  std::vector<std::unique_ptr<ViewFeedbackHandler>> drained_views;
   {
     std::lock_guard<std::mutex> lock(feedback_mu_);
     drained.swap(feedback_in_flight_);
+    drained_views.swap(view_feedback_in_flight_);
   }
   drained.clear();  // destroys each feedback proxy, canceling its listener
+  drained_views.clear();
   feedback_pending_.store(false, std::memory_order_release);
   in_flight_.store(0, std::memory_order_release);
   last_present_ns_.store(0, std::memory_order_release);
