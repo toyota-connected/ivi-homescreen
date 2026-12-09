@@ -397,6 +397,13 @@ views' newest buffers and commit (or, on the GL fallback, composite and swap).
 The flip lands on the same vblank either way. A producer buffer submitted just
 after the flip makes that vblank instead of the next.
 
+Only a frame with a platform view in it waits (#980). Nothing else in a frame
+is latched late, and the wait is on Flutter's raster thread, which cannot
+start its next frame meanwhile: with an external texture and Flutter drawing
+every refresh, waiting cost about 9 frames a second. The startup log names the
+window (`repaint window 5000 us, widened after a missed vblank, ...`), and each
+widening and the return to the base are logged.
+
 The GL fallback waits only at depth 1; at depth 2 its frame queues behind the
 flip as described above. `IVI_DRM_REPAINT_WINDOW_US` sets the margin (default
 5000; `0` turns it off).

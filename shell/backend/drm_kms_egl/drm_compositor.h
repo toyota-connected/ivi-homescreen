@@ -183,6 +183,11 @@ class DrmCompositor : public IFlipSink {
   // as view 0's clock is the engine's.
   void SetClockViewId(int64_t view_id) { clock_view_id_ = view_id; }
 
+  // Whether a frame has a platform view in it, which is what the repaint
+  // window holds a present for (WaitForRepaintWindow).
+  [[nodiscard]] static bool LatchesPlatformViews(const FlutterLayer** layers,
+                                                 size_t count);
+
   // Multi-view present entry. The backend's present_view_callback routes each
   // view to its own output's compositor (DrmBackend::CompositorForView), so
   // whatever view_id arrives here is this compositor's, and it scans out to
@@ -410,8 +415,11 @@ class DrmCompositor : public IFlipSink {
   bool WaitForPendingFlip() const;
   // Then hold until the repaint window before the next vblank opens, so a
   // producer buffer that lands meanwhile makes that vblank. See
-  // backend/common/repaint_window.h.
-  void WaitForRepaintWindow();
+  // backend/common/repaint_window.h. Only for a frame with a platform view in
+  // it (@p latches): nothing else is latched late, the flip lands on the same
+  // vblank either way, and the hold is Flutter's raster thread's, which then
+  // cannot start its next frame (#980).
+  void WaitForRepaintWindow(bool latches);
 
   // Fire the platform-view scanout releases held since the last present, now
   // that WaitForPendingFlip has confirmed their displacing flip completed.

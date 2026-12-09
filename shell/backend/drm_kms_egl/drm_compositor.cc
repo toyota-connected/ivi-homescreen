@@ -381,6 +381,10 @@ DrmCompositor::DrmCompositor(DrmBackend* backend, DrmOutputContext out)
   repaint_window_base_ns_ = RepaintWindowNsFromEnv(kDefaultRepaintWindowNs);
   repaint_window_adapts_ = RepaintWindowAdaptsFromEnv();
   repaint_window_ns_.store(repaint_window_base_ns_, std::memory_order_relaxed);
+  ihs::log::info(
+      "[DrmCompositor] repaint window {} us{}, for frames with a platform view",
+      repaint_window_base_ns_ / 1000,
+      repaint_window_adapts_ ? ", widened after a missed vblank" : ", fixed");
   // Before the first present, by the only path known yet: the pipeline depth.
   latch_lead_ns_.store(backend_->cfg_.pipeline_depth >= 2
                            ? 0U
@@ -2057,14 +2061,42 @@ void DrmCompositor::AdaptRepaintWindow(const uint64_t shown_ns) {
   if (verdict == FlipVerdict::kUnjudged || !repaint_window_adapts_) {
     return;
   }
-  repaint_window_ns_.store(
-      AdaptRepaintWindowNs(repaint_window_ns_.load(std::memory_order_relaxed),
-                           repaint_window_base_ns_, refresh_ns_,
-                           verdict == FlipVerdict::kMissed),
-      std::memory_order_relaxed);
+  const uint64_t was = repaint_window_ns_.load(std::memory_order_relaxed);
+  const uint64_t now =
+      AdaptRepaintWindowNs(was, repaint_window_base_ns_, refresh_ns_,
+                           verdict == FlipVerdict::kMissed);
+  repaint_window_ns_.store(now, std::memory_order_relaxed);
+  // Each widening (a miss; at most a few before the cap) and the return to
+  // the base, not every step of the easing back.
+  if (now > was) {
+    ihs::log::info(
+        "[DrmCompositor] repaint window widened to {} us after a missed "
+        "vblank",
+        now / 1000);
+  } else if (now != was && now == repaint_window_base_ns_) {
+    ihs::log::info("[DrmCompositor] repaint window back to {} us", now / 1000);
+  }
 }
 
-void DrmCompositor::WaitForRepaintWindow() {
+bool DrmCompositor::LatchesPlatformViews(const FlutterLayer** layers,
+                                         const size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (layers[i] != nullptr &&
+        layers[i]->type == kFlutterLayerContentTypePlatformView) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void DrmCompositor::WaitForRepaintWindow(const bool latches) {
+  if (!latches) {
+    // Commit at once: the flip still lands on the next vblank, and the
+    // raster thread is free for the next frame sooner. Not judged, as a
+    // wider window would not have helped it.
+    window_target_ns_ = 0;
+    return;
+  }
   const uint64_t arrival = NsNow();
   const uint64_t last_flip = last_flip_ns_.load(std::memory_order_acquire);
   const uint64_t window = repaint_window_ns_.load(std::memory_order_relaxed);
@@ -2162,7 +2194,7 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   // Present below waits out the pending flip there anyway, and at depth 2 the
   // frame is meant to queue behind it rather than wait.
   if (backend_->cfg_.pipeline_depth < 2 && backend_->WaitForPendingFlip()) {
-    WaitForRepaintWindow();
+    WaitForRepaintWindow(LatchesPlatformViews(layers, count));
   }
 
   std::vector<DeferredScanoutRelease> previous = TakeDeferredScanoutReleases();
@@ -2565,7 +2597,7 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return true;  // paused: the flip will not complete; skip the frame
   }
-  WaitForRepaintWindow();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, count));
   DrainDeferredScanoutReleases();
   // The commit that took the CRTC back from the scene has landed, so nothing
   // the scene held is on screen any more.
@@ -2866,7 +2898,7 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, count);
   }
-  WaitForRepaintWindow();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, count));
 
   // The previous frame's flip has completed, so anything held for a post-flip
   // release is off the plane -- return it to its producer.
@@ -3586,7 +3618,7 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, layer_count);
   }
-  WaitForRepaintWindow();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count));
   const uint64_t t1 = profile ? NsNow() : 0;
 
   // ── Build the drm-cxx Output with one Layer per Flutter layer ──
@@ -4183,7 +4215,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, layer_count);
   }
-  WaitForRepaintWindow();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count));
   const uint64_t t1 = profile ? NsNow() : 0;
 
   // The previous frame's flip has now completed, so every platform-view buffer
@@ -5532,7 +5564,7 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, count);
   }
-  WaitForRepaintWindow();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, count));
   const uint64_t t1 = profile ? NsNow() : 0;
 
   // Find the single backing-store layer. Any platform-view layer, or
