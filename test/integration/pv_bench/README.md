@@ -51,6 +51,11 @@ old the last vblank is, the period, the hand-out phase and whether pacing is
 on, or the error it returned.  A working clock shows an age under a period or
 two and the display's period.
 
+`PV_BENCH_VIEW_CLOCK=<view id>` does the same for
+`ihs_pv_flutter_view_frame_clock` and that view's display (ABI 1.30): age,
+period, and whether that display drives the engine.  For an added view the
+age grows while it shows nothing new.  An error is logged as its code.
+
 ## Build
 
 The producer is built out of tree, against a configured shell build:

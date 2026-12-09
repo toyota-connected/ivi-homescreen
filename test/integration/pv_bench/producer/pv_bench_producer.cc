@@ -858,6 +858,7 @@ class BenchView {
       if (now - window >= std::chrono::seconds(1)) {
         const double secs = std::chrono::duration<double>(now - window).count();
         LogFrameClock();
+        LogViewFrameClock();
         // Frames that reached the screen, and how many of them went straight
         // from this producer's buffer to a plane. 0 presented against a full
         // submit rate is a shell that predates the presented callback.
@@ -956,6 +957,43 @@ class BenchView {
             1e6,
         clock.period_ns / 1e6, clock.hand_out_ns / 1000,
         (clock.flags & IHS_FLUTTER_FRAME_PACED) != 0 ? "paced" : "not paced");
+  }
+
+  // PV_BENCH_VIEW_CLOCK=<view id>: once a second, what
+  // ihs_pv_flutter_view_frame_clock reports for that view's display, with the
+  // same age (#966).
+  void LogViewFrameClock() {
+    static const int64_t view = [] {
+      const char* env = ::getenv("PV_BENCH_VIEW_CLOCK");
+      if (env == nullptr || *env == '\0') {
+        return int64_t{-1};
+      }
+      char* end = nullptr;
+      const long long id = std::strtoll(env, &end, 10);
+      return (*end == '\0' && id >= 0) ? static_cast<int64_t>(id) : int64_t{-1};
+    }();
+    if (view < 0) {
+      return;
+    }
+    IhsFlutterFrameClock clock{};
+    clock.struct_size = sizeof(clock);
+    const int rc = ihs_pv_flutter_view_frame_clock(view, &clock);
+    if (rc != IHS_PV_OK) {
+      Log("view %lld clock: rc=%d", static_cast<long long>(view), rc);
+      return;
+    }
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull +
+                            static_cast<uint64_t>(ts.tv_nsec);
+    Log("view %lld clock: vblank age %.2f ms, period %.3f ms, %s",
+        static_cast<long long>(view),
+        (static_cast<double>(now_ns) - static_cast<double>(clock.vblank_ns)) /
+            1e6,
+        clock.period_ns / 1e6,
+        (clock.flags & IHS_FLUTTER_FRAME_DRIVES_ENGINE) != 0
+            ? "drives the engine"
+            : "does not drive the engine");
   }
 
   std::atomic<uint64_t> idles_{0};

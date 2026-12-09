@@ -34,6 +34,10 @@
 #                  a built pv_bench producer (test/integration/pv_bench); the
 #                  app then shows its platform view in view 1, and the harness
 #                  asserts the producer's frames are reported presented (#965)
+#                  and reports view 1's display clock (#966). That clock is
+#                  live only when the compositor's presentation clock is
+#                  CLOCK_MONOTONIC, which headless weston's is not; then the
+#                  call must answer unsupported (-3) and nothing else
 #   CYCLE_MS       with --hotplug: headless-2 is unplugged this long after
 #                  weston starts and plugged back in as long after (default 3000)
 #
@@ -180,7 +184,7 @@ if [ "$HOTPLUG" = "1" ]; then
   SHELL_ENV+=(IVI_WL_SWAP_INTERVAL=0)
 fi
 env "${SHELL_ENV[@]}" WAYLAND_DISPLAY="$SOCKET" WAYLAND_DEBUG=client \
-  "$HOMESCREEN" -b "$WORK/bundle" >"$LOG" 2>&1 &
+  PV_BENCH_VIEW_CLOCK=1 "$HOMESCREEN" -b "$WORK/bundle" >"$LOG" 2>&1 &
 HS_PID=$!
 
 sleep "$STARTUP_GRACE"
@@ -292,6 +296,16 @@ if [ -n "${MULTI_VIEW_PV_PRODUCER:-}" ]; then
     fi
   else
     echo "FAIL: the app put no platform view in view 1 (producer not loaded?)" >&2
+    fail=1
+  fi
+  clock=$(grep -aoE "view 1 clock: .*" "$LOG" | tail -1 || true)
+  period=$(printf '%s\n' "$clock" | grep -oE "period [0-9.]+" | cut -d' ' -f2)
+  if [ -n "$period" ] && awk -v p="$period" 'BEGIN { exit !(p >= 5 && p <= 50) }'; then
+    note "$clock"
+  elif [ "$clock" = "view 1 clock: rc=-3" ]; then
+    note "view 1 clock: unsupported here (presentation clock not monotonic)"
+  else
+    echo "FAIL: view 1's clock: ${clock:-nothing logged}" >&2
     fail=1
   fi
 fi
