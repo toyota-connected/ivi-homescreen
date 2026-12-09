@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
 #include "asio/bind_executor.hpp"
@@ -57,6 +58,19 @@ HeadlessEglBackend* BackendOf(void* user_data) {
 
 }  // namespace
 
+std::unique_ptr<INv12Consumer> MakeHeadlessEglConsumer(const char* spec) {
+  const std::string_view s = spec != nullptr ? spec : "file:out.h264";
+  if (s == kHeadlessEglSinkNone) {
+    return nullptr;
+  }
+  auto consumer = MakeNv12Consumer(s);
+  if (consumer == nullptr) {
+    ihs::log::error("[HeadlessEgl] IVI_ENC_SINK '{}' names no consumer",
+                    std::string(s));
+  }
+  return consumer;
+}
+
 HeadlessEglBackend::HeadlessEglBackend(uint32_t initial_width,
                                        uint32_t initial_height,
                                        std::unique_ptr<INv12Consumer> consumer)
@@ -85,6 +99,12 @@ HeadlessEglBackend::HeadlessEglBackend(uint32_t initial_width,
   // consumer attaches. Exercises the mode on this backend for validation.
   const char* freerun_env = std::getenv("IVI_HEADLESS_FREERUN");
   free_run_ = freerun_env != nullptr && freerun_env[0] == '1';
+
+  if (consumer_ == nullptr) {
+    encode_off_.store(true, std::memory_order_relaxed);
+    ihs::log::info(
+        "[HeadlessEgl] no consumer: frames are rendered, nothing is encoded");
+  }
 
   const char* node = std::getenv("IVI_ENC_RENDER_NODE");
   if (!InitEgl(node != nullptr ? node : "/dev/dri/renderD128")) {
@@ -280,9 +300,9 @@ bool HeadlessEglBackend::MakeCurrent() {
   // frames: refusing here left the engine with no context, and the app
   // rendered nothing at all (#957). The size is fixed, so a failure is not
   // retried.
-  if (!target_ready_ && !packer_failed_.load(std::memory_order_acquire) &&
+  if (!target_ready_ && !encode_off_.load(std::memory_order_acquire) &&
       !InitRenderTarget()) {
-    packer_failed_.store(true, std::memory_order_release);
+    encode_off_.store(true, std::memory_order_release);
     ihs::log::error(
         "[HeadlessEgl] encode path unavailable; Flutter keeps rendering, "
         "nothing is encoded");
@@ -300,7 +320,7 @@ void HeadlessEglBackend::StopConsumerPacing() {
     return;
   }
   asio::post(*platform_task_runner_->GetStrandContext(), [this]() {
-    if (pacer_ != nullptr && packer_failed_.load(std::memory_order_acquire)) {
+    if (pacer_ != nullptr && encode_off_.load(std::memory_order_acquire)) {
       pacer_->SetFreeRun(true);
     }
   });
@@ -320,7 +340,7 @@ bool HeadlessEglBackend::MakeResourceCurrent() {
 }
 
 bool HeadlessEglBackend::Present(const FlutterPresentInfo* /*info*/) {
-  if (!target_ready_ && !packer_failed_.load(std::memory_order_relaxed)) {
+  if (!target_ready_ && !encode_off_.load(std::memory_order_relaxed)) {
     return false;
   }
   // Advance the swap chain: the driver publishes the frame the engine just

@@ -782,12 +782,11 @@ std::shared_ptr<Backend> MakeHeadlessEglBackend(
     IDisplay* /*display*/) {
   WarnDrmRotationIgnored(config, "headless-egl", kHeadlessRotates);
   // Consumer picked at startup from IVI_ENC_SINK (the part after "encoder:"):
-  // file:<path> (default) or webrtc:<host>:<port>.
-  const char* spec = std::getenv("IVI_ENC_SINK");
-  auto consumer = MakeNv12Consumer(spec != nullptr ? spec : "file:out.h264");
+  // file:<path> (default), webrtc:<host>:<port>, or none.
   return std::make_shared<HeadlessEglBackend>(
       config.view.width.value_or(kDefaultViewWidth),
-      config.view.height.value_or(kDefaultViewHeight), std::move(consumer));
+      config.view.height.value_or(kDefaultViewHeight),
+      MakeHeadlessEglConsumer(std::getenv("IVI_ENC_SINK")));
 }
 #endif
 

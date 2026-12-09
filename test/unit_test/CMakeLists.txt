@@ -334,6 +334,10 @@ if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_HEADLESS_EGL OR
     # point, which only a GL-based backend links.
     add_subdirectory(gl_compositor_can_blit-test)
 endif ()
+# headless-egl is compiled only when its backend is.
+if (BUILD_BACKEND_HEADLESS_EGL)
+    add_subdirectory(headless_egl_no_encode-test)
+endif ()
 add_subdirectory(shared_library-test)
 add_subdirectory(backing_store_pool-test)
 # The wayland vsync grid exists only in a Wayland build -- same reasoning as
