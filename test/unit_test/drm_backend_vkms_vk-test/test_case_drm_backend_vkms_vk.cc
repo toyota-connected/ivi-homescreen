@@ -1756,8 +1756,8 @@ class PvHostVkmsVk : public ::testing::Test {
   }
 
   // One frame of the UI with the view composited over it; the view alone
-  // once it is disposed.
-  bool Present() {
+  // once it is disposed. The UI alone with @with_view false.
+  bool Present(const bool with_view = true) {
     FlutterBackingStoreConfig cfg{};
     cfg.struct_size = sizeof(FlutterBackingStoreConfig);
     cfg.size = FlutterSize{static_cast<double>(card_.mode_w),
@@ -1781,7 +1781,7 @@ class PvHostVkmsVk : public ::testing::Test {
     view.size =
         FlutterSize{static_cast<double>(kViewW), static_cast<double>(kViewH)};
     const FlutterLayer* layers[] = {&ui, &view};
-    const bool ok = backend_->PresentLayersForTest(layers, 2);
+    const bool ok = backend_->PresentLayersForTest(layers, with_view ? 2 : 1);
     backend_->CollectBackingStoreForTest(&bs);
     return ok;
   }
@@ -2292,6 +2292,95 @@ TEST_F(PvHostVkmsVk, CapabilitiesReportWhenTheShellTakesAFrame) {
   ASSERT_EQ(ihs_pv_query_capabilities(&old), IHS_PV_OK);
   EXPECT_EQ(old.latch_lead_ns, 0xababababU)
       << "written past the end of an older caller's struct";
+}
+
+// The repaint window holds a present only for a frame with a platform view
+// in it (#983): nothing else is latched late, and the hold is Flutter's
+// raster thread's.
+TEST(VulkanDrmRepaintWindow, OnlyAFrameWithAPlatformViewIsHeld) {
+  FlutterLayer store{};
+  store.type = kFlutterLayerContentTypeBackingStore;
+  FlutterLayer pv{};
+  pv.type = kFlutterLayerContentTypePlatformView;
+  const FlutterLayer* none[] = {&store, &store};
+  const FlutterLayer* some[] = {&store, &pv, &store};
+  EXPECT_FALSE(VulkanDrmBackend::LatchesPlatformViews(nullptr, 0));
+  EXPECT_FALSE(VulkanDrmBackend::LatchesPlatformViews(none, 2));
+  EXPECT_TRUE(VulkanDrmBackend::LatchesPlatformViews(some, 3));
+}
+
+namespace {
+
+// A fixed 2 ms window, so a miss cannot widen it while a case times it.
+class PvHostVkmsVkFixedWindow : public PvHostVkmsVk {
+ protected:
+  void SetUp() override {
+    for (const char* name : {kWindowUs, kAdapt}) {
+      if (const char* prev = std::getenv(name); prev != nullptr) {
+        saved_[name] = prev;
+      }
+    }
+    ::setenv(kWindowUs, "2000", 1);
+    ::setenv(kAdapt, "0", 1);
+    PvHostVkmsVk::SetUp();
+  }
+
+  void TearDown() override {
+    PvHostVkmsVk::TearDown();
+    for (const char* name : {kWindowUs, kAdapt}) {
+      if (const auto it = saved_.find(name); it != saved_.end()) {
+        ::setenv(name, it->second.c_str(), 1);
+      } else {
+        ::unsetenv(name);
+      }
+    }
+  }
+
+  // Presents with the view and waits for its flip.
+  void Settle() {
+    ASSERT_TRUE(Present());
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (backend_->FlipPendingForTest() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    ASSERT_FALSE(backend_->FlipPendingForTest()) << "no flip completed";
+  }
+
+ private:
+  static constexpr const char* kWindowUs = "IVI_DRM_REPAINT_WINDOW_US";
+  static constexpr const char* kAdapt = "IVI_DRM_REPAINT_WINDOW_ADAPT";
+  std::map<std::string, std::string> saved_;
+};
+
+}  // namespace
+
+// A present just after a flip waits most of a refresh for the window -- but
+// not one with no platform view, which composites and commits at once.
+TEST_F(PvHostVkmsVkFixedWindow, AFrameWithNoPlatformViewIsNotHeld) {
+  const uint64_t period = backend_->RefreshPeriodNs();
+  ASSERT_GT(period, 0U);
+
+  // Twice: the first flip is the modeset's, which leaves no vblank to time
+  // the window from.
+  Settle();
+  Settle();
+  auto t0 = std::chrono::steady_clock::now();
+  ASSERT_TRUE(Present());
+  const auto held = std::chrono::steady_clock::now() - t0;
+
+  Settle();
+  t0 = std::chrono::steady_clock::now();
+  ASSERT_TRUE(Present(/*with_view=*/false));
+  const auto not_held = std::chrono::steady_clock::now() - t0;
+
+  EXPECT_GT(std::chrono::nanoseconds(held).count(),
+            static_cast<int64_t>(period / 4))
+      << "the platform view's frame was not held for the window";
+  EXPECT_LT(std::chrono::nanoseconds(not_held).count(),
+            static_cast<int64_t>(period / 4))
+      << "a frame with no platform view waited for the window";
 }
 
 int main(int argc, char** argv) {

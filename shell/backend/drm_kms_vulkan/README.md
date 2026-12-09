@@ -355,6 +355,12 @@ same vblank either way. A producer that renders just after each flip (a map
 following the display) gets its frame into the present already waiting,
 instead of a refresh later.
 
+Only a frame with a platform view in it waits (#983). Nothing else in a frame
+is latched late, and the wait is on Flutter's raster thread, which cannot
+start its next frame meanwhile. The startup log names the window
+(`repaint window 5000 us, widened after a missed vblank, ...`), and each
+widening and the return to the base are logged.
+
 The margin covers the composite and the commit:
 
 - Too wide gives a producer less of the refresh to land in.
