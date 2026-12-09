@@ -21,14 +21,19 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "backend/backend.h"
 #include "view/display_metadata.h"
 
+using homescreen::DiagonalDensityDpi;
 using homescreen::DisplayIdForView;
 using homescreen::IsAspectRatioAsSize;
+using homescreen::JudgePhysicalSize;
 using homescreen::kPrimaryDisplayId;
 using homescreen::MakeDisplayMetadata;
 using homescreen::OutputDensityDpi;
+using homescreen::PhysicalSizeVerdict;
 using homescreen::PixelRatioForOutput;
 using homescreen::PixelRatioFromDensity;
 using homescreen::ViewExtent;
@@ -171,6 +176,44 @@ TEST(PixelRatioFromDensity, AnAspectRatioIsNotASize) {
       << "would otherwise read as 305 dpi";
 }
 
+TEST(PixelRatioFromDensity, AnImplausiblyDenseSizeIsUnknown) {
+  // Not an aspect ratio, but far too small for the mode: 1119 dpi.
+  EXPECT_FALSE(OutputDensityDpi(1920, 1080, 40, 30).has_value());
+  // A phone-class panel, 5" 1080p at about 440 dpi, is still a size.
+  EXPECT_TRUE(OutputDensityDpi(1920, 1080, 111, 62).has_value());
+}
+
+TEST(PixelRatioFromDensity, EachUnusableSizeSaysWhy) {
+  EXPECT_EQ(JudgePhysicalSize(1280, 800, 261, 163),
+            PhysicalSizeVerdict::kUsable);
+  EXPECT_EQ(JudgePhysicalSize(1280, 800, 0, 0), PhysicalSizeVerdict::kNoSize);
+  EXPECT_EQ(JudgePhysicalSize(1920, 1080, 160, 90),
+            PhysicalSizeVerdict::kAspectRatio);
+  EXPECT_EQ(JudgePhysicalSize(1920, 1080, 40, 30),
+            PhysicalSizeVerdict::kTooDense);
+  // A 0.7" 1080p microdisplay is really that dense; it still gets the
+  // default ratio, and the verdict says the density is why.
+  EXPECT_EQ(JudgePhysicalSize(1920, 1080, 16, 8),
+            PhysicalSizeVerdict::kTooDense);
+}
+
+TEST(PixelRatioFromDensity, TheDiagonalDensityDoesNotJudge) {
+  ASSERT_TRUE(DiagonalDensityDpi(1920, 1080, 40, 30).has_value());
+  EXPECT_NEAR(*DiagonalDensityDpi(1920, 1080, 40, 30), 1119.1, 0.1);
+  EXPECT_FALSE(DiagonalDensityDpi(1920, 1080, 0, 30).has_value());
+}
+
+TEST(PixelRatioFromDensity, ThePanelsOwnModeGoesWithItsSize) {
+  // A swap from a 1920x1080 panel to a 7" 800x480 one (154x86 mm), reference
+  // 96: the new panel's mode gives 1.40; the old mode with the new
+  // millimeters would give 3.30, which is why PhysicalSize() reports a
+  // queued extent change's mode.
+  EXPECT_DOUBLE_EQ(
+      *PixelRatioFromDensity(OutputDensityDpi(800, 480, 154, 86), 96.0), 1.4);
+  EXPECT_DOUBLE_EQ(
+      *PixelRatioFromDensity(OutputDensityDpi(1920, 1080, 154, 86), 96.0), 3.3);
+}
+
 TEST(PixelRatioFromDensity, AReferenceDensityPanelRunsAtOne) {
   EXPECT_DOUBLE_EQ(
       *PixelRatioFromDensity(OutputDensityDpi(1280, 800, 261, 163), 124.7),
@@ -199,6 +242,12 @@ TEST(PixelRatioFromDensity, NoRatioWithoutADensityOrAReference) {
   EXPECT_FALSE(PixelRatioFromDensity(std::nullopt, 96.0).has_value());
   EXPECT_FALSE(PixelRatioFromDensity(124.6, 0.0).has_value());
   EXPECT_FALSE(PixelRatioFromDensity(124.6, -1.0).has_value());
+  EXPECT_FALSE(
+      PixelRatioFromDensity(124.6, std::numeric_limits<double>::infinity())
+          .has_value());
+  EXPECT_FALSE(
+      PixelRatioFromDensity(124.6, std::numeric_limits<double>::quiet_NaN())
+          .has_value());
 }
 
 // One engine on several outputs (#962): each view on a display of its own.

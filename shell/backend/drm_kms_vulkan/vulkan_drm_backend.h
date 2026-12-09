@@ -286,6 +286,19 @@ class VulkanDrmBackend final : public Backend {
     return scanout_connector_name_;
   }
 
+  // |Backend| The connector's physical size with the mode being scanned out,
+  // as the connector reports it -- 0 mm when it has none. nullopt until the
+  // compositor is set up, which Create() does before the app can ask.
+  [[nodiscard]] std::optional<PhysicalOutputSize> PhysicalSize()
+      const override {
+    if (scanout_connector_id_ == 0) {
+      return std::nullopt;
+    }
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    return PhysicalOutputSize{scanout_mode_.hdisplay, scanout_mode_.vdisplay,
+                              scanout_width_mm_, scanout_height_mm_};
+  }
+
   // |Backend| Re-resolve the connector's mode and adopt it if only the timing
   // moved (RequestModeChange). Returns true when it did, so the app re-reports
   // the display to the engine; an extent change is reported and not adopted.
@@ -538,6 +551,11 @@ class VulkanDrmBackend final : public Backend {
   uint32_t scanout_connector_id_{0};
   // Written once by SetupCompositor, before the app can ask.
   std::string scanout_connector_name_;
+  // The connector's physical size, millimeters: written by SetupCompositor,
+  // and re-read by OnOutputReconfigured on the platform thread, which is also
+  // where PhysicalSize() is asked.
+  uint32_t scanout_width_mm_{0};
+  uint32_t scanout_height_mm_{0};
   uint32_t scanout_crtc_id_{0};
   // A refresh-only change waiting for the raster thread's next commit.
   // mode_change_pending_ is the cheap per-commit check; the mode itself is

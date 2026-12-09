@@ -331,7 +331,7 @@ file see
 | `[[view]]` | `height` | `int` | `720` | `int` | all |
 | `[[view]]` | `output_index` | `int` | `0` | `int` | all |
 | `[[view]]` | `pixel_ratio` | `float` | `1.0` | `float` | all |
-| `[[view]]` | `reference_dpi` | `float` | `—` | `float` | drm-kms-egl |
+| `[[view]]` | `reference_dpi` | `float` | `—` | `positive float` | drm-kms-egl, drm-kms-vulkan |
 | `[[view]]` | `width` | `int` | `1920` | `int` | all |
 | `[view.args]` | `dart` | `array<string>` | `[]` | `array<string>` | all |
 | `[view.args]` | `engine` | `array<string>` | `[]` | `array<string>` | all |
@@ -520,16 +520,31 @@ The startup log names the result and where it came from:
 [FlutterView] pixel ratio 1.20: output 1280x800 px, 217x136 mm (149.7 dpi), reference 124.7 dpi
 ```
 
-- An explicit `pixel_ratio` (or `-p`) wins; `reference_dpi` is then not used,
-  and the log says so.
-- An output that reports no usable physical size leaves the pixel ratio at
-  1.0, with a warning naming what it reported: 0 mm, or an aspect ratio in
-  place of a size (160x90 or 160x100 mm and the like, which some TVs and
-  projectors put in their EDID).
+- `pixel_ratio` and `reference_dpi` are two ways of setting the same thing,
+  so across [layers](#parameter-loading-order) the later one wins: a
+  `--reference-dpi` on the command line replaces a `pixel_ratio` from the
+  bundle's `config.toml`, and a later `pixel_ratio` replaces an earlier
+  `reference_dpi`. A layer that sets both keeps both, and `pixel_ratio` wins;
+  `reference_dpi` is then not used, and the log says so.
+- `reference_dpi` must be a positive, finite number. In TOML anything else is
+  ignored with an error; on the command line it is fatal.
+- An output whose reported size cannot give a density leaves the pixel ratio
+  at 1.0, with a warning that says which case it is: no size (0 mm); an
+  aspect ratio in place of a size (160x90 or 160x100 mm and the like, which
+  some TVs and projectors put in their EDID); or a density above 600 dpi (40x30
+  mm on a 1080p display, say). Some panels really are that dense -- a 0.7"
+  1080p microdisplay is about 3000 dpi, a small 4K panel about 800 -- and get
+  1.0 as well; set `pixel_ratio` for those.
 - So does a backend that does not report the physical size at all, with its
-  own warning. drm-kms-egl reports it; the other backends do not yet.
-- The ratio is resolved once, from the view's primary output, when the view
-  starts. Additional `[[view.output]]` displays run at the same ratio.
+  own warning. drm-kms-egl and drm-kms-vulkan report it; the other backends
+  do not yet.
+- The ratio is resolved from the view's primary output when the view starts,
+  and again when that output is reconfigured -- a different display on the
+  same connector can bring a different size -- always with the mode that goes
+  with that size: a new extent is taken into account before drm-kms-egl
+  adopts it. When the ratio changes, the view's window metrics are sent
+  again, with the new extent if there is one. Additional `[[view.output]]`
+  displays follow their own outputs.
 - The app has to lay out within the smaller logical size a ratio above 1.0
   gives it (667x1067 logical pixels for 800x1280 at 1.2).
 

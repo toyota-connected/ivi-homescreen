@@ -39,6 +39,10 @@ struct ScanoutTarget {
   uint32_t plane_count = 0;
   uint32_t mode_width = 0;
   uint32_t mode_height = 0;
+  // The connector's physical size (EDID, or the panel driver's .size), in
+  // millimeters; 0 when it reports none.
+  uint32_t width_mm = 0;
+  uint32_t height_mm = 0;
   drmModeModeInfo mode{};  // full mode for the LayerScene modeset
   std::vector<uint64_t> plane_modifiers;  // for the queried fourcc
 };

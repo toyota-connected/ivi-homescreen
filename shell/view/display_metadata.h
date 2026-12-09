@@ -112,18 +112,24 @@ inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
          (w == 1600 && (h == 900 || h == 1000));
 }
 
+// Densities above this fall back to the default ratio. A size outside the
+// aspect-ratio list but far too small for the mode (40x30 mm on a 1080p
+// display reads as 1119 dpi) is more likely wrong than real. Some panels are
+// really that dense -- a 0.7" 1080p microdisplay is about 3000 dpi, a small
+// 4K panel about 800 -- and get the default ratio too, with a log line that
+// says the density is why.
+inline constexpr double kMaxPlausibleDensityDpi = 600.0;
+
 // An output's pixel density, in pixels per inch, from its mode and the
-// physical size it reports. Taken along the diagonal, so the result does not
-// depend on which way the panel is turned. nullopt when the size is unusable:
-// either side 0 -- a connector without EDID size, for one -- or an aspect
-// ratio in place of a size (IsAspectRatioAsSize).
-[[nodiscard]] inline std::optional<double> OutputDensityDpi(
+// physical size it reports, taken along the diagonal so the result does not
+// depend on which way the panel is turned -- without judging whether the size
+// is believable (OutputDensityDpi does). nullopt when either size is 0.
+[[nodiscard]] inline std::optional<double> DiagonalDensityDpi(
     const uint32_t width_px,
     const uint32_t height_px,
     const uint32_t width_mm,
     const uint32_t height_mm) {
-  if (width_px == 0 || height_px == 0 || width_mm == 0 || height_mm == 0 ||
-      IsAspectRatioAsSize(width_mm, height_mm)) {
+  if (width_px == 0 || height_px == 0 || width_mm == 0 || height_mm == 0) {
     return std::nullopt;
   }
   const double diagonal_px =
@@ -134,16 +140,57 @@ inline constexpr FlutterEngineDisplayId kPrimaryDisplayId = 1;
   return diagonal_px / diagonal_in;
 }
 
+// Why a reported physical size cannot give a density, so a log line can say
+// which: none reported, an aspect ratio in place of a size, or a size that
+// would put the density above kMaxPlausibleDensityDpi -- a microdisplay or a
+// small 4K panel can really be that dense, but the default ratio is the safer
+// reading.
+enum class PhysicalSizeVerdict { kUsable, kNoSize, kAspectRatio, kTooDense };
+
+[[nodiscard]] inline PhysicalSizeVerdict JudgePhysicalSize(
+    const uint32_t width_px,
+    const uint32_t height_px,
+    const uint32_t width_mm,
+    const uint32_t height_mm) {
+  const std::optional<double> dpi =
+      DiagonalDensityDpi(width_px, height_px, width_mm, height_mm);
+  if (!dpi.has_value()) {
+    return PhysicalSizeVerdict::kNoSize;
+  }
+  if (IsAspectRatioAsSize(width_mm, height_mm)) {
+    return PhysicalSizeVerdict::kAspectRatio;
+  }
+  if (*dpi > kMaxPlausibleDensityDpi) {
+    return PhysicalSizeVerdict::kTooDense;
+  }
+  return PhysicalSizeVerdict::kUsable;
+}
+
+// An output's pixel density for [view] reference_dpi: DiagonalDensityDpi,
+// when JudgePhysicalSize finds the size usable; nullopt otherwise.
+[[nodiscard]] inline std::optional<double> OutputDensityDpi(
+    const uint32_t width_px,
+    const uint32_t height_px,
+    const uint32_t width_mm,
+    const uint32_t height_mm) {
+  if (JudgePhysicalSize(width_px, height_px, width_mm, height_mm) !=
+      PhysicalSizeVerdict::kUsable) {
+    return std::nullopt;
+  }
+  return DiagonalDensityDpi(width_px, height_px, width_mm, height_mm);
+}
+
 // The pixel ratio [view] reference_dpi asks for: the output's density over
 // the reference density, so that a panel of the reference density runs at
 // 1.0 and a denser one proportionally larger. Rounded to hundredths, so
 // panels of the same density get the same ratio despite the millimeter
 // rounding in what they report, and kept within [0.25, 8]. nullopt when the
-// density is unknown or the reference is not positive.
+// density is unknown or the reference is not a positive, finite number.
 [[nodiscard]] inline std::optional<double> PixelRatioFromDensity(
     const std::optional<double> density_dpi,
     const double reference_dpi) {
-  if (!density_dpi.has_value() || !(reference_dpi > 0.0) ||
+  if (!density_dpi.has_value() || !std::isfinite(reference_dpi) ||
+      !(reference_dpi > 0.0) || !std::isfinite(*density_dpi) ||
       !(*density_dpi > 0.0)) {
     return std::nullopt;
   }

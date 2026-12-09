@@ -622,6 +622,9 @@ void FlutterView::ResolveAutoPixelRatio() {
         *m_config.view.pixel_ratio, reference);
     return;
   }
+  // Re-resolving after a reconfigure: a panel without a usable size must not
+  // keep the ratio of the one before it.
+  m_auto_pixel_ratio.reset();
   if (!(reference > 0)) {
     ihs::log::warn("[FlutterView] reference_dpi {} is not positive; ignored",
                    reference);
@@ -635,15 +638,39 @@ void FlutterView::ResolveAutoPixelRatio() {
         reference, kDefaultPixelRatio);
     return;
   }
+  switch (homescreen::JudgePhysicalSize(size->width_px, size->height_px,
+                                        size->width_mm, size->height_mm)) {
+    case homescreen::PhysicalSizeVerdict::kUsable:
+      break;
+    case homescreen::PhysicalSizeVerdict::kNoSize:
+      ihs::log::warn(
+          "[FlutterView] reference_dpi {}: the output reports no physical "
+          "size ({}x{} mm); pixel ratio {}",
+          reference, size->width_mm, size->height_mm, kDefaultPixelRatio);
+      return;
+    case homescreen::PhysicalSizeVerdict::kAspectRatio:
+      ihs::log::warn(
+          "[FlutterView] reference_dpi {}: the output reports an aspect "
+          "ratio, not a size ({}x{} mm); pixel ratio {}",
+          reference, size->width_mm, size->height_mm, kDefaultPixelRatio);
+      return;
+    case homescreen::PhysicalSizeVerdict::kTooDense:
+      ihs::log::warn(
+          "[FlutterView] reference_dpi {}: {}x{} px on {}x{} mm is {:.0f} "
+          "dpi, above the {:.0f} dpi taken as plausible; pixel ratio {}",
+          reference, size->width_px, size->height_px, size->width_mm,
+          size->height_mm,
+          homescreen::DiagonalDensityDpi(size->width_px, size->height_px,
+                                         size->width_mm, size->height_mm)
+              .value_or(0.0),
+          homescreen::kMaxPlausibleDensityDpi, kDefaultPixelRatio);
+      return;
+  }
   const std::optional<double> dpi = homescreen::OutputDensityDpi(
       size->width_px, size->height_px, size->width_mm, size->height_mm);
   const std::optional<double> ratio =
       homescreen::PixelRatioFromDensity(dpi, reference);
   if (!ratio.has_value()) {
-    ihs::log::warn(
-        "[FlutterView] reference_dpi {}: the output reports no usable "
-        "physical size ({}x{} mm); pixel ratio {}",
-        reference, size->width_mm, size->height_mm, kDefaultPixelRatio);
     return;
   }
   m_auto_pixel_ratio = ratio;
@@ -921,6 +948,12 @@ bool FlutterView::Initialize() {
   // does not resize the view (#765).
   if (auto* drm_backend = dynamic_cast<DrmBackend*>(m_backend.get())) {
     drm_backend->SetExtentAdoptedHandler([this]() {
+      // The adopted mode is the one the ratio has to go with. Resolved again
+      // here so it holds whatever PhysicalSize() said when the change was
+      // queued; SetWindowSize sends it with the new extent.
+      if (const std::optional<double> ratio = ReResolvePixelRatio()) {
+        m_flutter_engine->SetInitialPixelRatio(*ratio);
+      }
       const homescreen::ViewExtent extent = ResolveViewExtent();
       const auto result =
           m_flutter_engine->SetWindowSize(static_cast<size_t>(extent.height),
@@ -1091,8 +1124,49 @@ homescreen::ViewExtent FlutterView::ResolveViewExtent() const {
   return extent;
 }
 
-bool FlutterView::OnOutputReconfigured() const {
-  return m_backend != nullptr && m_backend->OnOutputReconfigured();
+std::optional<double> FlutterView::ReResolvePixelRatio() {
+  // pixel_ratio, when set, does not move; without reference_dpi nothing
+  // depends on the panel.
+  if (m_config.view.pixel_ratio.has_value() ||
+      !m_config.view.reference_dpi.has_value()) {
+    return std::nullopt;
+  }
+  const double before = PixelRatio();
+  ResolveAutoPixelRatio();
+  const double after = PixelRatio();
+  if (after == before) {
+    return std::nullopt;
+  }
+  ihs::log::info("[FlutterView] pixel ratio {:.2f} -> {:.2f}", before, after);
+  return after;
+}
+
+bool FlutterView::OnOutputReconfigured() {
+  if (m_backend == nullptr || !m_backend->OnOutputReconfigured()) {
+    return false;
+  }
+  // The output may now be a different panel, so a ratio taken from its
+  // density has to be taken again. Added views are not this output; they
+  // follow their own connectors (OnAdditionalOutputChanged).
+  const std::optional<double> ratio = ReResolvePixelRatio();
+  if (!ratio.has_value() || !m_flutter_engine ||
+      !m_flutter_engine->IsRunning()) {
+    return true;
+  }
+#if BUILD_BACKEND_DRM_KMS_EGL
+  // An extent change still to be adopted brings its own window metrics (the
+  // extent-adopted handler): only record the ratio for them, so Flutter is
+  // not laid out once at the old size with the new panel's ratio.
+  if (const auto* drm = dynamic_cast<const DrmBackend*>(m_backend.get());
+      drm != nullptr && drm->ExtentChangePending()) {
+    m_flutter_engine->SetInitialPixelRatio(*ratio);
+    return true;
+  }
+#endif
+  // The window metrics carry the ratio Flutter lays out with; the caller
+  // re-sends the display metadata.
+  m_flutter_engine->SetPixelRatio(*ratio);
+  return true;
 }
 
 void FlutterView::OnAdditionalOutputChanged(

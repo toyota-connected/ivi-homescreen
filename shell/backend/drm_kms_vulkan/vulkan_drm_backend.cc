@@ -1622,6 +1622,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   scanout_fourcc_ = scanout_fourcc;
   scanout_connector_id_ = target.connector_id;
   scanout_connector_name_ = target.connector_name;
+  scanout_width_mm_ = target.width_mm;
+  scanout_height_mm_ = target.height_mm;
   scanout_crtc_id_ = target.crtc_id;
   const uint32_t period_ns = timing_ns > 0 ? timing_ns : 16'666'667U;
   compositor_->period_ns = period_ns;
@@ -5253,7 +5255,17 @@ bool VulkanDrmBackend::OnOutputReconfigured() {
         scanout_connector_id_, err, driving.hdisplay, driving.vdisplay);
     return false;
   }
-  return RequestModeChange(target.mode) == ModeDivergence::kRefresh;
+  // A different display on the same connector can bring a different physical
+  // size with the same mode; PhysicalSize() has to follow it.
+  bool size_changed = false;
+  if (target.connector_id == scanout_connector_id_) {
+    size_changed = target.width_mm != scanout_width_mm_ ||
+                   target.height_mm != scanout_height_mm_;
+    scanout_width_mm_ = target.width_mm;
+    scanout_height_mm_ = target.height_mm;
+  }
+  return RequestModeChange(target.mode) == ModeDivergence::kRefresh ||
+         size_changed;
 }
 
 VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(

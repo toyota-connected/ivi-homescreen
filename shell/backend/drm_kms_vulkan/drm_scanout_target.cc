@@ -178,6 +178,8 @@ bool DiscoverScanoutTargetOnFd(int fd,
     return false;
   }
   out.connector_id = conn->connector_id;
+  out.width_mm = conn->mmWidth;
+  out.height_mm = conn->mmHeight;
   out.connector_name = std::string(ConnectorTypeName(conn->connector_type)) +
                        "-" + std::to_string(conn->connector_type_id);
   // Default to the connector's preferred mode (index 0). A mode_spec of
