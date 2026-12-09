@@ -275,7 +275,35 @@ bool HeadlessEglBackend::MakeCurrent() {
       eglMakeCurrent(dpy_, egl_surface_, egl_surface_, ctx_) == 0) {
     return false;
   }
-  return InitRenderTarget();
+  // The context is current whether or not the encode path comes up. A packer
+  // or encoder that cannot start costs the encoded output, not Flutter's
+  // frames: refusing here left the engine with no context, and the app
+  // rendered nothing at all (#957). The size is fixed, so a failure is not
+  // retried.
+  if (!target_ready_ && !packer_failed_.load(std::memory_order_acquire) &&
+      !InitRenderTarget()) {
+    packer_failed_.store(true, std::memory_order_release);
+    ihs::log::error(
+        "[HeadlessEgl] encode path unavailable; Flutter keeps rendering, "
+        "nothing is encoded");
+    StopConsumerPacing();
+  }
+  return true;
+}
+
+// A consumer-paced source waits on ring slots the packer frees, and there is
+// no packer to free them: pace on the rate ceiling alone. Posted, because the
+// pacer is created and driven on the platform strand.
+void HeadlessEglBackend::StopConsumerPacing() {
+  if (!paced_ || platform_task_runner_ == nullptr ||
+      platform_task_runner_->GetStrandContext() == nullptr) {
+    return;
+  }
+  asio::post(*platform_task_runner_->GetStrandContext(), [this]() {
+    if (pacer_ != nullptr && packer_failed_.load(std::memory_order_acquire)) {
+      pacer_->SetFreeRun(true);
+    }
+  });
 }
 
 bool HeadlessEglBackend::ClearCurrent() {
@@ -292,7 +320,7 @@ bool HeadlessEglBackend::MakeResourceCurrent() {
 }
 
 bool HeadlessEglBackend::Present(const FlutterPresentInfo* /*info*/) {
-  if (!target_ready_) {
+  if (!target_ready_ && !packer_failed_.load(std::memory_order_relaxed)) {
     return false;
   }
   // Advance the swap chain: the driver publishes the frame the engine just
@@ -307,6 +335,16 @@ bool HeadlessEglBackend::Present(const FlutterPresentInfo* /*info*/) {
   if (bo == nullptr) {
     ihs::log::error("[HeadlessEgl] lock_front_buffer failed");
     return false;
+  }
+  if (!target_ready_) {
+    // No encode path: the frame has nowhere to go, but the swap chain still
+    // has to turn over.
+    gbm_surface_release_buffer(gbm_surface_, bo);
+    if (frame_index_ == 0) {
+      ihs::log::info("[HeadlessEgl] first frame rendered (not encoded)");
+    }
+    ++frame_index_;
+    return true;
   }
 
   // Import the presented (linear) buffer as a plain 2D texture and pack it. The
@@ -430,6 +468,8 @@ void HeadlessEglBackend::StartVsyncIfReady() {
     if (free_run_) {
       pacer_->SetFreeRun(true);
     }
+    // The packer may already have failed, before there was a pacer to tell.
+    StopConsumerPacing();
     return;
   }
   // Mark the source pending + set the period before wiring the engine, so any

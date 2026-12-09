@@ -92,6 +92,8 @@ class Nv12GlPacker {
 
  private:
   static constexpr uint32_t kRingSize = 4;
+  // The pitch an import is retried with when the width is refused.
+  static constexpr uint32_t kPitchAlign = 256;
 
   struct Slot {
     int fd{-1};  // NV12 dma-buf (single, packed)
@@ -102,6 +104,8 @@ class Nv12GlPacker {
   };
 
   bool ImportSlot(EGLDisplay dpy, Slot& slot);
+  // Release one slot's GL objects, EGLImage and dma-buf.
+  void FreeSlot(Slot& slot);
   void ReleaseSlot(uint32_t index);
   static void ReleaseSlotTrampoline(void* ctx);
   void Teardown();

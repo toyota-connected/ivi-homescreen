@@ -46,9 +46,16 @@
 #include <string_view>
 #include <vector>
 
+// The flutter tool's spelling of --enable-impeller=false (#957).
+inline constexpr std::string_view kEngineSwitchNoImpeller =
+    "--no-enable-impeller";
+
 // True if the forwarded engine switches request Impeller. Recognizes the bare
-// "--enable-impeller" flag and the "--enable-impeller=<value>" form; a value of
-// "false" or "0" disables it. The last matching switch wins.
+// "--enable-impeller" flag and the "--enable-impeller=<value>" form, read as
+// the engine reads it: on for an empty value or "true", off for anything else.
+// "--no-enable-impeller", the flutter tool's spelling, is off; the engine does
+// not know it, so FlutterView passes it on as "--enable-impeller=false". The
+// last matching switch wins.
 //
 // Free function in the global namespace to match the backend factories that
 // call it, which are global-namespace.
@@ -60,10 +67,12 @@ inline bool EngineSwitchesEnableImpeller(
     const std::string_view v(s);
     if (v == kKey) {
       enabled = true;
+    } else if (v == kEngineSwitchNoImpeller) {
+      enabled = false;
     } else if (v.size() > kKey.size() && v.substr(0, kKey.size()) == kKey &&
                v[kKey.size()] == '=') {
       const std::string_view value = v.substr(kKey.size() + 1);
-      enabled = value != "false" && value != "0";
+      enabled = value.empty() || value == "true";
     }
   }
   return enabled;

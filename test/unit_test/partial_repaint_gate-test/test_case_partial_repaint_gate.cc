@@ -46,6 +46,22 @@ TEST(PartialRepaintGate, ExplicitFalseStaysSkia) {
   EXPECT_FALSE(EngineSwitchesEnableImpeller({"--enable-impeller=0"}));
 }
 
+// Read as the engine reads it: only an empty value or "true" turns it on.
+TEST(PartialRepaintGate, AValueIsReadAsTheEngineReadsIt) {
+  EXPECT_TRUE(EngineSwitchesEnableImpeller({"--enable-impeller="}));
+  EXPECT_FALSE(EngineSwitchesEnableImpeller({"--enable-impeller=1"}));
+  EXPECT_FALSE(EngineSwitchesEnableImpeller({"--enable-impeller=yes"}));
+}
+
+// #957: the flutter tool's spelling turns it off, last switch winning.
+TEST(PartialRepaintGate, TheNoFormStaysSkia) {
+  EXPECT_FALSE(EngineSwitchesEnableImpeller({"--no-enable-impeller"}));
+  EXPECT_FALSE(EngineSwitchesEnableImpeller(
+      {"--enable-impeller", "--no-enable-impeller"}));
+  EXPECT_TRUE(EngineSwitchesEnableImpeller(
+      {"--no-enable-impeller", "--enable-impeller"}));
+}
+
 TEST(PartialRepaintGate, FoundAmongOtherSwitches) {
   EXPECT_TRUE(EngineSwitchesEnableImpeller(
       {"--disable-dart-dev", "--enable-impeller", "--verbose-logging"}));

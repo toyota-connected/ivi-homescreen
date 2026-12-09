@@ -836,8 +836,12 @@ bool FlutterView::Initialize() {
   std::vector<const char*> m_command_line_args_c;
   m_command_line_args_c.reserve(m_config.view.engine_args.size() + 2);
   m_command_line_args_c.push_back(m_config.app_id.c_str());
+  // The engine does not know the flutter tool's --no-enable-impeller and would
+  // ignore it; pass the form it reads (#957).
+  static constexpr char kImpellerOff[] = "--enable-impeller=false";
   for (const auto& arg : m_config.view.engine_args) {
-    m_command_line_args_c.push_back(arg.c_str());
+    m_command_line_args_c.push_back(
+        arg == kEngineSwitchNoImpeller ? kImpellerOff : arg.c_str());
   }
 
   // A jit_release kernel is built in product mode, so a debug-only framework
@@ -864,8 +868,8 @@ bool FlutterView::Initialize() {
   // because a cached layer image is captured empty. Impeller GLES has no such
   // cache and paints the full layer tree every frame, which is also what an
   // encoder wants. Default it on for this backend unless the deployment pinned
-  // the flag either way (e.g.
-  // --enable-impeller=false to opt back into Skia). The literal has static
+  // the flag either way (e.g. --enable-impeller=false or --no-enable-impeller
+  // to opt back into Skia). The literal has static
   // storage, so its pointer stays valid for the synchronous Engine
   // construction.
   static constexpr char kImpellerSwitch[] = "--enable-impeller";
@@ -873,7 +877,8 @@ bool FlutterView::Initialize() {
     const auto& args = m_config.view.engine_args;
     const bool pinned =
         std::any_of(args.begin(), args.end(), [](const std::string& a) {
-          return a == kImpellerSwitch || a.rfind("--enable-impeller=", 0) == 0;
+          return a == kImpellerSwitch || a == kEngineSwitchNoImpeller ||
+                 a.rfind("--enable-impeller=", 0) == 0;
         });
     if (!pinned) {
       m_command_line_args_c.push_back(kImpellerSwitch);
