@@ -74,6 +74,8 @@ void SetUpCommonEngineState(FlutterDesktopEngineState* state,
   // System channel handler.
   state->platform_handler = std::make_unique<PlatformHandler>(
       state->internal_plugin_registrar->messenger(), view);
+  state->ihs_platform_handler = std::make_unique<IhsPlatformHandler>(
+      state->internal_plugin_registrar->messenger(), view);
 
 #if BUILD_COMPOSITOR
   // Platform views compose through the compositor, so the subsystem lives with

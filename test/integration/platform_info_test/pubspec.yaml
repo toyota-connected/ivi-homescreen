@@ -1,0 +1,18 @@
+name: platform_info_test
+description: Integration test app for the ivi-homescreen ihs/platform channel.
+
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ihs_platform:
+    path: ../../../packages/ihs_platform
+
+flutter:
+  uses-material-design: false
