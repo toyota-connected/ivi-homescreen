@@ -131,6 +131,7 @@ META = {
 
     # [view.engine] — engine threading knobs
     "engine.merge_render_platform": ("false", "true|false", "all", "Run the engine's raster thread on the platform thread (single-thread native/Dart-FFI aliasing)."),
+    "engine.runtime_mode": ("debug", "debug|jit_release", "all", "What a JIT engine was built as, which the engine does not report. jit_release passes --disable-dart-asserts, since the engine turns asserts off by itself only for AOT code; an AOT engine is detected and ignores this."),
     # [view.hud] — compositor debug HUD (BUILD_HUD builds, compositor on)
     "hud.enable": ("false", "true|false", "all", "Enable the debug HUD (the IVI_HUD env var also enables it); needs a BUILD_HUD build with the compositor on."),
     "hud.corner": ("top-left", "top-left|top-right|bottom-left|bottom-right", "all", "Screen corner the overlay hugs."),

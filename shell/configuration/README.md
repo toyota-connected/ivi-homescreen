@@ -377,6 +377,7 @@ file see
 | `[view.output]` | `x` | `int` | `0` | `int (px)` | all |
 | `[view.output]` | `y` | `int` | `0` | `int (px)` | all |
 | `[view.engine]` | `merge_render_platform` | `bool` | `false` | `true\|false` | all |
+| `[view.engine]` | `runtime_mode` | `string` | `debug` | `debug\|jit_release` | all |
 | `[view.hud]` | `bg_alpha` | `float` | `0.75` | `float [0,1]` | all |
 | `[view.hud]` | `corner` | `string` | `top-left` | `top-left\|top-right\|bottom-left\|bottom-right` | all |
 | `[view.hud]` | `enable` | `bool` | `false` | `true\|false` | all |

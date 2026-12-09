@@ -26,6 +26,10 @@
 
 class Configuration {
  public:
+  // [view.engine] runtime_mode values.
+  static constexpr char kRuntimeModeDebug[] = "debug";
+  static constexpr char kRuntimeModeJitRelease[] = "jit_release";
+
   struct Config {
     std::string app_id;
     std::string cursor_theme;
@@ -115,6 +119,13 @@ class Configuration {
       // must be merge-agnostic (non-blocking on the platform thread). Off by
       // default.
       std::optional<bool> merge_render_platform;
+
+      // [view.engine] runtime_mode: what a JIT engine was built as, which the
+      // engine library does not report. "debug" (the default) or
+      // "jit_release"; an AOT engine is detected and ignores it. With
+      // "jit_release" the shell passes --disable-dart-asserts, since the
+      // engine turns Dart asserts off by itself only for AOT code (#977).
+      std::optional<std::string> runtime_mode;
 
       // DRM backend knobs — all strings so Configuration stays decoupled
       // from the DRM headers. Valid values:

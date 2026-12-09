@@ -139,7 +139,8 @@ Engine::Engine(FlutterView* view,
                const bool merge_render_platform,
                const bool enable_mcp,
                std::vector<std::string> mcp_allowed_tools,
-               const bool mcp_tools_narrowed)
+               const bool mcp_tools_narrowed,
+               const bool jit_release)
     : m_index(index),
       m_bundle_name(std::filesystem::path(bundle_path).filename().string()),
       m_view_name(std::move(view_name)),
@@ -257,13 +258,21 @@ Engine::Engine(FlutterView* view,
   /// AOT loading
   ///
   if (LibFlutterEngine->RunsAOTCompiledDartCode()) {
+    if (jit_release) {
+      ihs::log::warn(
+          "({}) [view.engine] runtime_mode = \"jit_release\" does not apply: "
+          "this engine runs AOT code",
+          m_index);
+    }
     m_args.aot_data = nullptr;
     m_aot_data = LoadAotData(bundle_path);
     if (m_aot_data) {
       m_args.aot_data = m_aot_data;
     }
   } else {
-    ihs::log::info("({}) Runtime=debug", m_index);
+    // The engine cannot say which JIT build it is; the config did (#977).
+    ihs::log::info("({}) Runtime={}", m_index,
+                   jit_release ? "jit_release" : "debug");
     std::filesystem::path kernel_snapshot = m_assets_path;
     kernel_snapshot /= "kernel_blob.bin";
     if (!exists(kernel_snapshot)) {
