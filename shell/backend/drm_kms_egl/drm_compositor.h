@@ -177,6 +177,12 @@ class DrmCompositor : public IFlipSink {
   // single vsync. Set false on every compositor except view 0's.
   void SetDrivesVsync(bool drives) { drives_vsync_ = drives; }
 
+  // The view this output shows when it is not view 0's, whose flips are then
+  // published as that view's clock (ihs_pv_flutter_view_frame_clock, #966).
+  // Once, before the compositor presents; 0 (the default) publishes nothing,
+  // as view 0's clock is the engine's.
+  void SetClockViewId(int64_t view_id) { clock_view_id_ = view_id; }
+
   // Multi-view present entry. The backend's present_view_callback routes each
   // view to its own output's compositor (DrmBackend::CompositorForView), so
   // whatever view_id arrives here is this compositor's, and it scans out to
@@ -625,6 +631,8 @@ class DrmCompositor : public IFlipSink {
   // outputs do not, to avoid double-delivering the baton. Default true
   // (the sole compositor of a single-output view).
   bool drives_vsync_ = true;
+  // See SetClockViewId.
+  int64_t clock_view_id_ = 0;
 
   // EGL image extensions.
   PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR_ = nullptr;

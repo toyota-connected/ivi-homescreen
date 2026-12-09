@@ -2939,6 +2939,7 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
   auto compositor = std::make_unique<DrmCompositor>(this, ctx);
   // Additional outputs do not drive the engine's single vsync (view 0 does).
   compositor->SetDrivesVsync(false);
+  compositor->SetClockViewId(view_id);
   if (compositor_) {
     compositor->CopySurfacesFrom(*compositor_);
   }
