@@ -127,6 +127,8 @@ class HeadlessEglBackend final : public Backend {
   void StartVsyncIfReady();
   // Schedule the next tick; the handler runs on the runner's strand.
   void ArmVsyncTimer();
+  // With no packer, a consumer-paced source goes to its rate ceiling.
+  void StopConsumerPacing();
 
   uint32_t width_{0};
   uint32_t height_{0};
@@ -149,6 +151,10 @@ class HeadlessEglBackend final : public Backend {
       nullptr};  // front buffer held until the next swap frees it
 
   bool target_ready_{false};
+  // The packer or its consumer failed to start: frames are swapped and
+  // dropped. Set on the raster thread; the platform strand reads it when it
+  // starts the pacer.
+  std::atomic<bool> packer_failed_{false};
 
   // Synthetic-vsync pacing. vsync_ holds the baton machinery. Two drivers of
   // it: the default free-running steady_timer (fixed target rate), or -- when

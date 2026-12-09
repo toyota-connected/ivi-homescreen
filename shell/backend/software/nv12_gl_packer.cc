@@ -212,8 +212,26 @@ bool Nv12GlPacker::Init(EGLDisplay dpy,
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
   glBindVertexArray(0);
 
+  // A GPU may refuse a linear import whose pitch is not a multiple of its own
+  // alignment -- amdgpu wants 256 bytes, and 1920 is not one -- with
+  // EGL_BAD_ALLOC (#957). The width is tried first, since a consumer that
+  // works with it (the Pi 4's encoder) need not see a padded stride; the
+  // first slot tells whether the aligned pitch is needed.
+  const uint32_t aligned = (width_ + kPitchAlign - 1) & ~(kPitchAlign - 1);
+  bool imported = ImportSlot(dpy_, ring_[0]);
+  if (!imported && aligned != stride_) {
+    ihs::log::info("[Nv12GlPacker] retrying the import with stride {}",
+                   aligned);
+    FreeSlot(ring_[0]);
+    stride_ = aligned;
+    imported = ImportSlot(dpy_, ring_[0]);
+  }
+  if (!imported) {
+    Teardown();
+    return false;
+  }
   for (uint32_t i = 0; i < kRingSize; ++i) {
-    if (!ImportSlot(dpy_, ring_[i])) {
+    if (i > 0 && !ImportSlot(dpy_, ring_[i])) {
       Teardown();
       return false;
     }
@@ -331,26 +349,30 @@ void Nv12GlPacker::PackAndSubmit(GLuint rgba_tex,
   }
 }
 
+void Nv12GlPacker::FreeSlot(Slot& slot) {
+  if (slot.fbo != 0) {
+    glDeleteFramebuffers(1, &slot.fbo);
+  }
+  if (slot.tex != 0) {
+    glDeleteTextures(1, &slot.tex);
+  }
+  if (slot.image != nullptr && dpy_ != nullptr) {
+    auto destroy = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
+        eglGetProcAddress("eglDestroyImageKHR"));
+    if (destroy != nullptr) {
+      destroy(dpy_, slot.image);
+    }
+  }
+  if (slot.fd >= 0) {
+    ::close(slot.fd);
+  }
+  slot = {};
+}
+
 void Nv12GlPacker::Teardown() {
   ready_ = false;
   for (auto& slot : ring_) {
-    if (slot.fbo != 0) {
-      glDeleteFramebuffers(1, &slot.fbo);
-    }
-    if (slot.tex != 0) {
-      glDeleteTextures(1, &slot.tex);
-    }
-    if (slot.image != nullptr && dpy_ != nullptr) {
-      auto destroy = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
-          eglGetProcAddress("eglDestroyImageKHR"));
-      if (destroy != nullptr) {
-        destroy(dpy_, slot.image);
-      }
-    }
-    if (slot.fd >= 0) {
-      ::close(slot.fd);
-    }
-    slot = {};
+    FreeSlot(slot);
   }
   if (program_ != 0) {
     glDeleteProgram(program_);
