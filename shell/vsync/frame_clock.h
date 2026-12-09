@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 
@@ -79,6 +81,70 @@ class FrameClock {
   std::atomic<bool> paced_{false};
 
   void WriteLocked(const Reading& reading);
+};
+
+/// The vblanks of each added view's display, for
+/// ihs_pv_flutter_view_frame_clock (view 0's are FrameClock's). A display that
+/// shows a view but does not pace the engine still has a phase and a refresh of
+/// its own, which a producer pacing to that display wants.
+///
+/// One per process and never freed, like FrameClock, with a fixed number of
+/// slots so that neither a reader nor a writer allocates. A slot is taken when
+/// the engine is asked to add the view and freed when the view is removed, so
+/// a vblank reported after the removal (a reply still in flight) brings
+/// nothing back; a view that finds every slot taken is not reported. Each
+/// slot is a seqlock
+/// whose sequence also covers which view holds it, so a reader never takes
+/// one view's values for another's.
+class ViewFrameClocks {
+ public:
+  static constexpr size_t kSlots = 16;
+
+  struct Reading {
+    uint64_t vblank_ns = 0;  // CLOCK_MONOTONIC
+    uint32_t period_ns = 0;
+  };
+
+  static ViewFrameClocks& Instance();
+
+  /// The engine is adding @p view_id: its display's vblanks are reported from
+  /// now on. Ignored for view 0 and a view already tracked.
+  void Track(int64_t view_id);
+
+  /// One vblank of @p view_id's display, from the thread that reports it.
+  /// Ignored for a view not tracked, a 0 vblank or a 0 period.
+  void Publish(int64_t view_id, uint64_t vblank_ns, uint32_t period_ns);
+
+  /// The view was removed: its display is no longer reported.
+  void Forget(int64_t view_id);
+
+  /// Every view forgotten: the engine is going, or a new one starts.
+  void Clear();
+
+  /// True with @p out filled when @p view_id is tracked, has reported a
+  /// vblank, and a consistent set could be read.
+  [[nodiscard]] bool Read(int64_t view_id, Reading* out) const;
+
+ private:
+  ViewFrameClocks() = default;
+
+  static constexpr int64_t kFree = -1;
+
+  struct Slot {
+    std::atomic<uint32_t> seq{0};
+    std::atomic<int64_t> view_id{kFree};
+    std::atomic<uint64_t> vblank_ns{0};
+    std::atomic<uint32_t> period_ns{0};
+  };
+
+  // Under writer_mu_.
+  static void WriteLocked(Slot& slot,
+                          int64_t view_id,
+                          uint64_t vblank_ns,
+                          uint32_t period_ns);
+
+  std::mutex writer_mu_;
+  std::array<Slot, kSlots> slots_{};
 };
 
 }  // namespace ivi

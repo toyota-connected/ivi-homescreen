@@ -33,6 +33,7 @@
 #include "config/common.h"
 #include "engine.h"
 #include "view/display_metadata.h"
+#include "vsync/frame_clock.h"
 #if BUILD_ACCESSIBILITY && BUILD_MCP
 #include "ihs/ihs_mcp_registry.h"
 #include "ihs/ihs_mcp_semantics.h"
@@ -688,6 +689,10 @@ void Engine::OnRemoveViewComplete(const FlutterRemoveViewResult* result) {
     if (result->removed && self->GetView() != nullptr) {
       self->GetView()->GetPlatformViewScene().ForgetView(baton->view_id);
     }
+    // Nor is its display's clock reported (#966).
+    if (result->removed) {
+      ivi::ViewFrameClocks::Instance().Forget(baton->view_id);
+    }
   }
   if (!result->removed) {
     ihs::log::error("({}) FlutterEngineRemoveView failed", idx);
@@ -786,8 +791,14 @@ FlutterEngineResult Engine::AddView(const int64_t view_id,
       .view_metrics = &metrics,
       .user_data = this,
       .add_view_callback = &Engine::OnAddViewComplete};
-  return m_platform_task_runner->RunSync(
+  // Its display's vblanks are reported from now on (#966).
+  ivi::ViewFrameClocks::Instance().Track(view_id);
+  const FlutterEngineResult result = m_platform_task_runner->RunSync(
       [&]() { return LibFlutterEngine->AddView(m_flutter_engine, &info); });
+  if (result != kSuccess) {
+    ivi::ViewFrameClocks::Instance().Forget(view_id);
+  }
+  return result;
 }
 
 FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
