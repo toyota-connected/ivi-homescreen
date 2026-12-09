@@ -32,6 +32,12 @@
 #   COUNT_FLIPS      1 = prove page flips on both CRTCs via strace (default 0)
 #   CAPTURE          1 = dump a PNG per output via IVI_DRM_CAPTURE + SIGUSR1 (default 0)
 #   SOFTWARE_RENDER  1 = LIBGL_ALWAYS_SOFTWARE=1 (vkms/llvmpipe)
+#   MULTI_VIEW_PV_PRODUCER
+#                    a built pv_bench producer (test/integration/pv_bench); the
+#                    app then shows its platform view in view 1, and the
+#                    harness asserts its frames are reported presented (#965)
+#                    and that view 1's display reports a clock of its own
+#                    (ihs_pv_flutter_view_frame_clock, #966)
 #   KEEP_LOG         1 = keep the shell log and the strace capture on exit and
 #                    say where (default 0). Every assertion reads one of them --
 #                    the per-connector startup lines, the engine-index count, the
@@ -150,6 +156,7 @@ LOG="$(mktemp)"
 
 ENV=()
 [ "$SOFTWARE_RENDER" = "1" ] && ENV+=("LIBGL_ALWAYS_SOFTWARE=1")
+[ -n "${MULTI_VIEW_PV_PRODUCER:-}" ] && ENV+=("PV_BENCH_VIEW_CLOCK=1")
 [ "$CAPTURE" = "1" ] && ENV+=("IVI_DRM_CAPTURE=1")
 
 echo "launching one engine -> $CONNECTOR_A + $CONNECTOR_B on $DRM_DEVICE"
@@ -278,6 +285,31 @@ elif [ "${displays:-0}" -ne "$views" ]; then
 else
   note "each view on its own display:"
   printf '%s\n' "$reports" | sort | sed 's/^/    /'
+fi
+
+# 6. With a producer: the platform view in view 1 is reported presented, and
+# view 1's display reports its own clock, at a plausible period (the producer
+# logs both once a second).
+if [ -n "${MULTI_VIEW_PV_PRODUCER:-}" ]; then
+  rate=$(grep -aoE "[0-9.]+ presented/s" "$LOG" | cut -d' ' -f1 \
+         | sort -n | tail -1)
+  if ! grep -aq "multi_view_test platform view in view 1" "$LOG"; then
+    echo "FAIL: the app put no platform view in view 1 (producer not loaded?)" >&2
+    fail=1
+  elif awk -v r="${rate:-0}" 'BEGIN { exit !(r >= 10) }'; then
+    note "platform view in view 1: ${rate} presented/s"
+  else
+    echo "FAIL: the platform view in view 1 reported ${rate:-no} presented/s" >&2
+    fail=1
+  fi
+  clock=$(grep -aoE "view 1 clock: .*" "$LOG" | tail -1 || true)
+  period=$(printf '%s\n' "$clock" | grep -oE "period [0-9.]+" | cut -d' ' -f2)
+  if [ -n "$period" ] && awk -v p="$period" 'BEGIN { exit !(p >= 5 && p <= 50) }'; then
+    note "$clock"
+  else
+    echo "FAIL: view 1's display reported no clock: ${clock:-nothing logged}" >&2
+    fail=1
+  fi
 fi
 
 if [ "$CAPTURE" = "1" ]; then

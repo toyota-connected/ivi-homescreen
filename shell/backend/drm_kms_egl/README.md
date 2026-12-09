@@ -581,7 +581,10 @@ a plane where one can rotate and turns on the GPU where none can.
   additional output has no cursor and no HUD, and touch and pointer input are
   not routed to it yet. Platform views are registered with every output's
   compositor, so one is drawn in whichever view's frame holds it, and its
-  frames are reported presented at that output's flip (#965, ABI 1.29).
+  frames are reported presented at that output's flip (#965, ABI 1.29). Each
+  additional output's flips are its view's clock for
+  `ihs_pv_flutter_view_frame_clock` (#966, ABI 1.30); view 0's output drives
+  the engine.
 
 ```toml
 [[view.output]]

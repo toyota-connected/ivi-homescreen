@@ -52,9 +52,12 @@
  * plugin should keep to view 0 against an older shell. Its frames are reported
  * presented per view: at the flip of that view's output on DRM, and at the
  * present on Wayland, whose added views have no presentation feedback.
+ * 1.30 adds ihs_pv_flutter_view_frame_clock: the clock of the display showing
+ * a given view, for a texture producer pacing to a display other than view
+ * 0's.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 29u
+#define IHS_SHARED_ABI_MINOR 30u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 

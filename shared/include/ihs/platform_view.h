@@ -490,6 +490,10 @@ ihs_pv_texture_registrar(void);
  * which has been seen up to 0.75 ms ahead of CLOCK_MONOTONIC.
  */
 #define IHS_FLUTTER_FRAME_PACED 0x1u
+/* Set by ihs_pv_flutter_view_frame_clock for the view whose display paces the
+ * engine; ihs_pv_flutter_frame_clock reports that view's clock. Added in
+ * 1.30. */
+#define IHS_FLUTTER_FRAME_DRIVES_ENGINE 0x2u
 
 typedef struct IhsFlutterFrameClock {
   size_t struct_size;  /* set by the caller */
@@ -520,6 +524,38 @@ typedef struct IhsFlutterFrameClock {
  * Added in 1.28; IHS_WEAK_IMPORT, so test the symbol before calling it.
  */
 IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_flutter_frame_clock(
+    IhsFlutterFrameClock* out);
+
+/*
+ * Fill @out with the clock of the display showing the Flutter view @view_id
+ * (FlutterView.viewId), when one engine has a view per display. A texture
+ * producer whose content is shown in that view paces to it.
+ *
+ * For the view whose display paces the engine (view 0) this is what
+ * ihs_pv_flutter_frame_clock reports, with IHS_FLUTTER_FRAME_DRIVES_ENGINE
+ * added to @flags. For any other view, @vblank_ns and @period_ns are that
+ * display's, @hand_out_ns is 0 and @flags is 0: the engine's frames begin on
+ * view 0's clock, not on this one, and the frame a view shows is the one the
+ * engine last drew for it when its display next takes a frame. The same
+ * notes on @vblank_ns hold: use only its phase, and expect it to be old
+ * while the view shows nothing new. An added view's vblanks are a page
+ * flip's on drm-kms-egl, and the presented time wp_presentation reports for
+ * its surface on the Wayland backends.
+ *
+ * The same thread rules as ihs_pv_flutter_frame_clock.
+ *
+ * Returns IHS_PV_OK with every field set; IHS_PV_ERR_UNSUPPORTED for a view
+ * that is not live, one whose display has reported no vblank yet, or any
+ * view with no vsync source behind it (see ihs_pv_flutter_frame_clock; the
+ * backends with a single view answer for view 0 only);
+ * IHS_PV_ERR_NO_BACKEND when no engine is running; IHS_PV_ERR_INVALID for a
+ * negative @view_id, a NULL @out or a @struct_size that does not reach
+ * @flags. Nothing in @out but @struct_size is defined on an error.
+ *
+ * Added in 1.30; IHS_WEAK_IMPORT, so test the symbol before calling it.
+ */
+IHS_EXPORT IHS_WEAK_IMPORT int ihs_pv_flutter_view_frame_clock(
+    int64_t view_id,
     IhsFlutterFrameClock* out);
 
 /*
@@ -1367,6 +1403,9 @@ typedef struct IhsPlatformViewApi {
   /* Appended after texture_registrar; read only when struct_size covers it.
    * See ihs_pv_flutter_frame_clock. Added in 1.28. */
   int (*flutter_frame_clock)(IhsFlutterFrameClock* out);
+  /* Appended after flutter_frame_clock; read only when struct_size covers it.
+   * See ihs_pv_flutter_view_frame_clock. Added in 1.30. */
+  int (*flutter_view_frame_clock)(int64_t view_id, IhsFlutterFrameClock* out);
 } IhsPlatformViewApi;
 
 #ifdef __cplusplus

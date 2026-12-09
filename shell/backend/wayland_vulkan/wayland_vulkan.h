@@ -802,6 +802,7 @@ class WaylandVulkanBackend final : public Backend {
   // with a platform view is blended through a LayerCompositor of its own
   // instead (#965).
   struct ViewTarget {
+    int64_t view_id{0};
     wl_surface* window{nullptr};  // the window's surface; it outlives this
     VkSurfaceKHR surface{VK_NULL_HANDLE};
     VkSwapchainKHR swapchain{VK_NULL_HANDLE};
@@ -825,8 +826,8 @@ class WaylandVulkanBackend final : public Backend {
     // Platform-view producers' acquire semaphores, per slot, freed once the
     // slot's fence says the submit that waited them is done.
     std::vector<std::vector<VkSemaphore>> slot_waits;
-    // Platform-view frames drawn here, reported at the present: there is no
-    // presentation feedback for an added view's surface.
+    // Platform-view frames drawn here, reported at the present. The surface's
+    // presentation feedback reports only its display's clock (#966).
     std::shared_ptr<PresentationTracker> presentation{
         std::make_shared<PresentationTracker>()};
     uint64_t presentation_serial{0};

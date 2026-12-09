@@ -88,4 +88,109 @@ FrameClock::State FrameClock::Read(Reading* out) const {
   return State::kNoSource;
 }
 
+ViewFrameClocks& ViewFrameClocks::Instance() {
+  // Leaked on purpose, as FrameClock is.
+  static auto* clocks = new ViewFrameClocks();
+  return *clocks;
+}
+
+void ViewFrameClocks::WriteLocked(Slot& slot,
+                                  const int64_t view_id,
+                                  const uint64_t vblank_ns,
+                                  const uint32_t period_ns) {
+  const uint32_t seq = slot.seq.load(std::memory_order_relaxed);
+  slot.seq.store(seq + 1, std::memory_order_relaxed);  // odd: write in progress
+  std::atomic_thread_fence(std::memory_order_release);
+  slot.view_id.store(view_id, std::memory_order_relaxed);
+  slot.vblank_ns.store(vblank_ns, std::memory_order_relaxed);
+  slot.period_ns.store(period_ns, std::memory_order_relaxed);
+  slot.seq.store(seq + 2, std::memory_order_release);
+}
+
+void ViewFrameClocks::Track(const int64_t view_id) {
+  if (view_id <= 0) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(writer_mu_);
+  Slot* free_slot = nullptr;
+  for (Slot& slot : slots_) {
+    const int64_t holder = slot.view_id.load(std::memory_order_relaxed);
+    if (holder == view_id) {
+      return;
+    }
+    if (holder == kFree && free_slot == nullptr) {
+      free_slot = &slot;
+    }
+  }
+  if (free_slot != nullptr) {
+    WriteLocked(*free_slot, view_id, 0, 0);
+  }
+}
+
+void ViewFrameClocks::Publish(const int64_t view_id,
+                              const uint64_t vblank_ns,
+                              const uint32_t period_ns) {
+  if (view_id <= 0 || vblank_ns == 0 || period_ns == 0) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(writer_mu_);
+  for (Slot& slot : slots_) {
+    if (slot.view_id.load(std::memory_order_relaxed) == view_id) {
+      WriteLocked(slot, view_id, vblank_ns, period_ns);
+      return;
+    }
+  }
+}
+
+void ViewFrameClocks::Forget(const int64_t view_id) {
+  const std::lock_guard<std::mutex> lock(writer_mu_);
+  for (Slot& slot : slots_) {
+    if (slot.view_id.load(std::memory_order_relaxed) == view_id) {
+      WriteLocked(slot, kFree, 0, 0);
+    }
+  }
+}
+
+void ViewFrameClocks::Clear() {
+  const std::lock_guard<std::mutex> lock(writer_mu_);
+  for (Slot& slot : slots_) {
+    if (slot.view_id.load(std::memory_order_relaxed) != kFree) {
+      WriteLocked(slot, kFree, 0, 0);
+    }
+  }
+}
+
+bool ViewFrameClocks::Read(const int64_t view_id, Reading* out) const {
+  if (view_id <= 0 || out == nullptr) {
+    return false;
+  }
+  for (const Slot& slot : slots_) {
+    // Retries as FrameClock::Read does; a slot another view holds, or one
+    // being freed, is skipped.
+    for (int attempt = 0; attempt < 64; ++attempt) {
+      const uint32_t before = slot.seq.load(std::memory_order_acquire);
+      if ((before & 1u) != 0) {
+        continue;
+      }
+      const int64_t holder = slot.view_id.load(std::memory_order_relaxed);
+      Reading reading;
+      reading.vblank_ns = slot.vblank_ns.load(std::memory_order_relaxed);
+      reading.period_ns = slot.period_ns.load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (slot.seq.load(std::memory_order_relaxed) != before) {
+        continue;
+      }
+      if (holder != view_id) {
+        break;  // a consistent read of another view's slot
+      }
+      if (reading.vblank_ns == 0) {
+        return false;  // tracked, and nothing reported yet
+      }
+      *out = reading;
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace ivi

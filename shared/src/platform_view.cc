@@ -307,6 +307,27 @@ extern "C" int ihs_pv_flutter_frame_clock(IhsFlutterFrameClock* out) {
   return h->flutter_frame_clock(h->user_data, out);
 }
 
+extern "C" int ihs_pv_flutter_view_frame_clock(const int64_t view_id,
+                                               IhsFlutterFrameClock* out) {
+  constexpr size_t kOutNeeded = offsetof(IhsFlutterFrameClock, flags) +
+                                sizeof(IhsFlutterFrameClock::flags);
+  if (view_id < 0 || out == nullptr || out->struct_size < kOutNeeded) {
+    return IHS_PV_ERR_INVALID;
+  }
+  const IhsPvHost* h = host();
+  if (h == nullptr) {
+    return IHS_PV_ERR_NO_BACKEND;  // no engine has installed a host
+  }
+  // Appended after flutter_frame_clock; a host built against an older header
+  // has no such member.
+  constexpr size_t kNeeded = offsetof(IhsPvHost, flutter_view_frame_clock) +
+                             sizeof(IhsPvHost::flutter_view_frame_clock);
+  if (h->struct_size < kNeeded || h->flutter_view_frame_clock == nullptr) {
+    return IHS_PV_ERR_UNSUPPORTED;
+  }
+  return h->flutter_view_frame_clock(h->user_data, view_id, out);
+}
+
 extern "C" int ihs_pv_retire_buffer(IhsPlatformView* view, uint32_t buffer_id) {
   if (view == nullptr) {
     return IHS_PV_ERR_INVALID;
@@ -602,7 +623,7 @@ const IhsPlatformViewApi* platform_view_api() noexcept {
       &ihs_pv_is_platform_thread,  &ihs_pv_retire_buffer,
       &ihs_pv_submit_layers,       &ihs_pv_request_renegotiate,
       &ihs_pv_grant_shm_slots,     &ihs_pv_texture_registrar,
-      &ihs_pv_flutter_frame_clock,
+      &ihs_pv_flutter_frame_clock, &ihs_pv_flutter_view_frame_clock,
   };
   return &api;
 }

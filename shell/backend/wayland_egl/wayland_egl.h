@@ -293,13 +293,17 @@ class WaylandEglBackend : public Egl, public Backend {
 
   // An added view's render target (#963).
   struct ViewTarget {
+    int64_t view_id{0};
+    // The view's own surface, for its presentation feedback (#966).
+    struct wl_surface* wl_surface{};
     struct wl_egl_window* window{};
     EGLSurface surface{EGL_NO_SURFACE};
     uint32_t width{0};
     uint32_t height{0};
     bool interval_set{false};  // raster thread
-    // Platform-view frames drawn into this view (#965), reported at the swap:
-    // the vsync follows view 0's surface, so this one has no feedback.
+    // Platform-view frames drawn into this view (#965), reported at the swap.
+    // Its feedback reports only its display's clock (#966); the vsync follows
+    // view 0's surface.
     std::shared_ptr<PresentationTracker> presentation{
         std::make_shared<PresentationTracker>()};
     uint64_t presentation_serial{0};

@@ -796,6 +796,8 @@ bool WaylandEglBackend::CreateViewSurface(const int64_t view_id,
     return false;
   }
   ViewTarget target;
+  target.view_id = view_id;
+  target.wl_surface = surface;
   target.window = wl_egl_window_create(surface, width, height);
   if (target.window == nullptr) {
     return false;
@@ -1273,13 +1275,16 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   // path below end in eglSwapBuffers, and both want feedback — do it once
   // here at the entry so the request and the commit are not interleaved
   // with anything else on the wl_display proxy queue.
-  // An added view's present has no feedback of its own: view 0's surface is
-  // the one the vsync follows. Its platform-view frames are reported at its
-  // swap, through its own tracker.
+  // An added view's feedback reports its display's clock and nothing else:
+  // view 0's surface is the one the vsync follows. Its platform-view frames
+  // are reported at its swap, through its own tracker.
   uint64_t feedback = 0;
   PresentTracker().Discard();
   if (m_present_primary) {
     feedback = RequestPresentationFeedback();
+  } else if (vsync_ != nullptr && m_present_target != nullptr) {
+    vsync_->RequestViewFeedback(m_present_target->wl_surface,
+                                m_present_target->view_id);
   }
 
   // Fast path: a single Flutter-rendered layer, no platform views.

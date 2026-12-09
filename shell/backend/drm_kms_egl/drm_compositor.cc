@@ -64,6 +64,7 @@
 #include "view/layer_scanout.h"
 #include "view/paint_region.h"
 #include "view/platform_view_geometry.h"
+#include "vsync/frame_clock.h"
 
 namespace {
 
@@ -1738,6 +1739,8 @@ void DrmCompositor::OnFlipEvent(const unsigned int sequence,
   // Before the flag clears: a present waiting on it reads the vblank next.
   last_flip_ns_.store(FlipTime(sequence, tv_sec, tv_usec).ust_ns,
                       std::memory_order_release);
+  ivi::ViewFrameClocks::Instance().Publish(
+      clock_view_id_, FlipTime(sequence, tv_sec, tv_usec).ust_ns, refresh_ns_);
   OnFlipComplete();
   FireDeferredScanoutReleases(off_screen);
   // And what the scene still holds of the frames this flip took off screen.
@@ -1772,6 +1775,8 @@ void DrmCompositor::OnLegacyFlipPresented(const uint64_t serial,
   const PresentationTime shown = FlipTime(sequence, tv_sec, tv_usec);
   AdaptRepaintWindow(shown.ust_ns);
   last_flip_ns_.store(shown.ust_ns, std::memory_order_release);
+  ivi::ViewFrameClocks::Instance().Publish(clock_view_id_, shown.ust_ns,
+                                           refresh_ns_);
   presentation_.Presented(serial, shown);
 }
 

@@ -1062,6 +1062,89 @@ TEST(IhsPvSurface, TheApiTableCarriesTheFrameClock) {
   EXPECT_EQ(pv->flutter_frame_clock, &ihs_pv_flutter_frame_clock);
 }
 
+// ihs_pv_flutter_view_frame_clock (1.30): the same checks, plus the view id.
+namespace {
+
+int64_t g_view_clock_view = -1;
+
+int mock_view_frame_clock(void* /* user_data */,
+                          const int64_t view_id,
+                          IhsFlutterFrameClock* out) {
+  ++g_clock_calls;
+  g_view_clock_view = view_id;
+  out->vblank_ns = 456'000'000;
+  out->period_ns = 8'333'333;
+  out->hand_out_ns = 0;
+  out->flags = 0;
+  return IHS_PV_OK;
+}
+
+}  // namespace
+
+TEST(IhsPvSurface, ViewFrameClockForwardsTheViewToTheHost) {
+  IhsPvHost host{};
+  host.struct_size = sizeof(host);
+  host.flutter_view_frame_clock = mock_view_frame_clock;
+  ihs_pv_set_host(&host);
+  g_clock_calls = 0;
+
+  IhsFlutterFrameClock c = clock_out();
+  ASSERT_EQ(ihs_pv_flutter_view_frame_clock(2, &c), IHS_PV_OK);
+  EXPECT_EQ(g_clock_calls, 1);
+  EXPECT_EQ(g_view_clock_view, 2);
+  EXPECT_EQ(c.vblank_ns, 456'000'000u);
+  EXPECT_EQ(c.period_ns, 8'333'333u);
+
+  detach_host();
+}
+
+TEST(IhsPvSurface, ViewFrameClockRefusesWhatItCannotFill) {
+  IhsPvHost host{};
+  host.struct_size = sizeof(host);
+  host.flutter_view_frame_clock = mock_view_frame_clock;
+  ihs_pv_set_host(&host);
+  g_clock_calls = 0;
+
+  IhsFlutterFrameClock c = clock_out();
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(-1, &c), IHS_PV_ERR_INVALID);
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(1, nullptr), IHS_PV_ERR_INVALID);
+  IhsFlutterFrameClock short_one = clock_out();
+  short_one.struct_size = offsetof(IhsFlutterFrameClock, flags);
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(1, &short_one), IHS_PV_ERR_INVALID);
+  EXPECT_EQ(g_clock_calls, 0) << "the host was handed an unusable request";
+
+  detach_host();
+}
+
+TEST(IhsPvSurface, ViewFrameClockWithoutAnEngineOrOnAnOlderHost) {
+  detach_host();
+  IhsFlutterFrameClock c = clock_out();
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(0, &c), IHS_PV_ERR_NO_BACKEND);
+
+  // A 1.28 host: the engine's clock, and nothing per view.
+  IhsPvHost host{};
+  host.flutter_frame_clock = mock_frame_clock;
+  host.flutter_view_frame_clock = mock_view_frame_clock;
+  host.struct_size = offsetof(IhsPvHost, flutter_view_frame_clock);
+  ihs_pv_set_host(&host);
+  g_clock_calls = 0;
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(0, &c), IHS_PV_ERR_UNSUPPORTED);
+  EXPECT_EQ(g_clock_calls, 0) << "read past an older host's table";
+
+  detach_host();
+}
+
+TEST(IhsPvSurface, TheApiTableCarriesTheViewFrameClock) {
+  const IhsApi* api = ihs_get_api(IHS_SHARED_ABI_VERSION);
+  ASSERT_NE(api, nullptr);
+  ASSERT_NE(api->platform_view, nullptr);
+  const IhsPlatformViewApi* pv = api->platform_view;
+  ASSERT_GE(pv->struct_size,
+            offsetof(IhsPlatformViewApi, flutter_view_frame_clock) +
+                sizeof(pv->flutter_view_frame_clock));
+  EXPECT_EQ(pv->flutter_view_frame_clock, &ihs_pv_flutter_view_frame_clock);
+}
+
 // The capability sub-table reaches the same entry point, last in the table.
 TEST(IhsPvSurface, TheApiTableCarriesTheTextureRegistrar) {
   const IhsApi* api = ihs_get_api(IHS_SHARED_ABI_VERSION);
