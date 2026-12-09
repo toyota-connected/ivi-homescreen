@@ -183,6 +183,14 @@ typedef struct IhsPvHost {
    * flags. Any thread, so it must not dereference @user_data's engine. See
    * ihs_pv_flutter_frame_clock. Added in 1.28. */
   int (*flutter_frame_clock)(void* user_data, IhsFlutterFrameClock* out);
+
+  /* Appended after flutter_frame_clock; read only when struct_size covers it.
+   * Called with a validated @out and a @view_id that is not negative; the
+   * same thread rules as flutter_frame_clock. See
+   * ihs_pv_flutter_view_frame_clock. Added in 1.30. */
+  int (*flutter_view_frame_clock)(void* user_data,
+                                  int64_t view_id,
+                                  IhsFlutterFrameClock* out);
 } IhsPvHost;
 
 /*

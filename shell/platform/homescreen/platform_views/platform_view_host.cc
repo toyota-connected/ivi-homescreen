@@ -124,6 +124,34 @@ int HostFlutterFrameClock(void* /* user_data */, IhsFlutterFrameClock* out) {
   return IHS_PV_OK;
 }
 
+// ihs_pv_flutter_view_frame_clock. Any thread, like HostFlutterFrameClock:
+// view 0 is the engine's clock, and every other view its display's, from the
+// process-wide table its backend publishes into.
+int HostFlutterViewFrameClock(void* user_data,
+                              const int64_t view_id,
+                              IhsFlutterFrameClock* out) {
+  if (view_id == 0) {
+    const int rc = HostFlutterFrameClock(user_data, out);
+    if (rc == IHS_PV_OK) {
+      out->flags |= IHS_FLUTTER_FRAME_DRIVES_ENGINE;
+    }
+    return rc;
+  }
+  if (ivi::FrameClock::Instance().Read(nullptr) ==
+      ivi::FrameClock::State::kNoEngine) {
+    return IHS_PV_ERR_NO_BACKEND;
+  }
+  ivi::ViewFrameClocks::Reading reading;
+  if (!ivi::ViewFrameClocks::Instance().Read(view_id, &reading)) {
+    return IHS_PV_ERR_UNSUPPORTED;  // not live, or no vblank reported yet
+  }
+  out->vblank_ns = reading.vblank_ns;
+  out->period_ns = reading.period_ns;
+  out->hand_out_ns = 0;
+  out->flags = 0;
+  return IHS_PV_OK;
+}
+
 // The engine runs from here on: its vsync provider, if it has one, publishes
 // when its frames begin. Platform thread, at install.
 void StartFrameClock(void* user_data) {
@@ -4041,6 +4069,7 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_host.request_renegotiate = HostRequestRenegotiate;
   g_host.texture_registrar = HostTextureRegistrar;
   g_host.flutter_frame_clock = HostFlutterFrameClock;
+  g_host.flutter_view_frame_clock = HostFlutterViewFrameClock;
   ihs_pv_set_host(&g_host);
   StartFrameClock(engine_state);
 
@@ -4094,6 +4123,7 @@ void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
   ihs_pv_set_host(nullptr);
   // The engine is going; a reader must not pace to it any longer.
   ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
+  ivi::ViewFrameClocks::Instance().Clear();
   ihs::log::debug("[ihs_pv] platform-view host removed");
 }
 
@@ -4129,6 +4159,7 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_context_host.assets_path = HostAssetsPath;
   g_context_host.texture_registrar = HostTextureRegistrar;
   g_context_host.flutter_frame_clock = HostFlutterFrameClock;
+  g_context_host.flutter_view_frame_clock = HostFlutterViewFrameClock;
   ihs_pv_set_host(&g_context_host);
   StartFrameClock(engine_state);
 }
@@ -4140,6 +4171,7 @@ void UninstallPlatformViewHost(const FlutterDesktopEngineState* engine_state) {
   ihs_pv_set_host(nullptr);
   // The engine is going; a reader must not pace to it any longer.
   ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
+  ivi::ViewFrameClocks::Instance().Clear();
   g_context_host = IhsPvHost{};
 }
 

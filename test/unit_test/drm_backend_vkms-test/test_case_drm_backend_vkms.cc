@@ -4638,6 +4638,38 @@ TEST_F(PvHostVkms, TheFrameClockReportsTheBackendsVblanks) {
   EXPECT_EQ(ihs_pv_flutter_frame_clock(&c), IHS_PV_ERR_NO_BACKEND);
 }
 
+// ihs_pv_flutter_view_frame_clock through the real host (#966): view 0 is the
+// engine's clock, marked as driving it; an added view reports its display's
+// vblanks once the engine has it, with no hand-out and no pacing of its own;
+// a view the engine does not have reports nothing.
+TEST_F(PvHostVkms, TheViewFrameClockReportsEachViewsDisplay) {
+  ivi::ViewFrameClocks::Instance().Clear();
+  IhsFlutterFrameClock c{};
+  c.struct_size = sizeof(c);
+  auto* backend = dynamic_cast<DrmBackend*>(view_->GetBackend());
+  ASSERT_NE(backend, nullptr);
+  backend->VsyncForTest().DeliverVsync(7'000'000'000);
+  ASSERT_EQ(ihs_pv_flutter_view_frame_clock(0, &c), IHS_PV_OK);
+  EXPECT_EQ(c.vblank_ns, 7'000'000'000u);
+  EXPECT_NE(c.flags & IHS_FLUTTER_FRAME_DRIVES_ENGINE, 0u);
+
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(1, &c), IHS_PV_ERR_UNSUPPORTED)
+      << "reported a view the engine does not have";
+  ivi::ViewFrameClocks::Instance().Track(1);
+  ivi::ViewFrameClocks::Instance().Publish(1, 9'000'000'000, 8'333'333);
+  ASSERT_EQ(ihs_pv_flutter_view_frame_clock(1, &c), IHS_PV_OK);
+  EXPECT_EQ(c.vblank_ns, 9'000'000'000u);
+  EXPECT_EQ(c.period_ns, 8'333'333u);
+  EXPECT_EQ(c.hand_out_ns, 0);
+  EXPECT_EQ(c.flags, 0u);
+
+  ihs_pv_set_host(nullptr);
+  installed_ = false;
+  ivi::FrameClock::Instance().SetState(ivi::FrameClock::State::kNoEngine);
+  ivi::ViewFrameClocks::Instance().Clear();
+  EXPECT_EQ(ihs_pv_flutter_view_frame_clock(1, &c), IHS_PV_ERR_NO_BACKEND);
+}
+
 // ihs_pv_texture_registrar through the real host: the registrar comes back
 // only while there is an engine to register a texture with.
 TEST_F(PvHostVkms, TheTextureRegistrarIsOfferedOnlyWhileTheEngineRuns) {

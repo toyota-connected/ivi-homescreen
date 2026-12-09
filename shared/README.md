@@ -179,7 +179,10 @@ Module responsibilities:
   `ihs_pv_flutter_frame_clock()` (ABI 1.28) reports a recent vblank of the
   output pacing the engine, its period, and how long after a vblank a frame
   begins. Any thread, including inside a texture callback; it never waits on
-  the platform or raster thread.
+  the platform or raster thread. With a view per display,
+  `ihs_pv_flutter_view_frame_clock()` (ABI 1.30) reports a given view's
+  display instead: view 0's is the engine's clock, and any other view's its
+  own display's vblank and period, for a producer pacing to that display.
 - **Config.** Snapshots are reference-counted with atomics; acquire/read/release
   are safe from any thread and a snapshot outlives a concurrent republish.
 
