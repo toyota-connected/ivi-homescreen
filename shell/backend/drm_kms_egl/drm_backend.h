@@ -512,6 +512,9 @@ class DrmBackend : public Backend, public IFlipSink {
     kNone,         // same scanout configuration; nothing to do
     kRefreshOnly,  // same extent, different timing: adopt it in place
     kExtent,       // different extent: the scanout ring has to be rebuilt
+    // RequestModeChange only: already driving it, and a queued extent change
+    // to another mode was dropped. PhysicalSize() moved back with it.
+    kExtentCancelled,
   };
 
   // The FB extent to drive @p mode at: the configured size when one is set,
@@ -555,8 +558,9 @@ class DrmBackend : public Backend, public IFlipSink {
   // reconfigure is: a refresh-only change is adopted in place here, an extent
   // change is latched for the raster thread to rebuild the scanout surfaces
   // (ApplyPendingExtentChange), and a mode we are already driving is dropped.
-  // Returns what it decided. Either adopting branch also kicks a frame, since
-  // neither takes effect until a present runs.
+  // Anything but an extent change also drops a queued one, which is for a mode
+  // no longer asked for. Returns what it decided. Either adopting branch also
+  // kicks a frame, since neither takes effect until a present runs.
   //
   // OnOutputReconfigured is this with the mode re-resolved from the connector
   // first; separate so a caller that already knows the mode -- a test, or a
@@ -569,10 +573,11 @@ class DrmBackend : public Backend, public IFlipSink {
   // latched.
   //
   // Raster thread only -- it destroys the surface eglSwapBuffers draws into.
-  // Wired into the renderer's present hook rather than into Present(), because
-  // that hook is the one raster-thread callback both present paths run through:
-  // with the plane compositor driving scanout, Present() is never called at
-  // all.
+  // Run from both present callbacks rather than from Present(): the
+  // renderer's open_gl.present without a compositor, and present_view_callback
+  // with one, where the engine calls neither of the others. A rebuild that
+  // fails to allocate goes back to the old extent and still tells the view, so
+  // the pixel ratio it recorded for the new one is resolved again.
   bool ApplyPendingExtentChange();
 
   // |Backend| A connector reconfigure: re-run the mode pick and adopt the
