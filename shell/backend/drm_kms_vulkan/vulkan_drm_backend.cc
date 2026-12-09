@@ -1633,6 +1633,12 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   compositor_->effective_window_ns.store(window_base,
                                          std::memory_order_relaxed);
   PublishLatchLead();
+  ihs::log::info(
+      "[VulkanDrmBackend] repaint window {} us{}, for frames with a platform "
+      "view",
+      window_base / 1000,
+      compositor_->repaint_window_adapts ? ", widened after a missed vblank"
+                                         : ", fixed");
   vsync_.SetPeriodNs(period_ns);
   vsync_.SetPaceToVblank(ivi::IVsyncProvider::PaceEnabledByEnv());
   vsync_.EnableProfile(profiling::FrameProfile::Enabled("IVI_VSYNC_PROFILE"),
@@ -2176,12 +2182,23 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
   if (const FlipVerdict verdict =
           JudgeFlip(c->commit_target_ns.exchange(0), tv_ns, c->period_ns);
       verdict != FlipVerdict::kUnjudged && c->repaint_window_adapts) {
-    c->repaint_window_ns.store(
-        AdaptRepaintWindowNs(
-            c->repaint_window_ns.load(std::memory_order_relaxed),
-            c->repaint_window_base_ns.load(std::memory_order_relaxed),
-            c->period_ns, verdict == FlipVerdict::kMissed),
-        std::memory_order_relaxed);
+    const uint64_t was = c->repaint_window_ns.load(std::memory_order_relaxed);
+    const uint64_t base =
+        c->repaint_window_base_ns.load(std::memory_order_relaxed);
+    const uint64_t now = AdaptRepaintWindowNs(was, base, c->period_ns,
+                                              verdict == FlipVerdict::kMissed);
+    c->repaint_window_ns.store(now, std::memory_order_relaxed);
+    // Each widening (a miss; at most a few before the cap) and the return to
+    // the base, not every step of the easing back.
+    if (now > was) {
+      ihs::log::info(
+          "[VulkanDrmBackend] repaint window widened to {} us after a missed "
+          "vblank",
+          now / 1000);
+    } else if (now != was && now == base) {
+      ihs::log::info("[VulkanDrmBackend] repaint window back to {} us",
+                     now / 1000);
+    }
   }
   // Before the flag clears: a present waiting on it reads the vblank next.
   c->last_flip_ns.store(tv_ns, std::memory_order_release);
@@ -4271,6 +4288,17 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
 
 #endif  // BUILD_COMPOSITOR
 
+bool VulkanDrmBackend::LatchesPlatformViews(const FlutterLayer** layers,
+                                            const size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (layers[i] != nullptr &&
+        layers[i]->type == kFlutterLayerContentTypePlatformView) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool VulkanDrmBackend::PresentSlot(const size_t slot,
                                    const FlutterLayer** layers,
                                    const size_t count,
@@ -4323,7 +4351,9 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   }
   // Then hold the composite until the repaint window opens, so a producer
   // buffer that lands meanwhile makes this vblank rather than the next. The
-  // flip lands on the same vblank either way.
+  // flip lands on the same vblank either way. Only a frame with a platform
+  // view in it waits (#983): the wait is on Flutter's raster thread, and a
+  // frame with nothing to latch late only costs Flutter its next frame.
   // The vblank this present is judged against, recorded here so a composite
   // that overruns it counts as a miss; 0 for one that arrived after its window
   // opened, which a wider window would not have helped.
@@ -4343,7 +4373,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
       c.repaint_window_ns.load(std::memory_order_relaxed), c.composite_ns,
       c.period_ns);
   c.effective_window_ns.store(window, std::memory_order_relaxed);
-  if (!c.first_commit) {
+  if (!c.first_commit && LatchesPlatformViews(layers, count)) {
     const uint64_t arrival = MonotonicNs();
     const uint64_t last_flip = c.last_flip_ns.load(std::memory_order_acquire);
     const uint64_t delay =
