@@ -1149,23 +1149,26 @@ bool FlutterView::OnOutputReconfigured() {
   // density has to be taken again. Added views are not this output; they
   // follow their own connectors (OnAdditionalOutputChanged).
   const std::optional<double> ratio = ReResolvePixelRatio();
-  if (!ratio.has_value() || !m_flutter_engine ||
-      !m_flutter_engine->IsRunning()) {
-    return true;
-  }
+  const bool running = m_flutter_engine && m_flutter_engine->IsRunning();
 #if BUILD_BACKEND_DRM_KMS_EGL
-  // An extent change still to be adopted brings its own window metrics (the
-  // extent-adopted handler): only record the ratio for them, so Flutter is
-  // not laid out once at the old size with the new panel's ratio.
+  // An extent change still to be adopted brings its own window metrics and
+  // display metadata (the extent-adopted handler): only record the ratio for
+  // them, so Flutter is not laid out once at the old size with the new
+  // panel's ratio, and tell the caller to hold the metadata, which would
+  // otherwise carry that ratio ahead of the window metrics.
   if (const auto* drm = dynamic_cast<const DrmBackend*>(m_backend.get());
       drm != nullptr && drm->ExtentChangePending()) {
-    m_flutter_engine->SetInitialPixelRatio(*ratio);
-    return true;
+    if (ratio.has_value() && running) {
+      m_flutter_engine->SetInitialPixelRatio(*ratio);
+    }
+    return false;
   }
 #endif
-  // The window metrics carry the ratio Flutter lays out with; the caller
-  // re-sends the display metadata.
-  m_flutter_engine->SetPixelRatio(*ratio);
+  if (ratio.has_value() && running) {
+    // The window metrics carry the ratio Flutter lays out with; the caller
+    // re-sends the display metadata.
+    m_flutter_engine->SetPixelRatio(*ratio);
+  }
   return true;
 }
 

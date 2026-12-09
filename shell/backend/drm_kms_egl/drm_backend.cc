@@ -1517,6 +1517,28 @@ bool DrmBackend::OnOutputReconfigured() {
 DrmBackend::ModeChange DrmBackend::RequestModeChange(
     const drmModeModeInfo& mode) {
   const ModeChange change = ClassifyModeChange(mode, mode_);
+  if (change != ModeChange::kExtent) {
+    // A queued extent change is for a mode the connector no longer asks for.
+    // Left in place, the next present would adopt it on a panel that has gone
+    // back to the mode being driven (#985).
+    std::optional<drmModeModeInfo> dropped;
+    {
+      const std::lock_guard<std::mutex> lock(pending_extent_mu_);
+      dropped = pending_extent_mode_;
+      pending_extent_mode_.reset();
+      extent_change_pending_.store(false, std::memory_order_release);
+    }
+    if (dropped.has_value()) {
+      ihs::log::info(
+          "[DrmBackend] mode change to {}x{}@{}Hz dropped; {}x{}@{}Hz "
+          "requested",
+          dropped->hdisplay, dropped->vdisplay, dropped->vrefresh,
+          mode.hdisplay, mode.vdisplay, mode.vrefresh);
+      if (change == ModeChange::kNone) {
+        return ModeChange::kExtentCancelled;
+      }
+    }
+  }
   if (change == ModeChange::kNone) {
     return change;  // already driving it
   }
@@ -1732,6 +1754,10 @@ bool DrmBackend::ApplyPendingExtentChange() {
     // Back on what was working, but on new surface objects, so the next commit
     // still has to be a modeset.
     FinishScanoutRebuild();
+    // The view recorded a pixel ratio for the extent that failed. The handler
+    // resolves it again against the mode we are back on, and re-sends the
+    // window metrics and the display metadata with it.
+    NotifyExtentAdopted();
     KickFrameForModeChange();
     return false;  // from the engine's side, nothing changed
   }
@@ -2703,12 +2729,12 @@ FlutterRendererConfig DrmBackend::GetRenderConfig() {
   };
   config.open_gl.present = [](void* user_data) -> bool {
     auto* b = BackendFromState(user_data);
-    // Consume a latched extent change here, not inside Present(): this is the
-    // one raster-thread hook both present paths run through, and the plane
-    // path returns just below without ever calling Present(). It runs after
-    // the frame this call acks, so the new extent takes effect on the next
-    // one -- the engine is still rendering at the old size until the window
-    // metrics NotifyExtentAdopted triggers reach it anyway.
+    // Consume a latched extent change here, not inside Present(). With the
+    // compositor installed the engine never calls this hook;
+    // present_view_callback adopts the change instead. It runs after the frame
+    // this call acks, so the new extent takes effect on the next one -- the
+    // engine is still rendering at the old size until the window metrics
+    // NotifyExtentAdopted triggers reach it anyway.
     if (b->ApplyPendingExtentChange()) {
       // The surface this frame was drawn into is gone and the one that
       // replaced it holds undefined pixels, so swapping it through the
@@ -2798,8 +2824,17 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
   compositor.present_view_callback =
       [](const FlutterPresentViewInfo* info) -> bool {
     auto* self = static_cast<DrmBackend*>(info->user_data);
-    return self->CompositorForView(info->view_id)
-        ->PresentView(info->view_id, info->layers, info->layers_count);
+    DrmCompositor* target = self->CompositorForView(info->view_id);
+    // With a compositor the engine presents here and never through
+    // open_gl.present, so a queued extent change for this backend's own output
+    // is adopted here (#985). Added outputs latch theirs in their own
+    // compositor. The layers were rendered at the old extent: ack them without
+    // presenting, as open_gl.present does, and let the window metrics the
+    // change sends bring the first frame at the new one.
+    if (target == self->compositor_.get() && self->ApplyPendingExtentChange()) {
+      return true;
+    }
+    return target->PresentView(info->view_id, info->layers, info->layers_count);
   };
 #else
   compositor.avoid_backing_store_cache = true;

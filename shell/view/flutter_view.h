@@ -156,7 +156,9 @@ class FlutterView {
   // view or gives it an output back (#760); safe no-op before the engine runs.
   // The output this view is on was reconfigured: let the backend re-resolve
   // its mode. True when it adopted a change, so the caller knows whether
-  // re-reporting display metadata says anything new (#765).
+  // re-reporting display metadata says anything new (#765). False while an
+  // extent change waits to be adopted: the extent-adopted handler re-sends the
+  // metadata with the window metrics it goes with.
   // Non-const: with [view] reference_dpi it re-resolves the pixel ratio.
   [[nodiscard]] bool OnOutputReconfigured();
 

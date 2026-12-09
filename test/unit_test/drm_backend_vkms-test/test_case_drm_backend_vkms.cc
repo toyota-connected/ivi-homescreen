@@ -4619,6 +4619,99 @@ TEST_F(DrmBackendVkmsReconfigure, ReRequestingTheAppliedModeIsNoChange) {
   EXPECT_FALSE(backend->ApplyPendingExtentChange());
 }
 
+// While an extent change waits for the raster thread, PhysicalSize() pairs the
+// connector's millimeters with the queued mode, which is the one they belong
+// to; the reference_dpi ratio is resolved from it.
+TEST_F(DrmBackendVkmsReconfigure, PhysicalSizeReportsTheQueuedMode) {
+  auto backend = BackendWithMode("1024x768@60");
+  if (backend == nullptr) {
+    GTEST_SKIP() << "this vkms has no 1024x768@60 mode";
+  }
+  const auto other = AModeOfADifferentExtent(backend->mode());
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this vkms offers only one extent; nothing to change to";
+  }
+  ASSERT_EQ(backend->RequestModeChange(*other),
+            DrmBackend::ModeChange::kExtent);
+  EXPECT_TRUE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->PhysicalSize()->width_px, other->hdisplay);
+  EXPECT_EQ(backend->PhysicalSize()->height_px, other->vdisplay);
+  ASSERT_TRUE(backend->MakeCurrent());
+  ASSERT_TRUE(backend->ApplyPendingExtentChange());
+  EXPECT_FALSE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->PhysicalSize()->width_px, other->hdisplay);
+}
+
+// #985: a connector that asks for another extent and then for the mode being
+// driven again, before a present ran, leaves nothing queued. The queued mode
+// is not adopted later, and PhysicalSize() goes back to the driven one.
+TEST_F(DrmBackendVkmsReconfigure, ReturningToTheDrivenModeDropsTheQueuedOne) {
+  auto backend = BackendWithMode("1024x768@60");
+  if (backend == nullptr) {
+    GTEST_SKIP() << "this vkms has no 1024x768@60 mode";
+  }
+  const drmModeModeInfo driven = backend->mode();
+  const auto other = AModeOfADifferentExtent(driven);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this vkms offers only one extent; nothing to change to";
+  }
+  ASSERT_EQ(backend->RequestModeChange(*other),
+            DrmBackend::ModeChange::kExtent);
+
+  // Not kNone: PhysicalSize() moved back, so the caller has a ratio to redo.
+  EXPECT_EQ(backend->RequestModeChange(driven),
+            DrmBackend::ModeChange::kExtentCancelled);
+  EXPECT_FALSE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->PhysicalSize()->width_px, 1024u);
+  EXPECT_EQ(backend->PhysicalSize()->height_px, 768u);
+
+  ASSERT_TRUE(backend->MakeCurrent());
+  EXPECT_FALSE(backend->ApplyPendingExtentChange());
+  EXPECT_EQ(backend->mode_width(), 1024u);
+  EXPECT_EQ(backend->mode_height(), 768u);
+
+  // Nothing is left to drop the second time.
+  EXPECT_EQ(backend->RequestModeChange(driven), DrmBackend::ModeChange::kNone);
+}
+
+// #985: with the compositor installed the engine presents through
+// present_view_callback and never calls open_gl.present, so that callback has
+// to adopt a queued extent change. The frame it is handed was rendered at the
+// old extent and is acked without being presented.
+TEST_F(DrmBackendVkmsReconfigure, TheCompositorsPresentAdoptsTheQueuedChange) {
+  auto backend = BackendWithMode("1024x768@60");
+  if (backend == nullptr) {
+    GTEST_SKIP() << "this vkms has no 1024x768@60 mode";
+  }
+  if (backend->compositor() == nullptr) {
+    GTEST_SKIP() << "built without BUILD_COMPOSITOR";
+  }
+  const auto other = AModeOfADifferentExtent(backend->mode());
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this vkms offers only one extent; nothing to change to";
+  }
+  ASSERT_EQ(backend->RequestModeChange(*other),
+            DrmBackend::ModeChange::kExtent);
+
+  const FlutterCompositor compositor = backend->GetCompositorConfig();
+  ASSERT_NE(compositor.present_view_callback, nullptr);
+  FlutterPresentViewInfo info{};
+  info.struct_size = sizeof(info);
+  info.view_id = 0;
+  info.layers = nullptr;
+  info.layers_count = 0;
+  info.user_data = compositor.user_data;
+
+  // The context the engine's raster thread has current when it presents.
+  ASSERT_TRUE(backend->MakeCurrent());
+  EXPECT_TRUE(compositor.present_view_callback(&info));
+  EXPECT_FALSE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->mode_width(), other->hdisplay);
+  EXPECT_EQ(backend->mode_height(), other->vdisplay);
+  EXPECT_EQ(backend->width(), other->hdisplay);
+  EXPECT_EQ(backend->height(), other->vdisplay);
+}
+
 // #762: the reported period comes from the mode's timings, not its vrefresh.
 //
 // Driven against whatever modes this host's vkms offers rather than a
