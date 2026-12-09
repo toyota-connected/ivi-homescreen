@@ -183,6 +183,13 @@ Module responsibilities:
   `ihs_pv_flutter_view_frame_clock()` (ABI 1.30) reports a given view's
   display instead: view 0's is the engine's clock, and any other view's its
   own display's vblank and period, for a producer pacing to that display.
+- **Which view a platform view goes in.** `IhsPvCreateInfo::view_id`
+  (ABI 1.31) is the Flutter view a new platform view is expected to be shown
+  in, for a producer that sets up for that display before its first frame:
+  the create call's `viewId` key when it has one, else the engine's only
+  view, else `IHS_PV_VIEW_UNKNOWN` (-1). Flutter's own controllers send no
+  `viewId`. A hint only, and read only when `struct_size` reaches it; a
+  factory that ignores it needs no change.
 - **Config.** Snapshots are reference-counted with atomics; acquire/read/release
   are safe from any thread and a snapshot outlives a concurrent republish.
 

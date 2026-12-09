@@ -42,6 +42,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cerrno>
+#include <cstddef>
 
 #include <algorithm>
 #include <atomic>
@@ -1069,6 +1070,19 @@ int Factory(const IhsPvCreateInfo* info,
             IhsPlatformView* view,
             IhsPvCallbacks* out_callbacks,
             void** out_user_data) {
+  // The Flutter view to expect (ABI 1.31); an older shell's struct stops
+  // short of it.
+  if (info->struct_size >=
+      offsetof(IhsPvCreateInfo, view_id) + sizeof(info->view_id)) {
+    if (info->view_id == IHS_PV_VIEW_UNKNOWN) {
+      Log("create %d: view unknown", info->id);
+    } else {
+      Log("create %d: view %lld", info->id,
+          static_cast<long long>(info->view_id));
+    }
+  } else {
+    Log("create %d: this shell does not say which view", info->id);
+  }
   auto* bench = new BenchView(view, static_cast<uint32_t>(info->width),
                               static_cast<uint32_t>(info->height));
   if (!bench->Start()) {

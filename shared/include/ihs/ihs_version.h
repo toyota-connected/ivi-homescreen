@@ -54,10 +54,11 @@
  * present on Wayland, whose added views have no presentation feedback.
  * 1.30 adds ihs_pv_flutter_view_frame_clock: the clock of the display showing
  * a given view, for a texture producer pacing to a display other than view
- * 0's.
+ * 0's. 1.31 adds IhsPvCreateInfo::view_id: the Flutter view expected to show
+ * a platform view, or IHS_PV_VIEW_UNKNOWN; existing factories need no change.
  */
 #define IHS_SHARED_ABI_MAJOR 1u
-#define IHS_SHARED_ABI_MINOR 30u
+#define IHS_SHARED_ABI_MINOR 31u
 #define IHS_SHARED_ABI_VERSION \
   ((IHS_SHARED_ABI_MAJOR << 16) | IHS_SHARED_ABI_MINOR)
 

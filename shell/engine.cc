@@ -660,9 +660,12 @@ void Engine::OnAddViewComplete(const FlutterAddViewResult* result) {
   if (result == nullptr) {
     return;
   }
-  const auto* self = static_cast<const Engine*>(result->user_data);
+  auto* self = static_cast<Engine*>(result->user_data);
   const size_t idx = self != nullptr ? self->m_index : 0;
   if (!result->added) {
+    if (self != nullptr) {
+      self->m_added_views.fetch_sub(1, std::memory_order_acq_rel);
+    }
     ihs::log::error("({}) FlutterEngineAddView failed", idx);
   } else {
     ihs::log::debug("({}) view added", idx);
@@ -695,6 +698,9 @@ void Engine::OnRemoveViewComplete(const FlutterRemoveViewResult* result) {
     }
   }
   if (!result->removed) {
+    if (self != nullptr) {
+      self->m_added_views.fetch_add(1, std::memory_order_acq_rel);
+    }
     ihs::log::error("({}) FlutterEngineRemoveView failed", idx);
   } else {
     ihs::log::debug("({}) view removed", idx);
@@ -797,6 +803,8 @@ FlutterEngineResult Engine::AddView(const int64_t view_id,
       [&]() { return LibFlutterEngine->AddView(m_flutter_engine, &info); });
   if (result != kSuccess) {
     ivi::ViewFrameClocks::Instance().Forget(view_id);
+  } else {
+    m_added_views.fetch_add(1, std::memory_order_acq_rel);
   }
   return result;
 }
@@ -828,6 +836,7 @@ FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
     }
     m_views_removing_cv.notify_all();
   } else {
+    m_added_views.fetch_sub(1, std::memory_order_acq_rel);
     {
       const std::lock_guard<std::mutex> lock(m_view_pixel_ratio_mu);
       m_view_pixel_ratio.erase(view_id);

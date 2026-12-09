@@ -52,6 +52,9 @@ static constexpr char kKeyTop[] = "top";
 static constexpr char kKeyLeft[] = "left";
 static constexpr char kKeyParams[] = "params";
 static constexpr char kKeyHybrid[] = "hybrid";
+// Not sent by Flutter's own controllers; a plugin that makes the call itself
+// may name the Flutter view the platform view goes in (#979).
+static constexpr char kKeyViewId[] = "viewId";
 
 namespace {
 // A platform-view method argument is either a bare integer view id (UiKitView
@@ -152,6 +155,8 @@ PlatformViewRegistry::CreateRequest ParseCreateRequest(
       if (const auto* v = std::get_if<std::vector<uint8_t>>(&value)) {
         params_storage = *v;
       }
+    } else if (*key_str == kKeyViewId) {
+      req.view_id = CreateViewIdArg(value);
     }
   }
   req.params = &params_storage;
