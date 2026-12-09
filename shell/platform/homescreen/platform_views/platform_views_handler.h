@@ -16,7 +16,10 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <variant>
 
 #include <flutter/binary_messenger.h>
 #include <flutter/encodable_value.h>
@@ -29,6 +32,24 @@
 #include "platform_view_listener.h"
 
 class PlatformViewRegistry;
+
+// The create call's "viewId" (#979): the Flutter view it names, or nullopt
+// when it is not a non-negative integer. The standard codec sends an int that
+// fits in 32 bits as int32. Inline so a test can reach it without the
+// handler's translation unit, which not every test driver links.
+[[nodiscard]] inline std::optional<int64_t> CreateViewIdArg(
+    const flutter::EncodableValue& value) {
+  std::optional<int64_t> id;
+  if (const auto* v32 = std::get_if<int32_t>(&value)) {
+    id = *v32;
+  } else if (const auto* v64 = std::get_if<int64_t>(&value)) {
+    id = *v64;
+  }
+  if (id.has_value() && *id < 0) {
+    id.reset();
+  }
+  return id;
+}
 
 // Thin adapter over the flutter/platform_views method channel: it decodes each
 // message and forwards to the PlatformViewRegistry, which owns the id->instance

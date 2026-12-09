@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,7 +59,15 @@ class PlatformViewRegistry {
     double width{};
     double height{};
     const std::vector<uint8_t>* params{};
+    // The create call's "viewId", when it carried a usable one.
+    std::optional<int64_t> view_id;
   };
+
+  // IhsPvCreateInfo::view_id for @p request: the view it names, else the
+  // engine's only view when @p added_views says it has no others (nullopt:
+  // no engine to ask), else IHS_PV_VIEW_UNKNOWN.
+  [[nodiscard]] static int64_t ViewHint(const CreateRequest& request,
+                                        std::optional<size_t> added_views);
 
   // Constructs a PlatformView for a create request and returns the instance the
   // registry then owns (destroyed on dispose), or nullptr on failure. The

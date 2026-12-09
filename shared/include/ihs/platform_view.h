@@ -864,11 +864,24 @@ typedef struct IhsPvCallbacks {
                        size_t count);
 } IhsPvCallbacks;
 
+/* IhsPvCreateInfo::view_id when the shell cannot say which Flutter view will
+ * show the platform view. Not 0: that is the implicit view. */
+#define IHS_PV_VIEW_UNKNOWN ((int64_t)-1)
+
 /*
  * The create request handed to a factory. struct_size-first. The factory
  * allocates per-view state, fills @out_callbacks, stores its handle in
  * @out_user_data, and returns IHS_PV_OK; any other code aborts the create.
  * @view remains valid for negotiate/accessors until dispose.
+ *
+ * @view_id (added in 1.31) is the Flutter view (FlutterView.viewId) expected
+ * to show the platform view, for a producer that sets up for its display
+ * before the first frame -- ihs_pv_flutter_view_frame_clock, say. A hint
+ * only: the view is drawn in whichever Flutter view shows it. The shell sends
+ * the "viewId" key of the create call when it carries one, else the engine's
+ * only view when it has one, else IHS_PV_VIEW_UNKNOWN, where a producer sets
+ * up on the first present as before. Read it only when @struct_size reaches
+ * it; an older shell does not send it.
  */
 typedef struct IhsPvCreateInfo {
   size_t struct_size;
@@ -881,6 +894,7 @@ typedef struct IhsPvCreateInfo {
   double height;
   const uint8_t* params; /* creationParams payload, may be NULL */
   size_t params_size;
+  int64_t view_id; /* 1.31; IHS_PV_VIEW_UNKNOWN when not known */
 } IhsPvCreateInfo;
 
 typedef int (*IhsPvFactory)(const IhsPvCreateInfo* info,

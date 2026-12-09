@@ -2545,7 +2545,16 @@ int HostRegisterFactory(void* user_data,
           info.params = request.params->data();
           info.params_size = request.params->size();
         }
+        info.view_id = PlatformViewRegistry::ViewHint(
+            request, state->engine != nullptr
+                         ? std::optional(state->engine->AddedViewCount())
+                         : std::nullopt);
 
+        ihs::log::debug("[ihs_pv] create '{}' id {}: view {}",
+                        request.view_type, request.id,
+                        info.view_id == IHS_PV_VIEW_UNKNOWN
+                            ? std::string("unknown")
+                            : std::to_string(info.view_id));
         const int rc = factory(&info, factory_user_data,
                                reinterpret_cast<IhsPlatformView*>(view.get()),
                                &view->callbacks, &view->plugin_user_data);

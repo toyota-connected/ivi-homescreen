@@ -162,6 +162,16 @@ class Engine {
   FlutterEngineResult RemoveView(int64_t view_id);
 
   /**
+   * @brief Views added beside the implicit one and not since removed. 0 says
+   * the implicit view is the only one, which is what a platform view created
+   * now is taken to be shown in (#979). Any thread.
+   * @relation flutter
+   */
+  [[nodiscard]] size_t AddedViewCount() const {
+    return m_added_views.load(std::memory_order_acquire);
+  }
+
+  /**
    * @brief Set pixel ratio of flutter
    * @param[in] pixel_ratio Pixel ratio of flutter window
    * @return FlutterEngineResult
@@ -545,6 +555,12 @@ class Engine {
   // engine_state pointer) without the embedder having freed it underneath.
   void TakeEngineState(std::unique_ptr<FlutterDesktopEngineState> state) {
     m_engine_state = std::move(state);
+    // Set here, not only by the semantics host, which a build without
+    // accessibility never installs: a platform view's create asks it how many
+    // views there are (#979).
+    if (m_engine_state != nullptr) {
+      m_engine_state->engine = this;
+    }
   }
 
   [[nodiscard]] FlutterDesktopEngineState* GetEngineState() const {
@@ -627,6 +643,9 @@ class Engine {
   std::mutex m_views_removing_mu;
   std::condition_variable m_views_removing_cv;
   std::set<int64_t> m_views_removing;
+  // AddedViewCount(): counted when the engine takes an add or a removal, and
+  // put back when its callback reports that it failed after all.
+  std::atomic<size_t> m_added_views{0};
 
   // Holds ScalePlatformViewLayers' copies; raster thread only.
   ihs::platform_view::FrameScaler m_frame_scaler;

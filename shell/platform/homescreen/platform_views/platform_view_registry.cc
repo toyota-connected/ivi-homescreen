@@ -21,6 +21,7 @@
 // Defines BUILD_COMPOSITOR (generated). Without it the compositor-surface
 // safety nets below silently compile out and disposed views leak their surface.
 #include "config/common.h"
+#include "ihs/platform_view.h"
 #include "logging/logging.h"
 
 #if BUILD_COMPOSITOR
@@ -28,6 +29,18 @@
 #include "flutter_desktop_view_controller_state.h"
 #include "view/flutter_view.h"
 #endif
+
+int64_t PlatformViewRegistry::ViewHint(
+    const CreateRequest& request,
+    const std::optional<size_t> added_views) {
+  if (request.view_id.has_value()) {
+    return *request.view_id;
+  }
+  if (added_views.has_value() && *added_views == 0) {
+    return 0;  // the implicit view is the only one there is
+  }
+  return IHS_PV_VIEW_UNKNOWN;
+}
 
 PlatformViewRegistry::PlatformViewRegistry(
     FlutterDesktopEngineState* engine_state)

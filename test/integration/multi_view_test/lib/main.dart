@@ -225,6 +225,7 @@ class _ProducerView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.of(context).devicePixelRatio;
+    final int flutterView = View.of(context).viewId;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         return PlatformViewLink(
@@ -240,6 +241,7 @@ class _ProducerView extends StatelessWidget {
           onCreatePlatformView: (PlatformViewCreationParams params) {
             final _ProducerController controller = _ProducerController(
               id: params.id,
+              flutterView: flutterView,
               width: constraints.maxWidth * dpr,
               height: constraints.maxHeight * dpr,
             );
@@ -259,11 +261,15 @@ class _ProducerView extends StatelessWidget {
 class _ProducerController extends PlatformViewController {
   _ProducerController({
     required this.id,
+    required this.flutterView,
     required this.width,
     required this.height,
   });
 
   final int id;
+  // The Flutter view this goes in, sent as "viewId" so the producer can set
+  // up for that view's display before its first frame (#979).
+  final int flutterView;
   final double width;
   final double height;
 
@@ -289,6 +295,7 @@ class _ProducerController extends PlatformViewController {
         'direction': 0,
         'width': width,
         'height': height,
+        'viewId': flutterView,
       },
     );
     _created = true;

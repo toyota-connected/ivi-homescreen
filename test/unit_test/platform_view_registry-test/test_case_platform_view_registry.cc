@@ -22,12 +22,17 @@
 #include <memory>
 
 #include <algorithm>
+#include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "gtest/gtest.h"
 #include "platform/homescreen/platform_views/platform_view.h"
 #include "platform/homescreen/platform_views/platform_view_listener.h"
 #include "platform/homescreen/platform_views/platform_view_registry.h"
+#include "platform/homescreen/platform_views/platform_views_handler.h"
+
+#include "ihs/platform_view.h"
 
 namespace {
 
@@ -309,4 +314,49 @@ TEST(PlatformViewRegistry, SetSuspendedAddressesOneView) {
 
   // Unknown id: nothing to notify, reported as such.
   EXPECT_FALSE(registry.SetSuspended(42, true));
+}
+
+// #979: the view a create names, from the call's "viewId".
+TEST(PlatformViewsHandlerCreate, ReadsTheViewItNames) {
+  EXPECT_EQ(CreateViewIdArg(flutter::EncodableValue(int32_t{2})),
+            std::optional<int64_t>(2));
+  EXPECT_EQ(CreateViewIdArg(flutter::EncodableValue(int64_t{1} << 40)),
+            std::optional<int64_t>(int64_t{1} << 40));
+}
+
+// One that is not a view id is ignored rather than passed on.
+TEST(PlatformViewsHandlerCreate, NoUsableViewIdIsNone) {
+  EXPECT_FALSE(CreateViewIdArg(flutter::EncodableValue(int32_t{-1})));
+  EXPECT_FALSE(CreateViewIdArg(flutter::EncodableValue("0")));
+  EXPECT_FALSE(CreateViewIdArg(flutter::EncodableValue(2.0)));
+}
+
+TEST(PlatformViewRegistryViewHint, ANamedViewWins) {
+  PlatformViewRegistry::CreateRequest req;
+  req.view_id = 3;
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, size_t{0}), 3);
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, size_t{2}), 3);
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, std::nullopt), 3);
+}
+
+TEST(PlatformViewRegistryViewHint, TheOnlyViewWhenThereIsOne) {
+  const PlatformViewRegistry::CreateRequest req;
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, size_t{0}), 0);
+}
+
+// Not 0: that is the implicit view, which may not be the one.
+TEST(PlatformViewRegistryViewHint, UnknownWithSeveralViewsOrNoEngine) {
+  const PlatformViewRegistry::CreateRequest req;
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, size_t{1}),
+            IHS_PV_VIEW_UNKNOWN);
+  EXPECT_EQ(PlatformViewRegistry::ViewHint(req, std::nullopt),
+            IHS_PV_VIEW_UNKNOWN);
+}
+
+// The field went on the end, so an older factory's reads are where they were.
+TEST(PlatformViewRegistryViewHint, TheFieldIsAtTheEnd) {
+  EXPECT_EQ(offsetof(IhsPvCreateInfo, view_id),
+            offsetof(IhsPvCreateInfo, params_size) + sizeof(size_t));
+  EXPECT_EQ(sizeof(IhsPvCreateInfo),
+            offsetof(IhsPvCreateInfo, view_id) + sizeof(int64_t));
 }

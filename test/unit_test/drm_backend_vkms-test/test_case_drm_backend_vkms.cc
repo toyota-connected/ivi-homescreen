@@ -4778,6 +4778,52 @@ TEST_F(DrmBackendVkmsRefreshRate, ReportsThePeriodFromTheModesTimings) {
 
 }  // namespace
 
+// #979: the factory is told which Flutter view to expect -- the one the create
+// names, else IHS_PV_VIEW_UNKNOWN when there is no engine to ask -- and
+// struct_size says the field is there to read.
+TEST_F(PvHostVkms, TheFactoryIsToldTheViewToExpect) {
+  struct Seen {
+    size_t struct_size = 0;
+    int64_t view_id = 99;
+    int calls = 0;
+  } seen;
+  const auto factory = [](const IhsPvCreateInfo* info, void* user_data,
+                          IhsPlatformView* /*view*/,
+                          IhsPvCallbacks* out_callbacks,
+                          void** out_user_data) -> int {
+    auto* s = static_cast<Seen*>(user_data);
+    s->struct_size = info->struct_size;
+    s->view_id = info->view_id;
+    s->calls++;
+    out_callbacks->struct_size = sizeof(*out_callbacks);
+    *out_user_data = s;
+    return IHS_PV_OK;
+  };
+  ASSERT_EQ(ihs_pv_register_factory("test/view-hint", factory, &seen),
+            IHS_PV_OK);
+
+  PlatformViewRegistry::CreateRequest req{};
+  req.id = 1;
+  req.view_type = "test/view-hint";
+  req.width = 64;
+  req.height = 64;
+  req.view_id = 2;
+  ASSERT_TRUE(state_.platform_view_registry->CreateViaFactory(req));
+  ASSERT_EQ(seen.calls, 1);
+  EXPECT_GE(seen.struct_size,
+            offsetof(IhsPvCreateInfo, view_id) + sizeof(int64_t));
+  EXPECT_EQ(seen.view_id, 2);
+  (void)state_.platform_view_registry->Dispose(1, false);
+
+  ASSERT_EQ(state_.engine, nullptr) << "this fixture runs no Engine";
+  req.id = 2;
+  req.view_id.reset();
+  ASSERT_TRUE(state_.platform_view_registry->CreateViaFactory(req));
+  ASSERT_EQ(seen.calls, 2);
+  EXPECT_EQ(seen.view_id, IHS_PV_VIEW_UNKNOWN);
+  (void)state_.platform_view_registry->Dispose(2, false);
+}
+
 // ihs_pv_flutter_frame_clock through the real host: the backend's vsync
 // provider is attached at install, and its first delivered vblank is what the
 // call reports.
