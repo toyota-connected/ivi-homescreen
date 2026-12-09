@@ -315,6 +315,20 @@ void Configuration::get_view_parameters(toml::table* v, Config& instance) {
     instance.view.merge_render_platform =
         v->at_path("engine.merge_render_platform").value<bool>().value();
   }
+  if (v->at_path("engine.runtime_mode").is_string()) {
+    const std::string mode =
+        v->at_path("engine.runtime_mode").as_string()->value_or("");
+    if (mode == Configuration::kRuntimeModeDebug ||
+        mode == Configuration::kRuntimeModeJitRelease) {
+      instance.view.runtime_mode = mode;
+    } else {
+      ihs::log::warn(
+          "[view.engine] runtime_mode \"{}\" is not \"{}\" or \"{}\"; "
+          "ignored (an AOT engine is detected)",
+          mode, Configuration::kRuntimeModeDebug,
+          Configuration::kRuntimeModeJitRelease);
+    }
+  }
 
   // [view.shell] — shell selector + shell-specific knobs (AGL window role /
   // activation area; ivi surface id).

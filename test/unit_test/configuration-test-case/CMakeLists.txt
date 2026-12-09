@@ -5,7 +5,8 @@ set(TESTCASE_CC test_case_configuration.cc;
                 test_case_configuration_getCliOverrides.cc;
                 test_case_configuration_PrintConfig.cc;
                 test_case_configuration_msaa.cc;
-                test_case_configuration_pixel_ratio.cc;)
+                test_case_configuration_pixel_ratio.cc;
+                test_case_configuration_runtime_mode.cc;)
 
 add_executable(${TESTCASE_NAME} ${TESTCASE_CC})
 add_sanitizers(${TESTCASE_NAME})

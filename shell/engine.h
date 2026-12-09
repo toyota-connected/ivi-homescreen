@@ -71,6 +71,8 @@ class Engine {
    *            main(List<String>) (FlutterProjectArgs.dart_entrypoint_argv)
    * @param[in] bundle_path Path to bundle
    * @param[in] accessibility_features Accessibility Features
+   * @param[in] jit_release A JIT engine built as jit_release, per the config
+   *            ([view.engine] runtime_mode); only the Runtime= log reads it
    * @return Engine
    * @retval Constructed engine class
    * @relation
@@ -86,7 +88,8 @@ class Engine {
          bool merge_render_platform,
          bool enable_mcp,
          std::vector<std::string> mcp_allowed_tools,
-         bool mcp_tools_narrowed);
+         bool mcp_tools_narrowed,
+         bool jit_release);
 
   ~Engine();
 

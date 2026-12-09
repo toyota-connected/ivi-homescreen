@@ -840,6 +840,23 @@ bool FlutterView::Initialize() {
     m_command_line_args_c.push_back(arg.c_str());
   }
 
+  // A jit_release kernel is built in product mode, so a debug-only framework
+  // assert throws when it runs ("_focusDebug was called in Release mode"). The
+  // engine turns Dart asserts off by itself only for AOT code, and does not
+  // report which kind of JIT engine it is, so the config says (#977). The
+  // switch is harmless to an AOT engine, which Engine reports once it has
+  // loaded the library and can tell.
+  static constexpr char kDisableDartAsserts[] = "--disable-dart-asserts";
+  const bool jit_release =
+      m_config.view.runtime_mode == Configuration::kRuntimeModeJitRelease;
+  if (jit_release) {
+    const auto& args = m_config.view.engine_args;
+    if (std::find(args.begin(), args.end(), kDisableDartAsserts) ==
+        args.end()) {
+      m_command_line_args_c.push_back(kDisableDartAsserts);
+    }
+  }
+
 #if BUILD_BACKEND_HEADLESS_EGL
   // The headless-EGL encode backend requires Impeller. Under the Skia GL
   // renderer a startup race in the raster cache intermittently drops static
@@ -913,7 +930,7 @@ bool FlutterView::Initialize() {
       m_config.view.merge_render_platform.value_or(false),
       m_config.enable_mcp.value_or(false),
       m_config.mcp_allowed_tools.value_or(std::vector<std::string>{}),
-      m_config.mcp_allowed_tools.has_value());
+      m_config.mcp_allowed_tools.has_value(), jit_release);
 
   m_state->engine = m_flutter_engine.get();
 
