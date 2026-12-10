@@ -1,0 +1,9 @@
+[[view]]
+  [view.backend]
+  type = 'drm-lease-manager'
+
+  [view.backend.lease]
+  name = 'card0-HDMI-A-1'
+  connector = 'HDMI-A-1'
+  on_revoke = 'gate'
+  input = 'off'

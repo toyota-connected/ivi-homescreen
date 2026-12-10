@@ -130,7 +130,7 @@
 
 [view.backend]
   # Renderer backend; unset = auto (Wayland session -> wayland-egl, else drm-kms-egl).
-  # type=string default=(env-aware) values=wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|software applies=all
+  # type=string default=(env-aware) values=wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|software|wayland-leased-drm[-egl|-vulkan|-software]|drm-lease-manager[-egl|-vulkan|-software] applies=all
   type =
 
 [view.backend.drm]
@@ -206,6 +206,10 @@
   # Whether to read input from raw evdev. A leased client has no wl_surface, so ungrabbed libinput is its only input source; under a host Wayland session that duplicates events into both this process and the compositor. auto disables it when a session is detected, on forces it (embedded-under-compositor), off never reads evdev.
   # type=string default=auto values=auto|on|off applies=leased
   input =
+
+  # drm-lease-manager only, and required there: the lease to ask the AGL DRM lease manager for. The socket directory is DLM_RUNTIME_PATH, else libdlmclient's default (/var/run/drm-lease-manager).
+  # type=string default=(none) values=<card>-<connector>, e.g. card0-HDMI-A-1 applies=dlm
+  name =
 
   # On revocation (every VT switch away from the compositor is one): exit non-zero so a supervisor restarts and renegotiates, or gate and keep running with a frozen panel (debugging only).
   # type=string default=exit values=exit|gate applies=leased

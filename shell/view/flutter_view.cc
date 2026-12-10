@@ -170,7 +170,8 @@ std::shared_ptr<Backend> Backend::Create(
   }
 #if BUILD_COMPOSITOR
   const bool drm_egl = descriptor->key == "drm-kms-egl" ||
-                       descriptor->key == "wayland-leased-drm-egl";
+                       descriptor->key == "wayland-leased-drm-egl" ||
+                       descriptor->key == "drm-lease-manager-egl";
 #else
   // DRM EGL multisamples the compositor's backing stores; without the
   // compositor it has none.

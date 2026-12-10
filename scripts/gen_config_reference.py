@@ -89,10 +89,11 @@ META = {
     "shell.window.activation_area.width": ("view.width", "int", "agl", "Activation rect width (omit table -> full view)."),
     "shell.window.activation_area.height": ("view.height", "int", "agl", "Activation rect height (omit table -> full view)."),
     # [view.backend]
-    "backend.type": ("(env-aware)", "wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|software", "all", "Renderer backend; unset = auto (Wayland session -> wayland-egl, else drm-kms-egl)."),
+    "backend.type": ("(env-aware)", "wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|software|wayland-leased-drm[-egl|-vulkan|-software]|drm-lease-manager[-egl|-vulkan|-software]", "all", "Renderer backend; unset = auto (Wayland session -> wayland-egl, else drm-kms-egl)."),
     # [view.backend.lease] — wayland-leased-drm only. These say what to ask the
     # compositor to lease, not how to drive a card we already own (backend.drm.*).
     "backend.lease.device": ("(sole device)", "index or /dev/dri/by-path/<path>-card or /dev/dri/cardN", "leased", "Which wp_drm_lease_device_v1 when several are advertised (one per DRM node); ambiguous + unset is fatal. The by-path form is preferred for the same reason as backend.drm.device."),
+    "backend.lease.name": ("(none)", "<card>-<connector>, e.g. card0-HDMI-A-1", "dlm", "drm-lease-manager only, and required there: the lease to ask the AGL DRM lease manager for. The socket directory is DLM_RUNTIME_PATH, else libdlmclient's default (/var/run/drm-lease-manager)."),
     "backend.lease.connector": ("(sole offer)", "e.g. HDMI-A-1", "leased", "Connector to request by name; several offers with no choice is fatal."),
     "backend.lease.timeout_ms": ("5000", "> 0", "leased", "Bound on the whole lease negotiation; a compositor may defer the DRM fd until it regains DRM master."),
     "backend.lease.on_revoke": ("exit", "exit|gate", "leased", "On revocation (every VT switch away from the compositor is one): exit non-zero so a supervisor restarts and renegotiates, or gate and keep running with a frozen panel (debugging only)."),

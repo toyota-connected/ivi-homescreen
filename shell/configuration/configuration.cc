@@ -386,6 +386,10 @@ void Configuration::get_view_parameters(toml::table* v, Config& instance) {
     instance.view.lease_device =
         v->at_path("backend.lease.device").as_string()->value_or("");
   }
+  if (v->at_path("backend.lease.name").is_string()) {
+    instance.view.lease_name =
+        v->at_path("backend.lease.name").as_string()->value_or("");
+  }
   if (v->at_path("backend.lease.connector").is_string()) {
     instance.view.lease_connector =
         v->at_path("backend.lease.connector").as_string()->value_or("");
@@ -617,6 +621,26 @@ void Configuration::get_cli_override(const std::string& bundle_path,
   // ends up on is not known here.
   if (cli.view.drm_device.has_value()) {
     instance.view.drm_device = cli.view.drm_device.value();
+  }
+  // [view.backend.lease], for the leased backends. --lease-* and
+  // HOMESCREEN_LEASE_* were parsed into cli and dropped here before.
+  if (cli.view.lease_device.has_value()) {
+    instance.view.lease_device = cli.view.lease_device.value();
+  }
+  if (cli.view.lease_name.has_value()) {
+    instance.view.lease_name = cli.view.lease_name.value();
+  }
+  if (cli.view.lease_connector.has_value()) {
+    instance.view.lease_connector = cli.view.lease_connector.value();
+  }
+  if (cli.view.lease_timeout_ms.has_value()) {
+    instance.view.lease_timeout_ms = cli.view.lease_timeout_ms.value();
+  }
+  if (cli.view.lease_on_revoke.has_value()) {
+    instance.view.lease_on_revoke = cli.view.lease_on_revoke.value();
+  }
+  if (cli.view.lease_input.has_value()) {
+    instance.view.lease_input = cli.view.lease_input.value();
   }
   if (cli.view.drm_connector.has_value()) {
     instance.view.drm_connector = cli.view.drm_connector.value();
@@ -977,11 +1001,12 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
     allocated->add_options("Backend")(
         "backend",
         "Active backend: wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|"
-        "software|wayland-leased-drm[-egl|-vulkan|-software] (default: "
-        "env-aware -- a Wayland session selects wayland-egl, else "
-        "drm-kms-egl). The bare name wayland-leased-drm picks the first "
-        "available leased tier; a leased backend never falls back to an "
-        "unleased one.",
+        "software|wayland-leased-drm[-egl|-vulkan|-software]|"
+        "drm-lease-manager[-egl|-vulkan|-software] (default: env-aware -- a "
+        "Wayland session selects wayland-egl, else drm-kms-egl). A bare "
+        "family name (wayland-leased-drm, drm-lease-manager) picks the first "
+        "available tier; a leased backend never falls back to an unleased "
+        "one.",
         cxxopts::value<std::string>());
 
     // [view.backend.lease] (also settable via HOMESCREEN_LEASE_* env)
@@ -991,6 +1016,11 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
         "several are advertised (one per DRM node) -- a decimal index or a "
         "node "
         "path (/dev/dri/card1). Default: the sole device; ambiguous is fatal.",
+        cxxopts::value<std::string>())(
+        "lease-name",
+        "drm-lease-manager: the lease to ask the AGL DRM lease manager for, "
+        "<card>-<connector> (e.g. card0-HDMI-A-1). Required there. The socket "
+        "directory is DLM_RUNTIME_PATH, else libdlmclient's default.",
         cxxopts::value<std::string>())(
         "lease-connector",
         "wayland-leased-drm: connector to request by name (e.g. HDMI-A-1). "
@@ -1272,6 +1302,7 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
     // drive a card we opened, these say what to ask the compositor to lease.
     pick_string("lease-device", "HOMESCREEN_LEASE_DEVICE",
                 config.view.lease_device);
+    pick_string("lease-name", "HOMESCREEN_LEASE_NAME", config.view.lease_name);
     pick_string("lease-connector", "HOMESCREEN_LEASE_CONNECTOR",
                 config.view.lease_connector);
     pick_string("lease-on-revoke", "HOMESCREEN_LEASE_ON_REVOKE",

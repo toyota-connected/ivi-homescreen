@@ -211,11 +211,12 @@ Usage:
  Backend options:
       --backend arg  Active backend: 
                      wayland-egl|wayland-vulkan|drm-kms-egl|drm-kms-vulkan|softw
-                     are|wayland-leased-drm[-egl|-vulkan|-software] (default: 
-                     env-aware -- a Wayland session selects wayland-egl, else 
-                     drm-kms-egl). The bare name wayland-leased-drm picks the 
-                     first available leased tier; a leased backend never falls 
-                     back to an unleased one.
+                     are|wayland-leased-drm[-egl|-vulkan|-software]|drm-lease-ma
+                     nager[-egl|-vulkan|-software] (default: env-aware -- a 
+                     Wayland session selects wayland-egl, else drm-kms-egl). A 
+                     bare family name (wayland-leased-drm, drm-lease-manager) 
+                     picks the first available tier; a leased backend never 
+                     falls back to an unleased one.
 
  DRM options:
       --drm-list-modes [=arg(=)]
@@ -268,6 +269,11 @@ Usage:
                               per DRM node) -- a decimal index or a node path 
                               (/dev/dri/card1). Default: the sole device; 
                               ambiguous is fatal.
+      --lease-name arg        drm-lease-manager: the lease to ask the AGL DRM 
+                              lease manager for, <card>-<connector> (e.g. 
+                              card0-HDMI-A-1). Required there. The socket 
+                              directory is DLM_RUNTIME_PATH, else 
+                              libdlmclient's default.
       --lease-connector arg   wayland-leased-drm: connector to request by name 
                               (e.g. HDMI-A-1). Default: the sole offer; several 
                               offers with no choice is fatal.
@@ -342,7 +348,7 @@ file see
 | `[view.shell.window.activation_area]` | `width` | `int` | `view.width` | `int` | agl |
 | `[view.shell.window.activation_area]` | `x` | `int` | `0` | `int` | agl |
 | `[view.shell.window.activation_area]` | `y` | `int` | `0` | `int` | agl |
-| `[view.backend]` | `type` | `string` | `(env-aware)` | `wayland-egl\|wayland-vulkan\|drm-kms-egl\|drm-kms-vulkan\|software` | all |
+| `[view.backend]` | `type` | `string` | `(env-aware)` | `wayland-egl\|wayland-vulkan\|drm-kms-egl\|drm-kms-vulkan\|software\|wayland-leased-drm[-egl\|-vulkan\|-software]\|drm-lease-manager[-egl\|-vulkan\|-software]` | all |
 | `[view.backend.drm]` | `allow_nonblock_modeset` | `string` | `auto` | `auto\|yes\|no` | drm |
 | `[view.backend.drm]` | `async_flip` | `string` | `auto` | `auto\|yes\|no` | drm |
 | `[view.backend.drm]` | `compositor` | `string` | `auto` | `auto\|planes\|gl` | drm |
@@ -361,6 +367,7 @@ file see
 | `[view.backend.lease]` | `connector` | `string` | `(sole offer)` | `e.g. HDMI-A-1` | leased |
 | `[view.backend.lease]` | `device` | `string` | `(sole device)` | `index or /dev/dri/by-path/<path>-card or /dev/dri/cardN` | leased |
 | `[view.backend.lease]` | `input` | `string` | `auto` | `auto\|on\|off` | leased |
+| `[view.backend.lease]` | `name` | `string` | `(none)` | `<card>-<connector>, e.g. card0-HDMI-A-1` | dlm |
 | `[view.backend.lease]` | `on_revoke` | `string` | `exit` | `exit\|gate` | leased |
 | `[view.backend.lease]` | `timeout_ms` | `int` | `5000` | `> 0` | leased |
 | `[view.output]` | `device` | `string` | `(the view's card)` | `/dev/dri/cardN or /dev/dri/by-path/<path>-card` | drm |

@@ -51,7 +51,12 @@
 #endif
 #if BUILD_BACKEND_WAYLAND_LEASED_DRM
 #include "backend/wayland_leased_drm/lease_client.h"
+#endif
+#if BUILD_BACKEND_WAYLAND_LEASED_DRM || BUILD_BACKEND_DRM_LEASE_MANAGER
 #include "backend/wayland_leased_drm/leased_input_policy.h"
+#endif
+#if BUILD_BACKEND_DRM_LEASE_MANAGER
+#include "backend/drm_lease_manager/dlm_lease.h"
 #endif
 #if BUILD_BACKEND_DRM_KMS_EGL || BUILD_BACKEND_DRM_KMS_VULKAN
 #include "display/drm_device_resolver.h"  // ResolveDrmDevice
@@ -88,7 +93,7 @@
 #include "wayland/display.h"
 #endif
 
-#if BUILD_BACKEND_WAYLAND_LEASED_DRM
+#if BUILD_BACKEND_WAYLAND_LEASED_DRM || BUILD_BACKEND_DRM_LEASE_MANAGER
 // Defined near WaylandSessionAvailable() (which it needs); declared here
 // because the leased make_display factories in the anonymous namespace below
 // call it.
@@ -321,6 +326,79 @@ std::shared_ptr<IDisplay> MakeLeasedDrmDisplay(
 }
 #endif
 
+#if BUILD_BACKEND_DRM_LEASE_MANAGER
+// drm-lease-manager (#1002): the lease comes from the AGL DRM lease manager
+// over its socket rather than from a Wayland compositor. Same failure contract
+// as AcquireLeaseOrExit: no lease, no start, and no fallback to opening a card.
+std::shared_ptr<homescreen::dlm::Hold> AcquireDlmLeaseOrExit(
+    const Configuration::Config& config) {
+  const std::string name = config.view.lease_name.value_or("");
+  if (name.empty()) {
+    ihs::log::error(
+        "[drm-lease-manager] no lease named: set [view.backend.lease] name "
+        "(or --lease-name) to one the manager offers, e.g. card0-HDMI-A-1");
+    const auto offered = homescreen::dlm::OfferedLeases();
+    for (const auto& o : offered) {
+      ihs::log::error("[drm-lease-manager]   offered: {}", o);
+    }
+    std::exit(EXIT_FAILURE);
+  }
+  homescreen::dlm::Config dc;
+  dc.name = name;
+  dc.connector = config.view.lease_connector;
+
+  const std::string policy = config.view.lease_on_revoke.value_or("exit");
+  if (policy == "gate") {
+    ihs::log::warn(
+        "[drm-lease-manager] lease_on_revoke=gate: on revocation the panel "
+        "will freeze and the process will keep running. For observing a "
+        "revocation, not for production.");
+  } else {
+    if (policy != "exit") {
+      ihs::log::warn(
+          "[drm-lease-manager] lease_on_revoke='{}' is not implemented "
+          "(accepted values: exit, gate); using 'exit'.",
+          policy);
+    }
+    dc.on_revoked = [] {
+      // On the monitor thread, so _Exit for the reason MakeLeaseConfig gives.
+      // The kernel closes the lease fd; the manager sees the socket close.
+      ihs::log::critical(
+          "[drm-lease-manager] exiting on lease revocation. "
+          "lease_on_revoke=exit: a supervisor should restart and ask again.");
+      std::_Exit(EXIT_FAILURE);
+    };
+  }
+
+  auto res = homescreen::dlm::Acquire(dc);
+  if (!res.hold) {
+    ihs::log::error("[drm-lease-manager] could not get lease '{}': {}: {}",
+                    name, homescreen::dlm::ToString(res.error), res.detail);
+    std::exit(EXIT_FAILURE);
+  }
+  return {std::move(res.hold)};
+}
+#endif
+
+#if BUILD_BACKEND_DRM_LEASE_MANAGER && \
+    (BUILD_BACKEND_DRM_KMS_EGL || BUILD_BACKEND_DRM_KMS_VULKAN)
+// The same adopted-fd DrmDisplay as MakeLeasedDrmDisplay; only the source of
+// the fd differs.
+std::shared_ptr<IDisplay> MakeDlmDrmDisplay(
+    const std::vector<Configuration::Config>& configs) {
+  const std::shared_ptr<homescreen::dlm::Hold> hold =
+      AcquireDlmLeaseOrExit(configs[0]);
+  const auto w = configs[0].view.width.value_or(kDefaultViewWidth);
+  const auto h = configs[0].view.height.value_or(kDefaultViewHeight);
+  auto display = std::make_shared<DrmDisplay>(
+      DrmDisplay::AdoptFd{}, static_cast<int32_t>(w), static_cast<int32_t>(h),
+      60.0, hold->fd(), hold->card_path(), hold, hold->connector_id(),
+      [hold] { return hold->revoked(); });
+  display->SetInputEnabled(ResolveLeasedInputEnabled(configs[0]));
+  return display;
+}
+#endif
+
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
 // The Wayland compositor connection. Shared by both Wayland backends.
 std::shared_ptr<IDisplay> MakeWaylandDisplay(
@@ -396,6 +474,27 @@ std::shared_ptr<IDisplay> MakeLeasedSoftwareDisplay(
   scanout.connector_id = hold->connector_id();
   // By value: the sink polls this for the process lifetime, so it must not
   // capture anything with a shorter life than the hold it reads.
+  scanout.revoked = [hold]() { return hold->revoked(); };
+  scanout.owner = hold;
+  sw->SetLeasedScanout(std::move(scanout));
+  return display;
+}
+#endif
+
+#if BUILD_BACKEND_DRM_LEASE_MANAGER && BUILD_BACKEND_SOFTWARE && \
+    BUILD_SOFTWARE_SINK_DRM
+// MakeLeasedSoftwareDisplay with the lease from the lease manager.
+std::shared_ptr<IDisplay> MakeDlmSoftwareDisplay(
+    const std::vector<Configuration::Config>& configs) {
+  const std::shared_ptr<homescreen::dlm::Hold> hold =
+      AcquireDlmLeaseOrExit(configs[0]);
+  auto display = MakeSoftwareDisplay(configs);
+  auto* sw = dynamic_cast<SoftwareDisplay*>(display.get());
+  assert(sw != nullptr);
+  sw->SetInputEnabled(ResolveLeasedInputEnabled(configs[0]));
+  SoftwareDisplay::LeasedScanout scanout;
+  scanout.fd = hold->fd();
+  scanout.connector_id = hold->connector_id();
   scanout.revoked = [hold]() { return hold->revoked(); };
   scanout.owner = hold;
   sw->SetLeasedScanout(std::move(scanout));
@@ -848,8 +947,8 @@ std::shared_ptr<Backend> MakeHeadlessVulkanBackend(
 }
 #endif
 
-#if BUILD_BACKEND_WAYLAND_LEASED_DRM && BUILD_BACKEND_SOFTWARE && \
-    BUILD_SOFTWARE_SINK_DRM
+#if (BUILD_BACKEND_WAYLAND_LEASED_DRM || BUILD_BACKEND_DRM_LEASE_MANAGER) && \
+    BUILD_BACKEND_SOFTWARE && BUILD_SOFTWARE_SINK_DRM
 std::shared_ptr<Backend> MakeLeasedSoftwareBackend(
     const Configuration::Config& config,
     IDisplay* display) {
@@ -944,6 +1043,22 @@ void RegisterCompiledBackends(backend::BackendRegistry& registry) {
   registry.Register({"wayland-leased-drm-software", MakeLeasedSoftwareDisplay,
                      MakeLeasedSoftwareBackend, nullptr});
 #endif
+#if BUILD_BACKEND_DRM_LEASE_MANAGER && BUILD_BACKEND_DRM_KMS_EGL
+  // drm-lease-manager (#1002): the wayland-leased-drm tiers with the lease
+  // from the AGL DRM lease manager. No list_modes: the lease is the mode
+  // source, as for the Wayland-leased tiers.
+  registry.Register(
+      {"drm-lease-manager-egl", MakeDlmDrmDisplay, MakeDrmEglBackend, nullptr});
+#endif
+#if BUILD_BACKEND_DRM_LEASE_MANAGER && BUILD_BACKEND_DRM_KMS_VULKAN
+  registry.Register({"drm-lease-manager-vulkan", MakeDlmDrmDisplay,
+                     MakeDrmVulkanBackend, nullptr});
+#endif
+#if BUILD_BACKEND_DRM_LEASE_MANAGER && BUILD_BACKEND_SOFTWARE && \
+    BUILD_SOFTWARE_SINK_DRM
+  registry.Register({"drm-lease-manager-software", MakeDlmSoftwareDisplay,
+                     MakeLeasedSoftwareBackend, nullptr});
+#endif
 #if BUILD_BACKEND_DRM_KMS_VULKAN
   registry.Register(
       {"drm-kms-vulkan", MakeDrmDisplay, MakeDrmVulkanBackend, DrmListModes});
@@ -990,7 +1105,7 @@ static bool WaylandSessionAvailable() {
   return std::filesystem::exists(std::filesystem::path(xdg) / sock, ec);
 }
 
-#if BUILD_BACKEND_WAYLAND_LEASED_DRM
+#if BUILD_BACKEND_WAYLAND_LEASED_DRM || BUILD_BACKEND_DRM_LEASE_MANAGER
 // Decide whether a leased backend should read input from raw evdev.
 //
 // A leased client has no wl_surface, so the compositor delivers it no input --
@@ -1059,9 +1174,6 @@ std::string ResolveKeyForConfig(const backend::BackendRegistry& reg,
     }
     return nullptr;
   };
-  const std::string* lease_egl = has("wayland-leased-drm-egl");
-  const std::string* lease_vk = has("wayland-leased-drm-vulkan");
-  const std::string* lease_sw = has("wayland-leased-drm-software");
 
   // The leased family is resolved BEFORE any fallback below, including the
   // single-backend short-circuit. Both fall back to a compiled-in backend when
@@ -1087,27 +1199,36 @@ std::string ResolveKeyForConfig(const backend::BackendRegistry& reg,
   // running an unleased drm-kms-egl for someone who asked for a leased backend
   // would do the opposite of what they configured, on hardware they may not
   // own.
-  constexpr std::string_view kLeasedFamily = "wayland-leased-drm";
-  if (hint.rfind(kLeasedFamily, 0) == 0) {
-    if (hint == kLeasedFamily) {
-      if (lease_vk != nullptr) {
-        return *lease_vk;
-      }
-      if (lease_egl != nullptr) {
-        return *lease_egl;
-      }
-      if (lease_sw != nullptr) {
-        return *lease_sw;
+  //
+  // drm-lease-manager (#1002) is a leased family on the same terms, with the
+  // lease from the AGL DRM lease manager.
+  struct LeasedFamily {
+    std::string_view name;
+    std::string_view option;
+  };
+  constexpr LeasedFamily kLeasedFamilies[] = {
+      {"wayland-leased-drm", "BUILD_BACKEND_WAYLAND_LEASED_DRM"},
+      {"drm-lease-manager", "BUILD_BACKEND_DRM_LEASE_MANAGER"},
+  };
+  for (const auto& family : kLeasedFamilies) {
+    if (hint.rfind(family.name, 0) != 0) {
+      continue;
+    }
+    if (hint == family.name) {
+      for (const char* tier : {"-vulkan", "-egl", "-software"}) {
+        if (const std::string* key = has(std::string(family.name) + tier);
+            key != nullptr) {
+          return *key;
+        }
       }
     }
     ihs::log::error(
         "[backend] '{}' is not available in this build. Leased backends are "
         "not interchangeable with the direct ones, so this will not fall back "
-        "to an unleased backend. Rebuild with "
-        "BUILD_BACKEND_WAYLAND_LEASED_DRM=ON plus a renderer stack "
+        "to an unleased backend. Rebuild with {}=ON plus a renderer stack "
         "(BUILD_BACKEND_DRM_KMS_EGL / BUILD_BACKEND_DRM_KMS_VULKAN / "
         "BUILD_BACKEND_SOFTWARE+BUILD_SOFTWARE_SINK_DRM).",
-        hint);
+        hint, family.option);
     return std::string{};
   }
 
