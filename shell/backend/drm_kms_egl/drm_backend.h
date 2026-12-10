@@ -306,6 +306,8 @@ class DrmBackend : public Backend, public IFlipSink {
     PhysicalOutputSize physical{};
     // The mode's refresh, for the view's display.
     double refresh_hz{0.0};
+    // The connector, for ihs/platform getOutput.
+    std::string output_name{};
   };
   [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const;
 

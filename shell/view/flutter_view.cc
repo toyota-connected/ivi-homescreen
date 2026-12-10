@@ -559,18 +559,81 @@ double FlutterView::OutputPixelRatio(
                                          density_dpi, kDefaultPixelRatio);
 }
 
+std::string FlutterView::PixelRatioSource(
+    const std::optional<double> density_dpi) const {
+  if (m_config.view.pixel_ratio.has_value()) {
+    return "pixel_ratio";
+  }
+  if (m_config.view.reference_dpi.has_value() && density_dpi.has_value()) {
+    return "reference_dpi";
+  }
+  return "default";
+}
+
+std::vector<OutputReport> FlutterView::OutputReports() const {
+  const std::lock_guard<std::mutex> lock(m_output_reports_mu);
+  return m_output_reports;
+}
+
+namespace {
+OutputReport ReportFor(const FlutterEngineDisplay& display,
+                       const int64_t view_id,
+                       std::string output,
+                       const double base_pixel_ratio) {
+  OutputReport r;
+  r.view_id = view_id;
+  r.output = std::move(output);
+  r.width_px = display.width;
+  r.height_px = display.height;
+  r.refresh_hz = display.refresh_rate;
+  r.pixel_ratio = display.device_pixel_ratio;
+  r.output_scale = base_pixel_ratio > 0.0
+                       ? display.device_pixel_ratio / base_pixel_ratio
+                       : 1.0;
+  return r;
+}
+}  // namespace
+
 void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
   std::vector<FlutterEngineDisplay> displays;
+  std::vector<OutputReport> reports;
   displays.push_back(primary);
+  {
+    // View 0. Only the DRM backends know the physical size; the Wayland
+    // window's output is known by name alone.
+    const auto size = m_backend ? m_backend->PhysicalSize() : std::nullopt;
+    OutputReport r =
+        ReportFor(primary, 0, BoundOutput().value_or(""), PixelRatio());
+    if (size.has_value()) {
+      r.width_mm = size->width_mm;
+      r.height_mm = size->height_mm;
+      r.density_dpi = homescreen::OutputDensityDpi(
+          size->width_px, size->height_px, size->width_mm, size->height_mm);
+    }
+    // The resolved ratio, not the density: ResolveAutoPixelRatio can refuse
+    // a density this reports.
+    r.pixel_ratio_source = PixelRatioSource(m_auto_pixel_ratio.has_value()
+                                                ? r.density_dpi.value_or(0.0)
+                                                : std::optional<double>());
+    reports.push_back(std::move(r));
+  }
 #if BUILD_BACKEND_DRM_KMS_EGL
   if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
     for (const auto& v : drm->AdditionalViews()) {
+      const std::optional<double> density = DensityOf(v.physical);
+      const double ratio = OutputPixelRatio(density);
       displays.push_back(homescreen::MakeDisplayMetadata(
           v.refresh_hz, v.refresh_hz,
           homescreen::ViewExtent{static_cast<int32_t>(v.width),
                                  static_cast<int32_t>(v.height), 1.0},
-          OutputPixelRatio(DensityOf(v.physical)),
-          homescreen::DisplayIdForView(v.view_id), false));
+          ratio, homescreen::DisplayIdForView(v.view_id), false));
+      OutputReport r =
+          ReportFor(displays.back(), v.view_id, v.output_name, ratio);
+      r.width_mm = v.physical.width_mm;
+      r.height_mm = v.physical.height_mm;
+      r.density_dpi = density;
+      r.pixel_ratio_source = PixelRatioSource(density);
+      reports.push_back(std::move(r));
     }
   }
 #endif
@@ -586,6 +649,10 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
         0.0, m_display->GetRefreshRate(window->GetOutputIndex()),
         homescreen::ViewExtent{width, height, window->GetScale()}, PixelRatio(),
         homescreen::DisplayIdForView(window->ViewId()), false));
+    OutputReport r =
+        ReportFor(displays.back(), window->ViewId(), "", PixelRatio());
+    r.pixel_ratio_source = reports.front().pixel_ratio_source;
+    reports.push_back(std::move(r));
   }
 #endif
   // The engine refuses single_display alongside other displays.
@@ -597,10 +664,24 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
   // view whose display dropped out would throw the first time it asked for
   // it. On the platform thread, which the engine expects (#959).
   m_flutter_engine->GetPlatformTaskRunner()->RunSync([&]() {
-    return LibFlutterEngine->NotifyDisplayUpdate(
+    const auto result = LibFlutterEngine->NotifyDisplayUpdate(
         m_flutter_engine->GetFlutterEngine(),
         kFlutterEngineDisplaysUpdateTypeStartup, displays.data(),
         displays.size());
+    // What the app can ask for is what the engine was just told (#953).
+    bool changed;
+    {
+      const std::lock_guard<std::mutex> lock(m_output_reports_mu);
+      changed = reports != m_output_reports;
+      if (changed) {
+        m_output_reports = reports;
+      }
+    }
+    if (changed && m_state && m_state->engine_state != nullptr &&
+        m_state->engine_state->ihs_platform_handler) {
+      m_state->engine_state->ihs_platform_handler->OutputsChanged(reports);
+    }
+    return result;
   });
 }
 

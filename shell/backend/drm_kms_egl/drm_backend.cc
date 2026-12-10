@@ -3053,10 +3053,13 @@ DrmBackend::ViewOutputSpec DrmBackend::SpecFor(const ExtraOutput& o) {
   const uint32_t period_ns =
       ::ModeRefreshPeriodNs(o.mode.clock, o.mode.htotal, o.mode.vtotal);
   return ViewOutputSpec{
-      o.view_id, o.width, o.height,
+      o.view_id,
+      o.width,
+      o.height,
       PhysicalOutputSize{o.mode.hdisplay, o.mode.vdisplay, o.width_mm,
                          o.height_mm},
-      period_ns > 0 ? 1e9 / static_cast<double>(period_ns) : 0.0};
+      period_ns > 0 ? 1e9 / static_cast<double>(period_ns) : 0.0,
+      o.connector_name};
 }
 
 std::vector<DrmBackend::ViewOutputSpec> DrmBackend::AdditionalViews() const {

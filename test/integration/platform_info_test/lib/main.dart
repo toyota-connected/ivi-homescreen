@@ -15,6 +15,7 @@
 // Calls each ihs/platform method once at start-up, prints what came back and
 // a PASS or FAIL line per check, and shows the same on screen.
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:ihs_platform/ihs_platform.dart';
 
@@ -37,27 +38,37 @@ Future<void> _run() async {
   if (system != null) {
     final os = system.os;
     final sh = system.shell;
-    _log('os ${os.prettyName} (${os.id} ${os.versionId}) kernel ${os.kernel} '
-        '${os.machine} host ${os.hostname}');
-    _log('shell ${sh.name} ${sh.version} build ${sh.buildNumber} '
-        '${sh.gitCommit} backend ${sh.backend} runtime ${sh.runtimeMode} '
-        'impeller ${sh.impeller}');
+    _log(
+      'os ${os.prettyName} (${os.id} ${os.versionId}) kernel ${os.kernel} '
+      '${os.machine} host ${os.hostname}',
+    );
+    _log(
+      'shell ${sh.name} ${sh.version} build ${sh.buildNumber} '
+      '${sh.gitCommit} backend ${sh.backend} runtime ${sh.runtimeMode} '
+      'impeller ${sh.impeller}',
+    );
     _check('os kernel', (os.kernel ?? '').isNotEmpty);
     _check('shell backend', (sh.backend ?? '').isNotEmpty);
-    _check('runtime mode',
-        const ['aot', 'jit_release', 'debug'].contains(sh.runtimeMode));
+    _check(
+      'runtime mode',
+      const ['aot', 'jit_release', 'debug'].contains(sh.runtimeMode),
+    );
   }
 
   final memory = await IhsPlatform.getMemoryInfo();
   _check('getMemoryInfo', memory != null);
   if (memory != null) {
-    _log('memory total ${_mb(memory.total)} available ${_mb(memory.available)}'
-        ' swap ${_mb(memory.swapFree)}/${_mb(memory.swapTotal)}'
-        ' cma ${_mb(memory.cmaFree)}/${_mb(memory.cmaTotal)}'
-        ' rss ${_mb(memory.rss)} peak ${_mb(memory.peakRss)}');
+    _log(
+      'memory total ${_mb(memory.total)} available ${_mb(memory.available)}'
+      ' swap ${_mb(memory.swapFree)}/${_mb(memory.swapTotal)}'
+      ' cma ${_mb(memory.cmaFree)}/${_mb(memory.cmaTotal)}'
+      ' rss ${_mb(memory.rss)} peak ${_mb(memory.peakRss)}',
+    );
     _check('memory total', (memory.total ?? 0) > 0);
     _check(
-        'available <= total', (memory.available ?? 0) <= (memory.total ?? 0));
+      'available <= total',
+      (memory.available ?? 0) <= (memory.total ?? 0),
+    );
     _check('rss', (memory.rss ?? 0) > 0);
   }
 
@@ -65,8 +76,10 @@ Future<void> _run() async {
   _check('getNetworkInfo', network != null);
   if (network != null) {
     for (final i in network.interfaces) {
-      _log('if ${i.name} ${i.type} up=${i.up} carrier=${i.carrier} '
-          'speed=${i.speedMbps} mtu=${i.mtu} mac=${i.mac} ${i.addresses}');
+      _log(
+        'if ${i.name} ${i.type} up=${i.up} carrier=${i.carrier} '
+        'speed=${i.speedMbps} mtu=${i.mtu} mac=${i.mac} ${i.addresses}',
+      );
     }
     for (final r in network.defaultRoutes) {
       _log('default ${r.family} via ${r.gateway} dev ${r.interface}');
@@ -74,11 +87,51 @@ Future<void> _run() async {
     _log('dns ${network.dnsServers}');
     _check('interfaces', network.interfaces.isNotEmpty);
   }
+  final out = await IhsPlatform.getOutput();
+  _check('getOutput', out != null);
+  if (out != null) {
+    _log(
+      'output view ${out.viewId} ${out.output} ${out.widthPx}x${out.heightPx}'
+      ' @${out.refreshHz?.toStringAsFixed(2)} Hz'
+      ' ${out.widthMm}x${out.heightMm} mm'
+      ' ${out.densityDpi?.toStringAsFixed(1)} dpi'
+      ' ratio ${out.pixelRatio} (${out.pixelRatioSource}, scale'
+      ' ${out.outputScale})',
+    );
+    _check('output extent', out.widthPx > 0 && out.heightPx > 0);
+    _check('output pixel ratio', out.pixelRatio > 0);
+  }
+  final all = await IhsPlatform.getOutputs();
+  for (final o in all ?? const <OutputInfo>[]) {
+    _log('view ${o.viewId} on ${o.output} ${o.widthPx}x${o.heightPx} '
+        '${o.widthMm}x${o.heightMm} mm ${o.densityDpi?.toStringAsFixed(1)} dpi '
+        'ratio ${o.pixelRatio.toStringAsFixed(2)} (${o.pixelRatioSource})');
+  }
+  _check(
+    'getOutputs',
+    (all ?? const []).isNotEmpty && all!.first.viewId == 0,
+    '${all?.length} view(s)',
+  );
+  try {
+    await IhsPlatform.getOutput(9999);
+    _check('unknown view', false, 'no error');
+  } on PlatformException catch (e) {
+    _check('unknown view', e.code == 'unknown_view', e.code);
+  }
   _log('done');
 }
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  IhsPlatform.onOutputChanged.listen((outputs) {
+    for (final o in outputs) {
+      _log(
+        'outputChanged view ${o.viewId} ${o.output} '
+        '${o.widthPx}x${o.heightPx} ratio ${o.pixelRatio}',
+      );
+    }
+    _notifier.value++;
+  });
   runApp(const _App());
   _run().then((_) => _notifier.value++);
 }
@@ -99,12 +152,15 @@ class _App extends StatelessWidget {
               padding: const EdgeInsets.all(16),
               children: [
                 for (final l in _lines)
-                  Text(l,
-                      style: TextStyle(
-                          color: l.startsWith('FAIL')
-                              ? const Color(0xFFFF6060)
-                              : const Color(0xFFE0E0E0),
-                          fontSize: 14)),
+                  Text(
+                    l,
+                    style: TextStyle(
+                      color: l.startsWith('FAIL')
+                          ? const Color(0xFFFF6060)
+                          : const Color(0xFFE0E0E0),
+                      fontSize: 14,
+                    ),
+                  ),
               ],
             ),
           ),
