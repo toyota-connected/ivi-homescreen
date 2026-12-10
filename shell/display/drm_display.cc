@@ -46,8 +46,13 @@
 
 namespace {
 
-std::shared_ptr<homescreen::DrmSession> OpenSessionOrLog(bool no_seat) {
-  if (no_seat) {
+std::shared_ptr<homescreen::DrmSession> OpenSessionOrLog(
+    const DrmDisplay::SessionMode mode) {
+  if (mode == DrmDisplay::SessionMode::kLease) {
+    // The adopted-fd constructor logs the lease itself.
+    return nullptr;
+  }
+  if (mode == DrmDisplay::SessionMode::kNoSeat) {
     ihs::log::warn(
         "[DrmDisplay] --drm-no-seat: bypassing libseat — the backend opens "
         "/dev/dri + input directly and self-acquires DRM master, skipping "
@@ -199,13 +204,24 @@ DrmDisplay::DrmDisplay(int32_t width,
                        double refresh_rate_hz,
                        std::string device_path,
                        bool no_seat)
+    : DrmDisplay(no_seat ? SessionMode::kNoSeat : SessionMode::kSeat,
+                 width,
+                 height,
+                 refresh_rate_hz,
+                 std::move(device_path)) {}
+
+DrmDisplay::DrmDisplay(SessionMode mode,
+                       int32_t width,
+                       int32_t height,
+                       double refresh_rate_hz,
+                       std::string device_path)
     : width_(width),
       height_(height),
       refresh_rate_hz_(refresh_rate_hz),
       device_path_(std::move(device_path)),
-      no_seat_(no_seat),
+      no_seat_(mode != SessionMode::kSeat),
       output_provider_(device_path_),
-      session_(OpenSessionOrLog(no_seat)),
+      session_(OpenSessionOrLog(mode)),
       seat_(std::make_unique<homescreen::DrmSeat>(width,
                                                   height,
                                                   OpenerFrom(session_.get()))) {
@@ -254,17 +270,17 @@ DrmDisplay::DrmDisplay(AdoptFd,
                        std::shared_ptr<void> fd_owner,
                        uint32_t connector_id,
                        std::function<bool()> revoked)
-    // Delegate for the width/height/seat wiring, but always with no_seat:
+    // Delegate for the width/height/seat wiring, but never with a session:
     // libseat's TakeControl would fight the compositor, which already holds the
     // session controller on the seat we are leasing from -- producing spurious
     // session errors on every leased startup. The compositor owns the VT and
     // the session; we own one connector. Input therefore comes from direct
     // evdev; see the desktop-host hazard that creates.
-    : DrmDisplay(width,
+    : DrmDisplay(SessionMode::kLease,
+                 width,
                  height,
                  refresh_rate_hz,
-                 std::move(device_path),
-                 /*no_seat=*/true) {
+                 std::move(device_path)) {
   adopted_fd_ = true;
   fd_owner_ = std::move(fd_owner);
   lease_connector_id_ = connector_id;

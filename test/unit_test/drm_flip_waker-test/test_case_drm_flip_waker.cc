@@ -132,8 +132,8 @@ class VkmsFlipWaker : public ::testing::Test {
     }
 
     // The shipping object. AdoptFd borrows the fd (drm::Device::from_fd does
-    // not close it), forces no_seat, and skips drmSetMaster -- which suits a
-    // node we already mastered above.
+    // not close it), opens no seat session, and skips drmSetMaster -- which
+    // suits a node we already mastered above.
     display_ = std::make_unique<DrmDisplay>(
         DrmDisplay::AdoptFd{}, mode_.hdisplay, mode_.vdisplay,
         static_cast<double>(mode_.vrefresh), fd_, path_,
