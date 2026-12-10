@@ -397,11 +397,12 @@ EncodableMap IhsPlatformHandler::OutputMap(
   m[EncodableValue("outputScale")] = EncodableValue(r.output_scale);
   PutString(m, "pixelRatioSource", r.pixel_ratio_source);
   if (backlight.has_value()) {
-    m[EncodableValue("backlight")] = EncodableValue(
-        EncodableMap{{EncodableValue("level"),
-                      EncodableValue(static_cast<int64_t>(backlight->level))},
-                     {EncodableValue("max"),
-                      EncodableValue(static_cast<int64_t>(backlight->max))}});
+    m[EncodableValue("backlight")] = EncodableValue(EncodableMap{
+        {EncodableValue("level"),
+         EncodableValue(static_cast<int64_t>(backlight->level))},
+        {EncodableValue("max"),
+         EncodableValue(static_cast<int64_t>(backlight->max))},
+        {EncodableValue("writable"), EncodableValue(backlight->writable)}});
   }
   return m;
 }
@@ -440,12 +441,21 @@ std::optional<ihs::backlight::Device> IhsPlatformHandler::BacklightOf(
   return ihs::backlight::Find();
 }
 
+std::optional<ihs::backlight::Level> IhsPlatformHandler::LevelOf(
+    const ihs::backlight::Device& device) const {
+  auto level = ihs::backlight::Read(device);
+  if (level.has_value() && backlight_setter_) {
+    level->writable = !backlight_setter_->Refused(device);
+  }
+  return level;
+}
+
 EncodableMap IhsPlatformHandler::ReportMap(
     const OutputReport& r,
     const std::vector<OutputReport>& reports) const {
   std::optional<ihs::backlight::Level> level;
   if (const auto device = BacklightOf(r.view_id, reports)) {
-    level = ihs::backlight::Read(*device);
+    level = LevelOf(*device);
   }
   return OutputMap(r, level);
 }
@@ -495,8 +505,7 @@ void IhsPlatformHandler::SetBacklight(
                                  "/brightness would take the level");
     return;
   }
-  result->Success(
-      EncodableValue(OutputMap(*report, ihs::backlight::Read(*device))));
+  result->Success(EncodableValue(OutputMap(*report, LevelOf(*device))));
 }
 
 void IhsPlatformHandler::OutputsChanged(

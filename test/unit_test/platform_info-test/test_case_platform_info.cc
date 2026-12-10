@@ -259,6 +259,12 @@ TEST(PlatformInfo, OutputMapWithABacklight) {
   const auto& b = std::get<EncodableMap>(m.at(EncodableValue("backlight")));
   EXPECT_EQ(std::get<int64_t>(b.at(EncodableValue("level"))), 128);
   EXPECT_EQ(std::get<int64_t>(b.at(EncodableValue("max"))), 255);
+  EXPECT_TRUE(std::get<bool>(b.at(EncodableValue("writable"))));
+  const auto refused =
+      IhsPlatformHandler::OutputMap(r, ihs::backlight::Level{128, 255, false});
+  EXPECT_FALSE(std::get<bool>(
+      std::get<EncodableMap>(refused.at(EncodableValue("backlight")))
+          .at(EncodableValue("writable"))));
 }
 
 namespace {
@@ -380,9 +386,18 @@ TEST_F(BacklightTree, SetsThroughSysfs) {
   EXPECT_EQ(Get("p/brightness"), "40");
   EXPECT_FALSE(setter.Set(*d, 256));
   EXPECT_EQ(Get("p/brightness"), "40");
+  EXPECT_FALSE(setter.Refused(*d));
   std::filesystem::remove(root_ / "p/brightness");
   std::filesystem::create_directories(root_ / "p/brightness");
   EXPECT_FALSE(setter.Set(*d, 10));
+  EXPECT_TRUE(setter.Refused(*d));
+  EXPECT_FALSE(setter.Set(*d, 10));  // again: logged at debug, still refused
+  EXPECT_TRUE(setter.Refused(*d));
+  std::filesystem::remove(root_ / "p/brightness");
+  Put("p/brightness", "10\n");
+  EXPECT_TRUE(setter.Set(*d, 30));
+  EXPECT_FALSE(setter.Refused(*d));
+  EXPECT_EQ(Get("p/brightness"), "30");
 }
 
 TEST(PlatformInfo, PixelRatioBounds) {

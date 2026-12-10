@@ -225,33 +225,47 @@ bool Setter::SetThroughLogind(const Device& device, const uint32_t level) {
   return false;
 }
 
+bool Setter::Refused(const Device& device) const {
+  return refused_.count(device.path) != 0;
+}
+
 bool Setter::Set(const Device& device, const uint32_t level) {
   if (level > device.max) {
     return false;
   }
   if (SetThroughLogind(device, level)) {
+    refused_.erase(device.path);
     return true;
   }
   const std::string path = device.path + "/brightness";
+  const char* why = nullptr;
   const int fd = open(path.c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC);
   if (fd < 0) {
-    ihs::log::warn("[backlight] cannot open {}: {}", path,
-                   std::strerror(errno));
-    return false;
+    why = std::strerror(errno);
+  } else {
+    std::array<char, 16> buf{};
+    const auto [end, ec] =
+        std::to_chars(buf.data(), buf.data() + buf.size(), level);
+    const auto len = static_cast<size_t>(end - buf.data());
+    const ssize_t n = write(fd, buf.data(), len);
+    const int err = errno;
+    close(fd);
+    if (ec != std::errc() || n != static_cast<ssize_t>(len)) {
+      why = n < 0 ? std::strerror(err) : "short write";
+    }
   }
-  std::array<char, 16> buf{};
-  const auto [end, ec] =
-      std::to_chars(buf.data(), buf.data() + buf.size(), level);
-  const auto len = static_cast<size_t>(end - buf.data());
-  const ssize_t n = write(fd, buf.data(), len);
-  const int err = errno;
-  close(fd);
-  if (ec != std::errc() || n != static_cast<ssize_t>(len)) {
-    ihs::log::warn("[backlight] cannot write {}: {}", path,
-                   n < 0 ? std::strerror(err) : "short write");
-    return false;
+  if (why == nullptr) {
+    if (refused_.erase(device.path) != 0) {
+      ihs::log::info("[backlight] {} takes levels again", path);
+    }
+    return true;
   }
-  return true;
+  if (refused_.insert(device.path).second) {
+    ihs::log::warn("[backlight] cannot set {}: {}", path, why);
+  } else {
+    ihs::log::debug("[backlight] cannot set {}: {}", path, why);
+  }
+  return false;
 }
 
 }  // namespace ihs::backlight

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -38,6 +39,10 @@ struct Device {
 struct Level {
   uint32_t level = 0;
   uint32_t max = 0;
+  // False once a set has been refused, until one succeeds; true before any
+  // set, since only trying tells (logind can set what the shell's user may
+  // not write, and a writable file can still fail, as an I2C error does).
+  bool writable = true;
 };
 
 // The backlight to use: devices with max_brightness > 0, by type firmware,
@@ -68,7 +73,12 @@ class Setter {
   Setter& operator=(const Setter&) = delete;
 
   // @p level must be within 0..device.max. False when both ways failed.
+  // The first refusal for a device is a warning, the rest debug, so an app
+  // retrying, as a brightness slider does, cannot flood the log.
   bool Set(const Device& device, uint32_t level);
+
+  // Whether the last set of @p device was refused.
+  [[nodiscard]] bool Refused(const Device& device) const;
 
  private:
   bool SetThroughLogind(const Device& device, uint32_t level);
@@ -76,6 +86,8 @@ class Setter {
   struct Logind;
   // Null once logind is out of the question.
   std::unique_ptr<Logind> logind_;
+  // Paths of devices whose last set was refused.
+  std::set<std::string> refused_;
 };
 
 }  // namespace ihs::backlight

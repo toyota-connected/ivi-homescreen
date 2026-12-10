@@ -213,11 +213,17 @@ class NetworkInfo {
 class Backlight {
   Backlight._(Map<Object?, Object?> m)
     : level = _int(m, 'level') ?? 0,
-      max = _int(m, 'max') ?? 0;
+      max = _int(m, 'max') ?? 0,
+      writable = _bool(m, 'writable') ?? true;
 
   /// 0..[max].  0 may turn the panel dark.
   final int level;
   final int max;
+
+  /// False once [IhsPlatform.setBacklight] has been refused, until a set
+  /// succeeds; true before any set, since only trying tells.  An app can
+  /// hide its brightness control when this is false.
+  final bool writable;
 }
 
 /// The output a view is on, as the shell last told the engine.

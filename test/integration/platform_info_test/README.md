@@ -20,5 +20,6 @@ cannot resize must say `not_supported`.
 
 Last, a view with a backlight has it set to half its range with
 `setBacklight`, read back, and put back to where it was; a level past the
-maximum must fail with `bad_args`.  A view without one must say
+maximum must fail with `bad_args`, and the report must say it is
+`writable`.  When the set is refused, the report must then say it is not.  A view without one must say
 `not_supported`.

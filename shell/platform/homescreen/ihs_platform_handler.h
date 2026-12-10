@@ -55,11 +55,12 @@ struct OutputReport;
 //
 //   setBacklight({viewId, level}) -> that view's output, at the new level
 //
-// An output's report carries backlight: {level, max} when the view has one:
-// on the DRM backends, the one view on a panel connector (eDP, LVDS, DSI,
-// DPI), when /sys/class/backlight has a device. On Wayland the compositor
+// An output's report carries backlight: {level, max, writable} when the view
+// has one: on the DRM backends, the one view on a panel connector (eDP, LVDS,
+// DSI, DPI), when /sys/class/backlight has a device. On Wayland the compositor
 // owns the display, and no view has one. The level is read when the report
-// is sent, and left as the app set it when the shell exits.
+// is sent, and left as the app set it when the shell exits. writable is false
+// once a setBacklight has been refused, until one succeeds.
 //
 // and sends outputChanged({outputs: [...]}) when what the engine is told about
 // a view's display changes: a mode, a hotplug, a pixel ratio.
@@ -112,6 +113,9 @@ class IhsPlatformHandler {
   [[nodiscard]] std::optional<ihs::backlight::Device> BacklightOf(
       int64_t view_id,
       const std::vector<OutputReport>& reports) const;
+  // @p device's level, and whether its last set was refused.
+  [[nodiscard]] std::optional<ihs::backlight::Level> LevelOf(
+      const ihs::backlight::Device& device) const;
   // OutputMap of @p r with its backlight.
   [[nodiscard]] flutter::EncodableMap ReportMap(
       const OutputReport& r,

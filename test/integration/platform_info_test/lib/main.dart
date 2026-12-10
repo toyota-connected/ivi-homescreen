@@ -170,6 +170,10 @@ Future<void> _checkBacklight(OutputInfo o) async {
     set = await IhsPlatform.setBacklight(half, viewId: id);
   } on PlatformException catch (e) {
     _check('setBacklight view $id', false, '${e.code}: ${e.message}');
+    final after = await IhsPlatform.getOutput(id);
+    _check('backlight view $id not writable after refusal',
+        after?.backlight?.writable == false,
+        '${after?.backlight?.writable}');
     return;
   }
   _check('setBacklight view $id', set?.backlight?.level == half,
@@ -177,6 +181,8 @@ Future<void> _checkBacklight(OutputInfo o) async {
   final read = await IhsPlatform.getOutput(id);
   _check('backlight view $id read back', read?.backlight?.level == half,
       '${read?.backlight?.level}');
+  _check('backlight view $id writable', read?.backlight?.writable == true,
+      '${read?.backlight?.writable}');
   try {
     await IhsPlatform.setBacklight(b.max + 1, viewId: id);
     _check('backlight out of range', false, 'no error');
