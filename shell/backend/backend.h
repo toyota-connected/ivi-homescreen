@@ -458,10 +458,12 @@ class Backend {
    * Returns the view's geometry at the new mode, which the caller re-sends as
    * that view's window metrics; nullopt when @p connector_name is not an
    * additional output of this backend or its mode did not change (#856).
-   * Platform thread.
+   * @p device is the card the connector is on, empty for this backend's own:
+   * connector names repeat across cards. Platform thread.
    */
   virtual std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
-      std::string_view /*connector_name*/) {
+      std::string_view /*connector_name*/,
+      std::string_view /*device*/) {
     return std::nullopt;
   }
 

@@ -227,6 +227,22 @@ void App::WireReactor([[maybe_unused]] IDisplay& display) {
   // attached.
   if (auto* d = dynamic_cast<DrmDisplay*>(&display)) {
     d->SetEventLoop(primary_ioc_);
+    // An output a view drives on another card (#968) follows its connector
+    // like one on this card does; only the card tells the two apart.
+    d->SetOtherCardListener([this, d](const std::string& device,
+                                      const homescreen::OutputEvent event,
+                                      const homescreen::OutputInfo& output) {
+      ihs::log::info("[App] output '{}' on {} {}", output.name, device,
+                     EventName(event));
+      if (event == homescreen::OutputEvent::kRemoved) {
+        return;
+      }
+      for (const auto& view : m_views) {
+        if (view && view->GetIDisplay() == d) {
+          view->OnAdditionalOutputChanged(output.name, device);
+        }
+      }
+    });
     return;
   }
 #endif

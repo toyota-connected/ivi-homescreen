@@ -40,7 +40,8 @@
 #if BUILD_BACKEND_DRM_KMS_EGL
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_cursor.h"  // DrmCursor -> ICursorShapeSink*
-#include "backend/drm_kms_egl/gl_cursor.h"   // GlCursor -> ICursorShapeSink*
+#include "backend/drm_kms_egl/drm_session.h"
+#include "backend/drm_kms_egl/gl_cursor.h"  // GlCursor -> ICursorShapeSink*
 #include "display/drm_display.h"
 #endif
 #if BUILD_BACKEND_DRM_KMS_VULKAN
@@ -406,9 +407,12 @@ std::shared_ptr<IDisplay> MakeLeasedSoftwareDisplay(
 // The outputs [[view.output]] lists after the first, handed to @p add as
 // views 1..N; a view id is used only when its output was added, so the views
 // stay dense.
+// @p add gets the connector, the view id, the rotation and the card (empty
+// for the view's own).
 void AddAdditionalOutputs(
     const Configuration::Config& config,
-    const std::function<bool(const std::string&, int64_t, int)>& add) {
+    const std::function<
+        bool(const std::string&, int64_t, int, const std::string&)>& add) {
   int64_t next_view_id = 1;
   for (const auto& extra : config.view.additional_outputs) {
     const std::string connector = extra.drm_connector.value_or("");
@@ -418,7 +422,8 @@ void AddAdditionalOutputs(
           "skipping");
       continue;
     }
-    if (add(connector, next_view_id, extra.rotation.value_or(0))) {
+    if (add(connector, next_view_id, extra.rotation.value_or(0),
+            extra.drm_device.value_or(""))) {
       ++next_view_id;
     }
   }
@@ -615,7 +620,15 @@ std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
     // first, each on its own CRTC as view 1..N.
     AddAdditionalOutputs(
         config, [&](const std::string& connector, const int64_t view_id,
-                    const int rotation) {
+                    const int rotation, const std::string& device) {
+          if (!device.empty() && !homescreen::DrmSession::SameDevice(
+                                     device, drm_display->device_path())) {
+            ihs::log::warn(
+                "[backend] output '{}' on {} not added: drm-kms-egl drives "
+                "the outputs of one card; drm-kms-vulkan drives others",
+                connector, device);
+            return false;
+          }
           return drm_backend->AddOutput(connector, view_id, rotation);
         });
   }
@@ -710,10 +723,15 @@ std::shared_ptr<Backend> MakeDrmVulkanBackend(
   drm_display->SetInputTransforms(config.view.drm_input_transforms);
   // As drm-kms-egl does (#968): views 1..N on this card, drawn with the same
   // device. Needs the compositor mode, set above.
-  AddAdditionalOutputs(config, [&](const std::string& connector,
-                                   const int64_t view_id, const int rotation) {
-    return vk_backend->AddOutput(connector, view_id, rotation);
-  });
+  AddAdditionalOutputs(
+      config, [&](const std::string& connector, const int64_t view_id,
+                  const int rotation, const std::string& device) {
+        return vk_backend->AddOutput(connector, view_id, rotation, device);
+      });
+  // Their connectors' changes reach the view as this card's do.
+  for (const auto& card : vk_backend->OtherCards()) {
+    drm_display->WatchOtherCard(card);
+  }
   m_backend = vk_backend;
   return m_backend;
 }

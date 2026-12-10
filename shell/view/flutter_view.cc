@@ -1440,11 +1440,13 @@ bool FlutterView::OnOutputReconfigured() {
 }
 
 void FlutterView::OnAdditionalOutputChanged(
-    const std::string_view output_name) const {
+    const std::string_view output_name,
+    const std::string_view device) const {
   if (!m_backend || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
     return;
   }
-  const auto spec = m_backend->OnAdditionalOutputReconfigured(output_name);
+  const auto spec =
+      m_backend->OnAdditionalOutputReconfigured(output_name, device);
   if (!spec.has_value()) {
     return;
   }

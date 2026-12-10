@@ -185,6 +185,11 @@ void ParseOutputMatch(const toml::table& t, homescreen::OutputMatch& out) {
     out.layout_y = t["y"].value<int32_t>();
   }
   // Touch panel bonded to this output (libinput device-name substring).
+  if (t["device"].is_string()) {
+    if (auto v = t["device"].as_string()->value_or(std::string{}); !v.empty()) {
+      out.drm_device = std::move(v);
+    }
+  }
   if (t["touch_device"].is_string()) {
     out.touch_device = t["touch_device"].as_string()->value_or("");
   }

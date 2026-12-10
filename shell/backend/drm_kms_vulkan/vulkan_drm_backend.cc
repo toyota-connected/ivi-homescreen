@@ -550,9 +550,12 @@ VulkanDrmBackend::~VulkanDrmBackend() {
   // this backend's fd: they go before either does. Every flip reader stops
   // first: an output draining its last flip reads the shared fd itself, and
   // an event it takes from under a reader leaves that reader blocked in
-  // read() for good, and this destructor joining it.
+  // read() for good, and this destructor joining it. Then last first: an
+  // output on another card can borrow the fd of the one added before it there.
   StopFlipReaders();
-  extra_outputs_.clear();
+  while (!extra_outputs_.empty()) {
+    extra_outputs_.pop_back();
+  }
 #if BUILD_HUD
   // ~VulkanHud runs ImGui_ImplVulkan_Shutdown, which frees device memory.
   hud_.reset();
@@ -648,13 +651,11 @@ std::shared_ptr<VulkanDrmBackend> VulkanDrmBackend::FinishCreate(
     auto& ids = backend->session_handlers_;
     ids.push_back(backend->session_->AddPauseHandler(
         [raw]() { raw->OnSessionPaused(); }));
-    // The session can hold other cards (#968): resume on this one's.
+    // The session can hold other cards (#968): each output resumes on its
+    // own card's.
     ids.push_back(backend->session_->AddResumeHandler(
-        [raw, path = backend->drm_device_](const std::string_view device,
-                                           const int new_fd) {
-          if (homescreen::DrmSession::SameDevice(device, path)) {
-            raw->OnSessionResumed(new_fd);
-          }
+        [raw](const std::string_view device, const int new_fd) {
+          raw->OnSessionResumed(device, new_fd);
         }));
     // Log every connector uevent, as the EGL tier does, so a field trace
     // shows when a display changed under us. Nothing is acted on here: a
@@ -1182,6 +1183,36 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   std::optional<drm::Device> dev;
   if (injected_fd_ >= 0) {
     dev.emplace(drm::Device::from_fd(injected_fd_));
+  } else if (primary_ != nullptr && other_card_) {
+    // Another card: through the session when there is one, so it is paused
+    // and resumed with the rest, else opened here, taking master below. A
+    // second output on the same card shares this one's fd.
+    VulkanDrmBackend* sibling = nullptr;
+    for (const auto& o : primary_->extra_outputs_) {
+      if (o->other_card_ && o->compositor_ &&
+          homescreen::DrmSession::SameDevice(o->drm_device_, drm_device_)) {
+        sibling = o.get();
+        break;
+      }
+    }
+    if (sibling != nullptr) {
+      dev.emplace(drm::Device::from_fd(sibling->compositor_->device.fd()));
+    } else if (primary_->session_ != nullptr) {
+      const int fd = primary_->session_->TakeDevice(drm_device_);
+      if (fd < 0) {
+        err = "the session would not give " + drm_device_;
+        return false;
+      }
+      dev.emplace(drm::Device::from_fd(fd));
+    } else {
+      auto dev_exp = drm::Device::open(drm_device_);
+      if (!dev_exp) {
+        err = "drm::Device::open: " + dev_exp.error().message();
+        return false;
+      }
+      dev.emplace(std::move(dev_exp.value()));
+      own_card_master_ = true;
+    }
   } else if (primary_ != nullptr) {
     // An additional output commits on the primary's fd, so the primary's flip
     // reader sees its events and the session's master covers it.
@@ -1602,7 +1633,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // the lessor's on a lease. Taking it ourselves there is both unnecessary and
   // the thing that made VK_KHR_display's loader grab fail with EPERM.
   const bool own_master =
-      injected_fd_ < 0 && shared_device_ == nullptr && primary_ == nullptr;
+      own_card_master_ ||
+      (injected_fd_ < 0 && shared_device_ == nullptr && primary_ == nullptr);
   if (own_master && drmSetMaster(state->device.fd()) != 0) {
     if (const int set_err = errno;
         set_err == EBUSY || set_err == EACCES || set_err == EPERM) {
@@ -1675,29 +1707,37 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   if (primary_ != nullptr) {
     // The primary's reader takes this output's flip events off the shared fd
     // and hands each to OnFlipEvent here by its user_data; the primary's
-    // flips pace the engine. No cursor: it is on the primary's CRTC.
+    // flips pace the engine. No cursor: it is on the primary's CRTC. On
+    // another card the events arrive on that card's fd, so the first output
+    // there reads them, for every output on that card.
+    bool reads_own = other_card_;
+    if (other_card_) {
+      for (const auto& o : primary_->extra_outputs_) {
+        if (o->other_card_ && o->compositor_ &&
+            o->compositor_->device.fd() == compositor_->device.fd()) {
+          reads_own = false;
+          break;
+        }
+      }
+    }
+    if (reads_own) {
+      StartFlipReader();
+    }
     ihs::log::info(
-        "[VulkanDrmBackend] view {} on connector {} crtc {}: {}x{}, flips on "
-        "the primary's reader",
-        view_id_, target.connector_name, target.crtc_id, width_, height_);
+        "[VulkanDrmBackend] view {} on {} connector {} crtc {}: {}x{}, flips "
+        "on {}",
+        view_id_, drm_device_, target.connector_name, target.crtc_id, width_,
+        height_,
+        reads_own
+            ? "its own reader"
+            : (other_card_ ? "that card's reader" : "the primary's reader"));
     return true;
   }
   vsync_.SetPeriodNs(period_ns);
   vsync_.SetPaceToVblank(ivi::IVsyncProvider::PaceEnabledByEnv());
   vsync_.EnableProfile(profiling::FrameProfile::Enabled("IVI_VSYNC_PROFILE"),
                        "DrmVkVsync");
-  {
-    CompositorState& c = *compositor_;
-    c.flip_ioc = std::make_unique<asio::io_context>(ASIO_CONCURRENCY_HINT_1);
-    c.flip_work.emplace(asio::make_work_guard(*c.flip_ioc));
-    c.flip_fd.emplace(*c.flip_ioc);
-    c.flip_fd->assign(c.device.fd());
-    ArmFlipRead();
-    c.flip_thread = std::thread([&c]() { c.flip_ioc->run(); });
-    c.flip_reader_running = true;
-    ihs::log::info("[VulkanDrmBackend] vsync: page-flip reader on fd={}",
-                   c.device.fd());
-  }
+  StartFlipReader();
 
 #if HAVE_DRM_CURSOR
   // Self-committing HW cursor on the scanout CRTC's cursor plane. It commits on
@@ -2160,12 +2200,25 @@ void VulkanDrmBackend::StopFlipReaders() {
   if (compositor_) {
     compositor_->StopFlipReader();
   }
-  // An additional output has none of its own.
+  // An additional output reads its own only on another card.
   for (auto& o : extra_outputs_) {
     if (o->compositor_) {
       o->compositor_->StopFlipReader();
     }
   }
+}
+
+void VulkanDrmBackend::StartFlipReader() {
+  CompositorState& c = *compositor_;
+  c.flip_ioc = std::make_unique<asio::io_context>(ASIO_CONCURRENCY_HINT_1);
+  c.flip_work.emplace(asio::make_work_guard(*c.flip_ioc));
+  c.flip_fd.emplace(*c.flip_ioc);
+  c.flip_fd->assign(c.device.fd());
+  ArmFlipRead();
+  c.flip_thread = std::thread([&c]() { c.flip_ioc->run(); });
+  c.flip_reader_running = true;
+  ihs::log::info("[VulkanDrmBackend] vsync: page-flip reader on fd={}",
+                 c.device.fd());
 }
 
 void VulkanDrmBackend::OnSessionPaused() {
@@ -2196,12 +2249,30 @@ void VulkanDrmBackend::PauseOutput() {
 }
 
 void VulkanDrmBackend::OnSessionResumed(const int new_fd) {
-  // The additional outputs first: they commit on the same fd, and the baton
-  // this resume hands back asks for a frame every view draws.
+  OnSessionResumed(drm_device_, new_fd);
+}
+
+void VulkanDrmBackend::OnSessionResumed(const std::string_view device,
+                                        const int new_fd) {
+  const bool ours = homescreen::DrmSession::SameDevice(device, drm_device_);
+  // The additional outputs first: those on this card commit on the same fd,
+  // and the baton this resume hands back asks for a frame every view draws.
+  bool other_card_back = false;
   for (auto& o : extra_outputs_) {
-    o->ResumeOutput(new_fd);
+    if (o->other_card_
+            ? homescreen::DrmSession::SameDevice(device, o->drm_device_)
+            : ours) {
+      o->ResumeOutput(new_fd);
+      other_card_back = other_card_back || o->other_card_;
+    }
   }
-  ResumeOutput(new_fd);
+  if (ours) {
+    ResumeOutput(new_fd);
+  } else if (other_card_back) {
+    // The primary's resume may have drawn its frame before this card came
+    // back; that card's views need one of their own.
+    KickFrameForModeChange();
+  }
 }
 
 void VulkanDrmBackend::ResumeOutput(const int new_fd) {
@@ -2265,6 +2336,11 @@ void VulkanDrmBackend::ResumeOutput(const int new_fd) {
   // Every branch says which it took: a resume that silently does neither leaves
   // the display dark with nothing in the log to say why, which is how this went
   // unexplained for three test cycles.
+  if (primary_ != nullptr) {
+    // The engine's baton and handle are the primary's, and its resume (or
+    // OnSessionResumed, for another card) asks for the frame.
+    return;
+  }
   if (vsync_.DeliverParkedBaton()) {
     ihs::log::info("[VulkanDrmBackend] resume: drained pending baton");
   } else if (auto engine = engine_handle_.load(std::memory_order_acquire);
@@ -2389,9 +2465,7 @@ void VulkanDrmBackend::StopVsyncMonitor() {
   // io_context's worker thread from finishing.
   stall_->Stop();
 
-  if (compositor_) {
-    compositor_->StopFlipReader();
-  }
+  StopFlipReaders();
   vsync_.Stop();
   // Motion-to-photon session summary, on the platform thread (the same thread
   // the marshaled RecordInput/RecordPresent tasks ran on).
@@ -5331,7 +5405,8 @@ bool VulkanDrmBackend::UsesCompositor() const {
 
 bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
                                  const int64_t view_id,
-                                 const int rotation) {
+                                 const int rotation,
+                                 const std::string& device) {
   if (primary_ != nullptr || !compositor_) {
     return false;
   }
@@ -5355,15 +5430,20 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
         connector_name, rotation);
     return false;
   }
+  const bool other_card =
+      !device.empty() &&
+      !homescreen::DrmSession::SameDevice(device, drm_device_);
   auto output = std::unique_ptr<VulkanDrmBackend>(new VulkanDrmBackend(
-      drm_device_, enable_validation_, /*session=*/nullptr,
-      /*mode_spec=*/std::string(), connector_name, rotation));
+      other_card ? device : drm_device_, enable_validation_,
+      /*session=*/nullptr, /*mode_spec=*/std::string(), connector_name,
+      rotation));
   // The constructor took the root-surface slot; that is the primary's.
   VulkanDrmBackend* expected = output.get();
   s_active_.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
   output->primary_ = this;
   output->view_id_ = view_id;
-  output->shared_device_ = shared_device_;
+  output->other_card_ = other_card;
+  output->shared_device_ = other_card ? nullptr : shared_device_;
   output->explicit_sync_pref_ = explicit_sync_pref_;
   output->compositor_mode_ = compositor_mode_;
   output->instance_ = instance_;
@@ -5380,9 +5460,15 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   output->hud_checked_ = true;
   output->hud_enabled_ = false;
 #endif
-  output->taken_crtcs_.push_back(scanout_crtc_id_);
+  // The CRTCs already driven on the card it is on.
+  if (!other_card) {
+    output->taken_crtcs_.push_back(scanout_crtc_id_);
+  }
   for (const auto& o : extra_outputs_) {
-    output->taken_crtcs_.push_back(o->scanout_crtc_id_);
+    if (homescreen::DrmSession::SameDevice(o->drm_device_,
+                                           output->drm_device_)) {
+      output->taken_crtcs_.push_back(o->scanout_crtc_id_);
+    }
   }
   std::string err;
   if (!output->SetupCompositor(err)) {
@@ -5433,14 +5519,32 @@ std::vector<Backend::ViewOutputSpec> VulkanDrmBackend::AdditionalViews() const {
 
 std::optional<Backend::ViewOutputSpec>
 VulkanDrmBackend::OnAdditionalOutputReconfigured(
-    const std::string_view connector_name) {
+    const std::string_view connector_name,
+    const std::string_view device) {
   for (auto& o : extra_outputs_) {
-    if (o->scanout_connector_name_ == connector_name) {
+    const bool on_card =
+        device.empty() ? !o->other_card_
+                       : o->other_card_ && homescreen::DrmSession::SameDevice(
+                                               device, o->drm_device_);
+    if (on_card && o->scanout_connector_name_ == connector_name) {
       return o->OnOutputReconfigured() ? std::optional(o->SpecForView())
                                        : std::nullopt;
     }
   }
   return std::nullopt;
+}
+
+std::vector<std::string> VulkanDrmBackend::OtherCards() const {
+  std::vector<std::string> cards;
+  for (const auto& o : extra_outputs_) {
+    if (o->other_card_ &&
+        std::none_of(cards.begin(), cards.end(), [&](const std::string& c) {
+          return homescreen::DrmSession::SameDevice(c, o->drm_device_);
+        })) {
+      cards.push_back(o->drm_device_);
+    }
+  }
+  return cards;
 }
 
 FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {

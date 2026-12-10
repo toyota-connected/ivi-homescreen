@@ -153,6 +153,21 @@ class DrmDisplay final : public IDisplay {
    */
   void SetEventLoop(asio::io_context& ioc);
 
+  /**
+   * @brief Report connector changes on another card too (#968).
+   *
+   * For a backend driving an output on @p device_path as well as on this
+   * display's card. That card is rescanned on the same uevents, and what
+   * changed is handed to the function SetOtherCardListener installed, with
+   * the card, rather than to the output listener: connector names repeat
+   * across cards, and these are not outputs a view binds to. Platform thread.
+   */
+  void WatchOtherCard(const std::string& device_path);
+  using OtherCardFn = std::function<void(const std::string& device,
+                                         homescreen::OutputEvent event,
+                                         const homescreen::OutputInfo& output)>;
+  void SetOtherCardListener(OtherCardFn fn);
+
   [[nodiscard]] homescreen::DrmSession* session() const {
     return session_.get();
   }
@@ -352,6 +367,10 @@ class DrmDisplay final : public IDisplay {
 
   // Enumerates this card's connectors as outputs (libdrm only, no master).
   homescreen::DrmOutputProvider output_provider_;
+  // The other cards WatchOtherCard named, and what reports their changes.
+  struct OtherCard;
+  std::vector<std::unique_ptr<OtherCard>> other_cards_;
+  OtherCardFn other_card_fn_;
   // Connector hotplug, owned here rather than on DrmSession: the monitor is a
   // plain udev netlink socket and needs no seat, while the session is absent
   // on the direct-open path (--drm-no-seat) that headless and kiosk targets

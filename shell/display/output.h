@@ -70,8 +70,13 @@ struct OutputMatch {
   std::optional<std::string> output_id;
   std::optional<std::string> wl_name;        // Wayland: wl_output name
   std::optional<std::string> drm_connector;  // DRM: kernel connector name
-  std::optional<std::string> edid_serial;    // DRM-only refinement
-  std::optional<uint32_t> index;             // deprecated last resort
+  // DRM: the card the connector is on, for an additional output
+  // ([[view.output]] entries 2..N) on a card other than the view's (#968):
+  // /dev/dri/cardN or a /dev/dri/by-path link. Unset is the view's card.
+  // drm-kms-vulkan only. Not a match field -- excluded from empty().
+  std::optional<std::string> drm_device;
+  std::optional<std::string> edid_serial;  // DRM-only refinement
+  std::optional<uint32_t> index;           // deprecated last resort
 
   // Warm the engine (suspended, no scanout) at startup even if the target
   // output is absent, for instant first paint on plug-in. Costs held RAM/GPU.

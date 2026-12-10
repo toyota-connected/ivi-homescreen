@@ -216,6 +216,10 @@
   timeout_ms =
 
 [view.output]
+  # Card of an additional [[view.output]] (entries 2..N) on a card other than the view's. drm-kms-vulkan only; drm-kms-egl refuses it.
+  # type=string default=(the view's card) values=/dev/dri/cardN or /dev/dri/by-path/<path>-card applies=drm
+  device =
+
   # DRM: match this connector name (overrides output.name).
   # type=string default=(none) values=e.g. HDMI-A-1 applies=drm
   drm_connector =
