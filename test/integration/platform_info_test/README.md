@@ -17,3 +17,8 @@ Then it resizes each view to three quarters of its extent with `resize`,
 waits for `outputChanged` to report that size, checks the size Flutter lays
 the view out at, and hands it back with `resetSize`.  A view the backend
 cannot resize must say `not_supported`.
+
+Last, a view with a backlight has it set to half its range with
+`setBacklight`, read back, and put back to where it was; a level past the
+maximum must fail with `bad_args`.  A view without one must say
+`not_supported`.

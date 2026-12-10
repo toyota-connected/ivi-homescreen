@@ -209,6 +209,17 @@ class NetworkInfo {
   final List<String> dnsServers;
 }
 
+/// A screen backlight's level, read when the report was sent.
+class Backlight {
+  Backlight._(Map<Object?, Object?> m)
+    : level = _int(m, 'level') ?? 0,
+      max = _int(m, 'max') ?? 0;
+
+  /// 0..[max].  0 may turn the panel dark.
+  final int level;
+  final int max;
+}
+
 /// The output a view is on, as the shell last told the engine.
 class OutputInfo {
   OutputInfo._(Map<Object?, Object?> m)
@@ -222,7 +233,10 @@ class OutputInfo {
       densityDpi = _double(m, 'densityDpi'),
       pixelRatio = _double(m, 'pixelRatio') ?? 1.0,
       outputScale = _double(m, 'outputScale') ?? 1.0,
-      pixelRatioSource = _string(m, 'pixelRatioSource') ?? 'default';
+      pixelRatioSource = _string(m, 'pixelRatioSource') ?? 'default',
+      backlight = m['backlight'] == null
+          ? null
+          : Backlight._(_map(m, 'backlight'));
 
   /// The Flutter view id: 0 for the implicit view.
   final int viewId;
@@ -252,6 +266,11 @@ class OutputInfo {
   /// `app` (set with [IhsPlatform.setPixelRatio]), `pixel_ratio` (the
   /// config), `reference_dpi` (the output's density) or `default`.
   final String pixelRatioSource;
+
+  /// The output's backlight; null when it has none the shell can set.  Only
+  /// the DRM backends report one, on the one view on a panel connector (eDP,
+  /// LVDS, DSI or DPI).
+  final Backlight? backlight;
 }
 
 /// The shell's ihs/platform channel.
@@ -349,6 +368,20 @@ class IhsPlatform {
     } on MissingPluginException {
       return;
     }
+  }
+
+  /// Set view [viewId]'s backlight to [level], 0..[Backlight.max].  The level
+  /// stays when the shell exits.  Returns the view's output at the new level.
+  /// Throws [PlatformException] `bad_args` for a level out of range,
+  /// `unknown_view` when this engine has no such view, `not_supported` when
+  /// the view has no backlight, and `refused` when neither logind nor the
+  /// sysfs file would take it.
+  static Future<OutputInfo?> setBacklight(int level, {int viewId = 0}) async {
+    final m = await _call('setBacklight', <String, Object?>{
+      'viewId': viewId,
+      'level': level,
+    });
+    return m == null ? null : OutputInfo._(m);
   }
 
   /// Every view's output, view 0 first.

@@ -1,5 +1,6 @@
 
 add_library(platform_homescreen STATIC
+        backlight.cc
         flutter_desktop.cc
         flutter_desktop_messenger.cc
         flutter_desktop_texture_registrar.cc

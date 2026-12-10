@@ -23,6 +23,7 @@
 #include <fstream>
 
 #include "gtest/gtest.h"
+#include "platform/homescreen/backlight.h"
 #include "platform/homescreen/ihs_platform_handler.h"
 #include "platform/homescreen/platform_info.h"
 #include "view/output_report.h"
@@ -244,6 +245,144 @@ TEST(PlatformInfo, OutputMapWithAPanel) {
   EXPECT_EQ(std::get<double>(m.at(EncodableValue("densityDpi"))), 131.0);
   EXPECT_EQ(std::get<std::string>(m.at(EncodableValue("pixelRatioSource"))),
             "reference_dpi");
+  EXPECT_EQ(m.count(EncodableValue("backlight")), 0U);
+}
+
+// #956: a backlight is reported as {level, max} when the view has one.
+TEST(PlatformInfo, OutputMapWithABacklight) {
+  using flutter::EncodableMap;
+  using flutter::EncodableValue;
+  OutputReport r;
+  r.output = "DSI-1";
+  const auto m =
+      IhsPlatformHandler::OutputMap(r, ihs::backlight::Level{128, 255});
+  const auto& b = std::get<EncodableMap>(m.at(EncodableValue("backlight")));
+  EXPECT_EQ(std::get<int64_t>(b.at(EncodableValue("level"))), 128);
+  EXPECT_EQ(std::get<int64_t>(b.at(EncodableValue("max"))), 255);
+}
+
+namespace {
+OutputReport On(const int64_t view_id, const std::string& output) {
+  OutputReport r;
+  r.view_id = view_id;
+  r.output = output;
+  return r;
+}
+
+class BacklightTree : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    root_ = std::filesystem::temp_directory_path() /
+            ("ihs_backlight_" + std::to_string(getpid()));
+    std::filesystem::remove_all(root_);
+    std::filesystem::create_directories(root_);
+  }
+  void TearDown() override { std::filesystem::remove_all(root_); }
+
+  void Put(const std::string& rel, const std::string& text) const {
+    std::filesystem::create_directories((root_ / rel).parent_path());
+    std::ofstream(root_ / rel) << text;
+  }
+  [[nodiscard]] std::string Get(const std::string& rel) const {
+    std::ifstream in(root_ / rel);
+    std::string s;
+    std::getline(in, s);
+    return s;
+  }
+
+  std::filesystem::path root_;
+};
+}  // namespace
+
+TEST(Backlight, PanelConnectors) {
+  for (const char* c : {"eDP-1", "LVDS-1", "DSI-2", "DPI-1"}) {
+    EXPECT_TRUE(ihs::backlight::IsPanelConnector(c)) << c;
+  }
+  for (const char* c : {"HDMI-A-1", "DP-1", "", "DSI", "Virtual-1"}) {
+    EXPECT_FALSE(ihs::backlight::IsPanelConnector(c)) << c;
+  }
+}
+
+// The one panel view gets it; DRM only; two panels get none.
+TEST(Backlight, WhichViewHasIt) {
+  using H = IhsPlatformHandler;
+  EXPECT_EQ(H::BacklightViewId({On(0, "HDMI-A-2"), On(1, "DSI-2")}, true), 1);
+  EXPECT_EQ(H::BacklightViewId({On(0, "eDP-1")}, true), 0);
+  EXPECT_EQ(H::BacklightViewId({On(0, "eDP-1")}, false), std::nullopt);
+  EXPECT_EQ(H::BacklightViewId({On(0, "HDMI-A-1"), On(1, "DP-1")}, true),
+            std::nullopt);
+  EXPECT_EQ(H::BacklightViewId({On(0, "DSI-1"), On(1, "DSI-2")}, true),
+            std::nullopt);
+  EXPECT_EQ(H::BacklightViewId({}, true), std::nullopt);
+}
+
+TEST_F(BacklightTree, NoneIsNone) {
+  EXPECT_FALSE(ihs::backlight::Find(root_.string()).has_value());
+  EXPECT_FALSE(ihs::backlight::Find((root_ / "absent").string()).has_value());
+}
+
+// firmware, then platform, then raw, then the rest; a max of 0 is skipped.
+TEST_F(BacklightTree, PicksByTypeThenName) {
+  Put("b_raw/max_brightness", "255\n");
+  Put("b_raw/type", "raw\n");
+  Put("a_raw/max_brightness", "100\n");
+  Put("a_raw/type", "raw\n");
+  Put("odd/max_brightness", "7\n");
+  Put("odd/type", "something\n");
+  Put("dead/max_brightness", "0\n");
+  Put("dead/type", "firmware\n");
+  auto d = ihs::backlight::Find(root_.string());
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ(d->name, "a_raw");
+  EXPECT_EQ(d->max, 100U);
+
+  Put("plat/max_brightness", "15\n");
+  Put("plat/type", "platform\n");
+  d = ihs::backlight::Find(root_.string());
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ(d->name, "plat");
+  EXPECT_EQ(d->type, "platform");
+
+  Put("fw/max_brightness", "4882\n");
+  Put("fw/type", "firmware\n");
+  d = ihs::backlight::Find(root_.string());
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ(d->name, "fw");
+}
+
+TEST_F(BacklightTree, ReadsActualThenBrightness) {
+  Put("p/max_brightness", "255\n");
+  Put("p/brightness", "200\n");
+  auto d = ihs::backlight::Find(root_.string());
+  ASSERT_TRUE(d.has_value());
+  auto l = ihs::backlight::Read(*d);
+  ASSERT_TRUE(l.has_value());
+  EXPECT_EQ(l->level, 200U);
+  EXPECT_EQ(l->max, 255U);
+
+  Put("p/actual_brightness", "180\n");
+  l = ihs::backlight::Read(*d);
+  ASSERT_TRUE(l.has_value());
+  EXPECT_EQ(l->level, 180U);
+
+  Put("p/actual_brightness", "junk\n");
+  Put("p/brightness", "\n");
+  EXPECT_FALSE(ihs::backlight::Read(*d).has_value());
+}
+
+TEST_F(BacklightTree, SetsThroughSysfs) {
+  Put("p/max_brightness", "255\n");
+  Put("p/brightness", "200\n");
+  const auto d = ihs::backlight::Find(root_.string());
+  ASSERT_TRUE(d.has_value());
+  ihs::backlight::Setter setter(/*use_logind=*/false);
+  EXPECT_TRUE(setter.Set(*d, 40));
+  EXPECT_EQ(Get("p/brightness"), "40");
+  EXPECT_FALSE(setter.Set(*d, 256));
+  EXPECT_EQ(Get("p/brightness"), "40");
+  std::filesystem::remove(root_ / "p/brightness");
+  std::filesystem::create_directories(root_ / "p/brightness");
+  EXPECT_FALSE(setter.Set(*d, 10));
 }
 
 TEST(PlatformInfo, PixelRatioBounds) {
