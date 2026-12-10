@@ -417,8 +417,8 @@ std::optional<int64_t> IhsPlatformHandler::BacklightViewId(
   for (const auto& r : reports) {
     if (ihs::backlight::IsPanelConnector(r.output)) {
       if (view_id.has_value()) {
-        // Two panels: which backlight is whose needs the sysfs links the
-        // first version does not follow.
+        // Two panels: only a backlight with a connector parent can be
+        // either's.
         return std::nullopt;
       }
       view_id = r.view_id;
@@ -435,10 +435,23 @@ std::optional<ihs::backlight::Device> IhsPlatformHandler::BacklightOf(
   }
   const std::string& key = backend::BackendRegistry::Instance().Active().key;
   const bool drm = key.rfind("drm-", 0) == 0;
-  if (BacklightViewId(reports, drm) != view_id) {
+  if (!drm) {
     return std::nullopt;
   }
-  return ihs::backlight::Find();
+  return BacklightFor(view_id, reports, drm, ihs::backlight::List());
+}
+
+std::optional<ihs::backlight::Device> IhsPlatformHandler::BacklightFor(
+    const int64_t view_id,
+    const std::vector<OutputReport>& reports,
+    const bool drm,
+    const std::vector<ihs::backlight::Device>& devices) {
+  const auto report = ReportOf(reports, view_id);
+  if (!drm || !report.has_value()) {
+    return std::nullopt;
+  }
+  return ihs::backlight::ForOutput(
+      report->output, BacklightViewId(reports, drm) == view_id, devices);
 }
 
 std::optional<ihs::backlight::Level> IhsPlatformHandler::LevelOf(
