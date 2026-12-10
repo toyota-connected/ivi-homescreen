@@ -381,6 +381,8 @@ DrmCompositor::DrmCompositor(DrmBackend* backend, DrmOutputContext out)
   repaint_window_base_ns_ = RepaintWindowNsFromEnv(kDefaultRepaintWindowNs);
   repaint_window_adapts_ = RepaintWindowAdaptsFromEnv();
   repaint_window_ns_.store(repaint_window_base_ns_, std::memory_order_relaxed);
+  effective_window_ns_.store(repaint_window_base_ns_,
+                             std::memory_order_relaxed);
   ihs::log::info(
       "[DrmCompositor] repaint window {} us{}, for frames with a platform view",
       repaint_window_base_ns_ / 1000,
@@ -2053,11 +2055,23 @@ void DrmCompositor::PublishLatchLead() {
   const bool waits = !((fallback_latched_ || !planes_available_) &&
                        backend_->cfg_.pipeline_depth >= 2);
   latch_lead_ns_.store(
-      waits
-          ? static_cast<uint32_t>(std::min<uint64_t>(
-                repaint_window_ns_.load(std::memory_order_relaxed), UINT32_MAX))
-          : 0U,
+      waits ? static_cast<uint32_t>(std::min<uint64_t>(
+                  effective_window_ns_.load(std::memory_order_relaxed),
+                  UINT32_MAX))
+            : 0U,
       std::memory_order_release);
+}
+
+void DrmCompositor::TrackComposite() {
+  if (composite_start_ns_ == 0) {
+    return;
+  }
+  // CPU time to the commit: the GL work the present did, and any wait on it.
+  // GPU work still running behind an in-fence is not in it; the commit
+  // margin is.
+  composite_ns_ =
+      TrackCompositeNs(composite_ns_, NsNow() - composite_start_ns_);
+  composite_start_ns_ = 0;
 }
 
 void DrmCompositor::AdaptRepaintWindow(const uint64_t shown_ns) {
@@ -2100,16 +2114,25 @@ void DrmCompositor::WaitForRepaintWindow(const bool latches) {
     // raster thread is free for the next frame sooner. Not judged, as a
     // wider window would not have helped it.
     window_target_ns_ = 0;
+    composite_start_ns_ = 0;
     return;
   }
   const uint64_t arrival = NsNow();
   const uint64_t last_flip = last_flip_ns_.load(std::memory_order_acquire);
-  const uint64_t window = repaint_window_ns_.load(std::memory_order_relaxed);
+  // Never less than the composite and the commit after it take, or every
+  // flip misses; and 0, at once, when even the widest window cannot fit
+  // them. The miss-driven window alone stops 0.2 ms above its 5 ms base at
+  // 144 Hz (#995).
+  const uint64_t window = EffectiveRepaintWindowNs(
+      repaint_window_ns_.load(std::memory_order_relaxed), composite_ns_,
+      refresh_ns_);
+  effective_window_ns_.store(window, std::memory_order_relaxed);
   const uint64_t delay =
       RepaintDelayNs(arrival, last_flip, refresh_ns_, window);
   if (delay > 0) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
   }
+  composite_start_ns_ = NsNow();
   // Every present path latches and commits straight after this: the vblank it
   // is judged against, so a composite that overruns it counts as a miss. 0 for
   // a present that arrived after its window opened, which a wider window would

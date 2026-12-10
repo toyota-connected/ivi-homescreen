@@ -990,10 +990,24 @@ class DrmCompositor : public IFlipSink {
   // next present starts while this flip is still in flight, and must not
   // replace the target that flip is judged against.
   uint64_t window_target_ns_{0};
+  // Also ends the composite timed since the window opened: every present
+  // path arms straight before its commit.
   void ArmCommitTarget() {
     commit_target_ns_.store(std::exchange(window_target_ns_, 0),
                             std::memory_order_release);
+    TrackComposite();
   }
+  // How long a held present takes from its window opening to its commit,
+  // smoothed (TrackCompositeNs): the composite the window has to leave room
+  // for (#995). Raster thread only, as is when the one in progress started
+  // (0 = none).
+  uint64_t composite_ns_{0};
+  uint64_t composite_start_ns_{0};
+  void TrackComposite();
+  // The window presents wait for now: repaint_window_ns_, widened to fit the
+  // composite, or 0 when no window can (EffectiveRepaintWindowNs). Published
+  // as the latch lead.
+  std::atomic<uint64_t> effective_window_ns_{0};
   // After a flip shown at @shown_ns: widen or ease the window.
   void AdaptRepaintWindow(uint64_t shown_ns);
   // LatchLeadNs(), worked out on the raster thread from state only it touches.
@@ -1152,6 +1166,13 @@ class DrmCompositor : public IFlipSink {
   /// The repaint window now, as missed and on-time flips have adapted it.
   [[nodiscard]] uint64_t RepaintWindowNsForTest() const {
     return repaint_window_ns_.load(std::memory_order_relaxed);
+  }
+  /// The composite estimate the window allows for (#995). Read after the
+  /// presents, on the test's thread.
+  [[nodiscard]] uint64_t CompositeNsForTest() const { return composite_ns_; }
+  /// The window the last held present waited for.
+  [[nodiscard]] uint64_t EffectiveRepaintWindowNsForTest() const {
+    return effective_window_ns_.load(std::memory_order_relaxed);
   }
   /// Slots rotated, so a test can assert it reached the rotate at all.
   [[nodiscard]] uint64_t SlotRotationsForTest() const {
