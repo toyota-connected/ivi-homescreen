@@ -448,6 +448,8 @@ class VulkanDrmBackend final : public Backend {
   // The output owning backing store @p store; null when none does.
   VulkanDrmBackend* OwnerOfStore(const FlutterBackingStore* store);
   [[nodiscard]] ViewOutputSpec SpecForView() const;
+  // Stops the flip reader of this output and of every additional one.
+  void StopFlipReaders();
   // This output's half of OnSessionPaused / OnSessionResumed.
   void PauseOutput();
   void ResumeOutput(int new_fd);

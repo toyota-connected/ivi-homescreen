@@ -541,7 +541,11 @@ VulkanDrmBackend::~VulkanDrmBackend() {
     ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_, d().vkDeviceWaitIdle);
   }
   // The additional outputs hold Vulkan objects on this device and commit on
-  // this backend's fd: they go before either does.
+  // this backend's fd: they go before either does. Every flip reader stops
+  // first: an output draining its last flip reads the shared fd itself, and
+  // an event it takes from under a reader leaves that reader blocked in
+  // read() for good, and this destructor joining it.
+  StopFlipReaders();
   extra_outputs_.clear();
 #if BUILD_HUD
   // ~VulkanHud runs ImGui_ImplVulkan_Shutdown, which frees device memory.
@@ -2137,6 +2141,18 @@ uint64_t VulkanDrmBackend::PresentationSerialForTest() const {
              : 0;
 }
 #endif
+
+void VulkanDrmBackend::StopFlipReaders() {
+  if (compositor_) {
+    compositor_->StopFlipReader();
+  }
+  // An additional output has none of its own.
+  for (auto& o : extra_outputs_) {
+    if (o->compositor_) {
+      o->compositor_->StopFlipReader();
+    }
+  }
+}
 
 void VulkanDrmBackend::OnSessionPaused() {
   for (auto& o : extra_outputs_) {
