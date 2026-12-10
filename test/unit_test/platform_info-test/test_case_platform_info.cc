@@ -22,7 +22,9 @@
 #include <fstream>
 
 #include "gtest/gtest.h"
+#include "platform/homescreen/ihs_platform_handler.h"
 #include "platform/homescreen/platform_info.h"
+#include "view/output_report.h"
 
 using namespace ihs::platform_info;
 
@@ -202,4 +204,43 @@ TEST(PlatformInfo, ReadsTheHost) {
       EXPECT_EQ(i.type, "loopback");
     }
   }
+}
+
+// getOutput's reply (#953): what the shell does not know is left out.
+TEST(PlatformInfo, OutputMapLeavesOutWhatIsUnknown) {
+  using flutter::EncodableValue;
+  OutputReport r;
+  r.width_px = 1280;
+  r.height_px = 720;
+  r.pixel_ratio_source = "default";
+  const auto m = IhsPlatformHandler::OutputMap(r);
+  EXPECT_EQ(std::get<int64_t>(m.at(EncodableValue("viewId"))), 0);
+  EXPECT_EQ(std::get<int64_t>(m.at(EncodableValue("widthPx"))), 1280);
+  EXPECT_EQ(std::get<double>(m.at(EncodableValue("pixelRatio"))), 1.0);
+  for (const char* key :
+       {"output", "refreshHz", "widthMm", "heightMm", "densityDpi"}) {
+    EXPECT_EQ(m.count(EncodableValue(key)), 0U) << key;
+  }
+}
+
+TEST(PlatformInfo, OutputMapWithAPanel) {
+  using flutter::EncodableValue;
+  OutputReport r;
+  r.view_id = 1;
+  r.output = "DSI-2";
+  r.width_px = 800;
+  r.height_px = 480;
+  r.refresh_hz = 60.0;
+  r.width_mm = 155;
+  r.height_mm = 86;
+  r.density_dpi = 131.0;
+  r.pixel_ratio = 1.05;
+  r.pixel_ratio_source = "reference_dpi";
+  const auto m = IhsPlatformHandler::OutputMap(r);
+  EXPECT_EQ(std::get<int64_t>(m.at(EncodableValue("viewId"))), 1);
+  EXPECT_EQ(std::get<std::string>(m.at(EncodableValue("output"))), "DSI-2");
+  EXPECT_EQ(std::get<int64_t>(m.at(EncodableValue("widthMm"))), 155);
+  EXPECT_EQ(std::get<double>(m.at(EncodableValue("densityDpi"))), 131.0);
+  EXPECT_EQ(std::get<std::string>(m.at(EncodableValue("pixelRatioSource"))),
+            "reference_dpi");
 }

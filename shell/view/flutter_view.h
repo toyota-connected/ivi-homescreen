@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,6 +31,7 @@
 #include "flutter/fml/macros.h"
 #include "flutter_desktop_view_controller_state.h"
 #include "view/display_metadata.h"
+#include "view/output_report.h"
 #include "view/platform_view_scene.h"
 #if BUILD_ACCESSIBILITY
 #include "shell/accessibility/accessibility_tree.h"
@@ -339,8 +341,15 @@ class FlutterView {
       std::optional<double> density_dpi) const;
 
   // Tells the engine about every display it draws to: @p primary, view 0's,
-  // then one per additional output, each under DisplayIdForView.
+  // then one per additional output, each under DisplayIdForView. Records the
+  // same as OutputReports, and sends ihs/platform outputChanged when they
+  // moved.
   void NotifyDisplays(FlutterEngineDisplay primary) const;
+
+  // Where a view's pixel ratio comes from, for getOutput: "pixel_ratio",
+  // "reference_dpi" or "default". @p density_dpi is the view's output's.
+  [[nodiscard]] std::string PixelRatioSource(
+      std::optional<double> density_dpi) const;
 
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
   // [[view.output]] entry 2..N: view 1..N of this engine, with a window of
@@ -366,6 +375,10 @@ class FlutterView {
 
  public:
   [[nodiscard]] bool IsSuspended() const { return m_suspended; }
+
+  /// Each view's output as last reported to the engine, view 0 first, for
+  /// ihs/platform getOutput (#953). Empty before the engine runs. Any thread.
+  [[nodiscard]] std::vector<OutputReport> OutputReports() const;
 
   /// This view's platform task runner, or nullptr before Initialize(). Exposed
   /// for the OSGi host, which pins a critical bundle's engine thread to the
@@ -522,6 +535,12 @@ class FlutterView {
   const Configuration::Config m_config;
   // Set by ResolveAutoPixelRatio (reference_dpi); see PixelRatio().
   std::optional<double> m_auto_pixel_ratio;
+
+  // What NotifyDisplays last told the engine, per view. NotifyDisplays runs on
+  // the app thread and the platform strand; getOutput reads it on the platform
+  // thread.
+  mutable std::mutex m_output_reports_mu;
+  mutable std::vector<OutputReport> m_output_reports;
   std::shared_ptr<PlatformChannel> m_platform_channel;
   size_t m_index;
   // Assigned by App; see the constructor.

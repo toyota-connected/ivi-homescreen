@@ -19,13 +19,15 @@
 /// ivi-homescreen the channel is not there, and each call returns null.
 library ihs_platform;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 const MethodChannel _channel = MethodChannel('ihs/platform');
 
-Future<Map<Object?, Object?>?> _call(String method) async {
+Future<Map<Object?, Object?>?> _call(String method, [Object? args]) async {
   try {
-    return await _channel.invokeMapMethod<Object?, Object?>(method);
+    return await _channel.invokeMapMethod<Object?, Object?>(method, args);
   } on MissingPluginException {
     return null;
   }
@@ -33,6 +35,8 @@ Future<Map<Object?, Object?>?> _call(String method) async {
 
 String? _string(Map<Object?, Object?> m, String key) => m[key] as String?;
 int? _int(Map<Object?, Object?> m, String key) => m[key] as int?;
+double? _double(Map<Object?, Object?> m, String key) =>
+    (m[key] as num?)?.toDouble();
 bool? _bool(Map<Object?, Object?> m, String key) => m[key] as bool?;
 Map<Object?, Object?> _map(Map<Object?, Object?> m, String key) =>
     (m[key] as Map<Object?, Object?>?) ?? const <Object?, Object?>{};
@@ -43,12 +47,12 @@ List<Map<Object?, Object?>> _maps(Map<Object?, Object?> m, String key) =>
 /// The OS, from os-release and uname.
 class OsInfo {
   OsInfo._(Map<Object?, Object?> m)
-      : id = _string(m, 'id'),
-        versionId = _string(m, 'versionId'),
-        prettyName = _string(m, 'prettyName'),
-        kernel = _string(m, 'kernel'),
-        machine = _string(m, 'machine'),
-        hostname = _string(m, 'hostname');
+    : id = _string(m, 'id'),
+      versionId = _string(m, 'versionId'),
+      prettyName = _string(m, 'prettyName'),
+      kernel = _string(m, 'kernel'),
+      machine = _string(m, 'machine'),
+      hostname = _string(m, 'hostname');
 
   /// os-release `ID`, e.g. `debian`.
   final String? id;
@@ -70,13 +74,13 @@ class OsInfo {
 /// The shell and the engine it runs.
 class ShellInfo {
   ShellInfo._(Map<Object?, Object?> m)
-      : name = _string(m, 'name'),
-        version = _string(m, 'version'),
-        buildNumber = _string(m, 'buildNumber'),
-        gitCommit = _string(m, 'gitCommit'),
-        backend = _string(m, 'backend'),
-        runtimeMode = _string(m, 'runtimeMode'),
-        impeller = _bool(m, 'impeller');
+    : name = _string(m, 'name'),
+      version = _string(m, 'version'),
+      buildNumber = _string(m, 'buildNumber'),
+      gitCommit = _string(m, 'gitCommit'),
+      backend = _string(m, 'backend'),
+      runtimeMode = _string(m, 'runtimeMode'),
+      impeller = _bool(m, 'impeller');
 
   final String? name;
   final String? version;
@@ -96,8 +100,8 @@ class ShellInfo {
 /// Values that do not change while the shell runs.
 class SystemInfo {
   SystemInfo._(Map<Object?, Object?> m)
-      : os = OsInfo._(_map(m, 'os')),
-        shell = ShellInfo._(_map(m, 'shell'));
+    : os = OsInfo._(_map(m, 'os')),
+      shell = ShellInfo._(_map(m, 'shell'));
 
   final OsInfo os;
   final ShellInfo shell;
@@ -106,14 +110,14 @@ class SystemInfo {
 /// A memory snapshot, in bytes.
 class MemoryInfo {
   MemoryInfo._(Map<Object?, Object?> m)
-      : total = _int(m, 'total'),
-        available = _int(m, 'available'),
-        swapTotal = _int(m, 'swapTotal'),
-        swapFree = _int(m, 'swapFree'),
-        cmaTotal = _int(m, 'cmaTotal'),
-        cmaFree = _int(m, 'cmaFree'),
-        rss = _int(m, 'rss'),
-        peakRss = _int(m, 'peakRss');
+    : total = _int(m, 'total'),
+      available = _int(m, 'available'),
+      swapTotal = _int(m, 'swapTotal'),
+      swapFree = _int(m, 'swapFree'),
+      cmaTotal = _int(m, 'cmaTotal'),
+      cmaFree = _int(m, 'cmaFree'),
+      rss = _int(m, 'rss'),
+      peakRss = _int(m, 'peakRss');
 
   final int? total;
 
@@ -136,9 +140,9 @@ class MemoryInfo {
 /// One address of an interface.
 class InterfaceAddress {
   InterfaceAddress._(Map<Object?, Object?> m)
-      : family = _string(m, 'family') ?? '',
-        address = _string(m, 'address') ?? '',
-        prefix = _int(m, 'prefix') ?? 0;
+    : family = _string(m, 'family') ?? '',
+      address = _string(m, 'address') ?? '',
+      prefix = _int(m, 'prefix') ?? 0;
 
   /// `ipv4` or `ipv6`.
   final String family;
@@ -152,14 +156,14 @@ class InterfaceAddress {
 /// One network interface.
 class NetworkInterfaceInfo {
   NetworkInterfaceInfo._(Map<Object?, Object?> m)
-      : name = _string(m, 'name') ?? '',
-        type = _string(m, 'type') ?? 'other',
-        mac = _string(m, 'mac'),
-        up = _bool(m, 'up') ?? false,
-        carrier = _bool(m, 'carrier'),
-        speedMbps = _int(m, 'speedMbps'),
-        mtu = _int(m, 'mtu'),
-        addresses = _maps(m, 'addresses').map(InterfaceAddress._).toList();
+    : name = _string(m, 'name') ?? '',
+      type = _string(m, 'type') ?? 'other',
+      mac = _string(m, 'mac'),
+      up = _bool(m, 'up') ?? false,
+      carrier = _bool(m, 'carrier'),
+      speedMbps = _int(m, 'speedMbps'),
+      mtu = _int(m, 'mtu'),
+      addresses = _maps(m, 'addresses').map(InterfaceAddress._).toList();
 
   final String name;
 
@@ -180,9 +184,9 @@ class NetworkInterfaceInfo {
 /// A default route.
 class DefaultRoute {
   DefaultRoute._(Map<Object?, Object?> m)
-      : family = _string(m, 'family') ?? '',
-        gateway = _string(m, 'gateway') ?? '',
-        interface = _string(m, 'interface') ?? '';
+    : family = _string(m, 'family') ?? '',
+      gateway = _string(m, 'gateway') ?? '',
+      interface = _string(m, 'interface') ?? '';
 
   final String family;
   final String gateway;
@@ -192,11 +196,10 @@ class DefaultRoute {
 /// A network snapshot.
 class NetworkInfo {
   NetworkInfo._(Map<Object?, Object?> m)
-      : interfaces =
-            _maps(m, 'interfaces').map(NetworkInterfaceInfo._).toList(),
-        defaultRoutes = _maps(m, 'defaultRoutes').map(DefaultRoute._).toList(),
-        dnsServers = ((m['dnsServers'] as List<Object?>?) ?? const <Object?>[])
-            .cast<String>();
+    : interfaces = _maps(m, 'interfaces').map(NetworkInterfaceInfo._).toList(),
+      defaultRoutes = _maps(m, 'defaultRoutes').map(DefaultRoute._).toList(),
+      dnsServers = ((m['dnsServers'] as List<Object?>?) ?? const <Object?>[])
+          .cast<String>();
 
   final List<NetworkInterfaceInfo> interfaces;
   final List<DefaultRoute> defaultRoutes;
@@ -206,9 +209,94 @@ class NetworkInfo {
   final List<String> dnsServers;
 }
 
+/// The output a view is on, as the shell last told the engine.
+class OutputInfo {
+  OutputInfo._(Map<Object?, Object?> m)
+    : viewId = _int(m, 'viewId') ?? 0,
+      output = _string(m, 'output'),
+      widthPx = _int(m, 'widthPx') ?? 0,
+      heightPx = _int(m, 'heightPx') ?? 0,
+      refreshHz = _double(m, 'refreshHz'),
+      widthMm = _int(m, 'widthMm'),
+      heightMm = _int(m, 'heightMm'),
+      densityDpi = _double(m, 'densityDpi'),
+      pixelRatio = _double(m, 'pixelRatio') ?? 1.0,
+      outputScale = _double(m, 'outputScale') ?? 1.0,
+      pixelRatioSource = _string(m, 'pixelRatioSource') ?? 'default';
+
+  /// The Flutter view id: 0 for the implicit view.
+  final int viewId;
+
+  /// Connector or wl_output name, e.g. `HDMI-A-1`; null when unknown.
+  final String? output;
+
+  /// The extent the view was given, in physical pixels.
+  final int widthPx;
+  final int heightPx;
+  final double? refreshHz;
+
+  /// Physical size, as the output reports it.  Only the DRM backends know it
+  /// today.
+  final int? widthMm;
+  final int? heightMm;
+
+  /// Pixels per inch, from the physical size when that is believable.
+  final double? densityDpi;
+
+  /// The ratio Flutter lays out with, `outputScale` included.
+  final double pixelRatio;
+
+  /// A Wayland output's buffer scale; 1 elsewhere.
+  final double outputScale;
+
+  /// `pixel_ratio` (the config), `reference_dpi` (the output's density) or
+  /// `default`.
+  final String pixelRatioSource;
+}
+
 /// The shell's ihs/platform channel.
 class IhsPlatform {
   IhsPlatform._();
+
+  static final StreamController<List<OutputInfo>> _outputs =
+      StreamController<List<OutputInfo>>.broadcast(
+        onListen: _listen,
+        onCancel: _unlisten,
+      );
+
+  static void _listen() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'outputChanged') {
+        final m =
+            (call.arguments as Map<Object?, Object?>?) ??
+            const <Object?, Object?>{};
+        _outputs.add(_maps(m, 'outputs').map(OutputInfo._).toList());
+      }
+    });
+  }
+
+  static void _unlisten() => _channel.setMethodCallHandler(null);
+
+  /// Every view's output when any of them changes: a mode, a hotplug, a
+  /// pixel ratio.
+  static Stream<List<OutputInfo>> get onOutputChanged => _outputs.stream;
+
+  /// The output view [viewId] is on.  Throws [PlatformException]
+  /// `unknown_view` when this engine has no such view.
+  static Future<OutputInfo?> getOutput([int viewId = 0]) async {
+    final m = await _call('getOutput', <String, Object?>{'viewId': viewId});
+    return m == null ? null : OutputInfo._(m);
+  }
+
+  /// Every view's output, view 0 first.
+  static Future<List<OutputInfo>?> getOutputs() async {
+    try {
+      final l = await _channel.invokeListMethod<Object?>('getOutputs');
+      return l?.cast<Map<Object?, Object?>>().map(OutputInfo._).toList();
+    } on MissingPluginException {
+      return null;
+    }
+  }
 
   static Future<SystemInfo?> getSystemInfo() async {
     final m = await _call('getSystemInfo');
