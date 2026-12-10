@@ -12,3 +12,8 @@ For each view it also sets the pixel ratio to half again its base with
 at, then hands it back with `resetPixelRatio` and checks both again.  A
 ratio out of range and an unknown view must fail with `bad_args` and
 `unknown_view`.
+
+Then it resizes each view to three quarters of its extent with `resize`,
+waits for `outputChanged` to report that size, checks the size Flutter lays
+the view out at, and hands it back with `resetSize`.  A view the backend
+cannot resize must say `not_supported`.

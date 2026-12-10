@@ -566,6 +566,44 @@ WaylandWindow::window_type WaylandWindow::get_window_type(
   return WINDOW_NORMAL;
 }
 
+bool WaylandWindow::RequestSize(
+    const std::optional<std::pair<int32_t, int32_t>> size) {
+  if (!size.has_value() && !m_size_before_app.has_value()) {
+    return true;  // never resized by the app
+  }
+  const auto [width, height] = size.has_value() ? *size : *m_size_before_app;
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+  if (!Resizable()) {
+    ihs::log::info(
+        "({}) resize to {}x{} refused: the compositor sizes a {} window",
+        m_index, width, height,
+        m_fullscreen.load() ? "fullscreen" : "maximized");
+    return false;
+  }
+  if (width == m_geometry.width && height == m_geometry.height) {
+    return true;
+  }
+  ihs::log::info("({}) resize {}x{} -> {}x{} logical px by the app", m_index,
+                 m_geometry.width, m_geometry.height, width, height);
+  if (size.has_value() && !m_size_before_app.has_value()) {
+    m_size_before_app.emplace(m_geometry.width, m_geometry.height);
+  } else if (!size.has_value()) {
+    m_size_before_app.reset();
+  }
+  m_window_size.width = width;
+  m_window_size.height = height;
+  m_geometry.width = width;
+  m_geometry.height = height;
+  DeclareSurfaceMapping();
+  ResizeTarget();
+  if (m_view != nullptr) {
+    m_view->UpdateDisplayMetadata();
+  }
+  return true;
+}
+
 void WaylandWindow::SetBasePixelRatio(const double ratio) {
   m_pixel_ratio.store(ratio);
   if (!m_flutter_engine) {

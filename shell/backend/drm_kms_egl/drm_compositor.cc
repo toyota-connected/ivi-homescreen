@@ -1092,6 +1092,11 @@ bool DrmCompositor::InitFramedMode() {
   // scanout format. The overlay scans out the framed content; the
   // primary scans out a mode-sized opaque BG for the remainder of the
   // CRTC so amdgpu DC's "primary must cover CRTC" check is satisfied.
+  // The registry is filled on the first present. An extent change before
+  // one -- a resize asked for at startup (#953) -- gets here without it.
+  if (!EnsurePlaneFormats()) {
+    return false;
+  }
   const uint32_t comp_format = out_.resolved().primary_format;
   const uint64_t want_overlay_zpos = primary_zpos_ + 1;
 

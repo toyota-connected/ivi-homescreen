@@ -170,6 +170,17 @@ class WaylandWindow {
   }
   // The ratio before the output scale. Any thread.
   [[nodiscard]] double BasePixelRatio() const { return m_pixel_ratio.load(); }
+  // Event-loop thread: size the window to @p size surface-local (logical) px,
+  // from ihs/platform resize (#953), and tell Flutter; nullopt goes back to
+  // the size it had before the app first resized it. A fullscreen or
+  // maximized window is the compositor's to size: false.
+  bool RequestSize(std::optional<std::pair<int32_t, int32_t>> size);
+  // Whether RequestSize can take: not fullscreen or maximized as of the last
+  // configure. Any thread.
+  [[nodiscard]] bool Resizable() const {
+    return !m_fullscreen.load() && !m_maximized.load();
+  }
+
   // Platform thread: a new base ratio from ihs/platform setPixelRatio
   // (#953). Kept for every later metrics send, and sent now.
   void SetBasePixelRatio(double ratio);
@@ -289,8 +300,12 @@ class WaylandWindow {
   bool m_wait_for_configure{};
 
   uint32_t m_ivi_surface_id;
-  bool m_fullscreen{};
-  bool m_maximized{};
+  // Written by configures on the event loop; read on the platform thread too
+  // (Resizable).
+  // The size before the app's first RequestSize, for a reset. Event loop.
+  std::optional<std::pair<int32_t, int32_t>> m_size_before_app;
+  std::atomic<bool> m_fullscreen{};
+  std::atomic<bool> m_maximized{};
   bool m_resize{};
   bool m_activated{};
   struct {

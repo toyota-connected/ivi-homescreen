@@ -569,6 +569,15 @@ class DrmBackend : public Backend, public IFlipSink {
   // runtime mode switch -- does not have to go through a uevent.
   ModeChange RequestModeChange(const drmModeModeInfo& mode);
 
+  // Render at @p width x @p height from the next present, framed on the
+  // current mode as a configured size is; nullopt for either takes the
+  // config's again (ihs/platform resize, #953). Clamped to the mode. Adopted
+  // like an extent change, so the extent-adopted handler sends the window
+  // metrics. False when this build cannot: a turned picture without the
+  // compositor, whose engine-side turn was chosen for the startup size.
+  bool RequestRenderSize(std::optional<uint32_t> width,
+                         std::optional<uint32_t> height);
+
   // Consume an extent change latched by RequestModeChange: rebuild the scanout
   // surfaces at the new extent, re-arm the modeset, and tell the compositor and
   // the engine. Returns true when one was applied, false when nothing was
@@ -835,6 +844,11 @@ class DrmBackend : public Backend, public IFlipSink {
   // mutable: PhysicalSize() reads the queued mode.
   mutable std::mutex pending_extent_mu_;
   std::optional<drmModeModeInfo> pending_extent_mode_;
+  // The render size asked for: the config's, or the app's (RequestRenderSize),
+  // and whether that has changed since the raster thread last adopted it.
+  std::optional<uint32_t> size_w_;
+  std::optional<uint32_t> size_h_;
+  bool size_change_pending_ = false;
   std::function<void()> extent_adopted_;
   std::atomic<bool> extent_change_pending_{false};
 

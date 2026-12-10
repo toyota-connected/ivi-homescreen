@@ -15,6 +15,7 @@
 #include "flutter_view.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include "engine_switches.h"
 #include "logging/logging.h"
@@ -789,6 +790,70 @@ FlutterView::SetRatioResult FlutterView::SetAppPixelRatio(
   m_flutter_engine->SetPixelRatio(PixelRatio());
   UpdateDisplayMetadata();
   return SetRatioResult::kDone;
+}
+
+FlutterView::ResizeResult FlutterView::ResizeView(
+    const int64_t view_id,
+    const std::optional<uint32_t> width,
+    const std::optional<uint32_t> height) {
+  if (!m_flutter_engine || !m_flutter_engine->IsRunning()) {
+    return ResizeResult::kNotRunning;
+  }
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  std::shared_ptr<WaylandWindow> window =
+      view_id == 0 ? m_wayland_window : nullptr;
+  for (const auto& view : m_added_views) {
+    if (view_id != 0 && view.view_id == view_id && view.window &&
+        view.window->ViewLive()) {
+      window = view.window;
+    }
+  }
+  if (window) {
+    if (!window->Resizable()) {
+      return ResizeResult::kNotSupported;
+    }
+    auto* wl = dynamic_cast<Display*>(m_display.get());
+    if (wl == nullptr) {
+      return ResizeResult::kNotSupported;
+    }
+    // The window works in surface-local px; the scale turns them into the
+    // buffer px asked for.
+    const double scale = window->GetScale() > 0.0 ? window->GetScale() : 1.0;
+    const auto logical = [scale](const uint32_t px) {
+      return std::max<int32_t>(1,
+                               static_cast<int32_t>(std::lround(px / scale)));
+    };
+    std::optional<std::pair<int32_t, int32_t>> size;
+    if (width.has_value() && height.has_value()) {
+      size.emplace(logical(*width), logical(*height));
+    }
+    const std::weak_ptr<WaylandWindow> weak = window;
+    if (!wl->PostToEventLoop([weak, size]() {
+          if (const auto win = weak.lock()) {
+            (void)win->RequestSize(size);
+          }
+        })) {
+      return ResizeResult::kNotSupported;
+    }
+    return ResizeResult::kRequested;
+  }
+#endif
+#if BUILD_BACKEND_DRM_KMS_EGL
+  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
+    if (view_id != 0) {
+      for (const auto& v : drm->AdditionalViews()) {
+        if (v.view_id == view_id) {
+          return ResizeResult::kNotSupported;
+        }
+      }
+      return ResizeResult::kUnknownView;
+    }
+    return drm->RequestRenderSize(width, height) ? ResizeResult::kRequested
+                                                 : ResizeResult::kNotSupported;
+  }
+#endif
+  return view_id == 0 ? ResizeResult::kNotSupported
+                      : ResizeResult::kUnknownView;
 }
 
 double FlutterView::ConfiguredPixelRatio() const {
