@@ -42,6 +42,14 @@ struct OutputReport;
 // and reference_dpi, and outlasts a mode change or hotplug, until reset.
 // Its bounds are kMinPixelRatio..kMaxPixelRatio.
 //
+//   resize({viewId, width, height}) -> null, once asked for
+//   resetSize({viewId})             -> the same, back to the config's size
+//
+// in physical px, 1..kMaxExtent. Neither is done when the reply comes:
+// outputChanged reports the size the view got. drm-kms-egl frames view 0 at
+// that size on its mode, clamped to it; a Wayland window resizes itself
+// unless it is fullscreen or maximized. Otherwise not_supported.
+//
 // and sends outputChanged({outputs: [...]}) when what the engine is told about
 // a view's display changes: a mode, a hotplug, a pixel ratio.
 //
@@ -56,6 +64,9 @@ class IhsPlatformHandler {
   static constexpr char kMethodGetOutputs[] = "getOutputs";
   static constexpr char kMethodSetPixelRatio[] = "setPixelRatio";
   static constexpr char kMethodResetPixelRatio[] = "resetPixelRatio";
+  static constexpr char kMethodResize[] = "resize";
+  static constexpr char kMethodResetSize[] = "resetSize";
+  static constexpr int64_t kMaxExtent = 16384;
   static constexpr char kEventOutputChanged[] = "outputChanged";
   static constexpr double kMinPixelRatio = 0.25;
   static constexpr double kMaxPixelRatio = 8.0;
@@ -77,6 +88,9 @@ class IhsPlatformHandler {
   void OutputsChanged(const std::vector<OutputReport>& reports) const;
 
  private:
+  void Resize(const flutter::MethodCall<>& call,
+              std::unique_ptr<flutter::MethodResult<>> result,
+              bool reset) const;
   void SetPixelRatio(const flutter::MethodCall<>& call,
                      std::unique_ptr<flutter::MethodResult<>> result,
                      bool reset) const;

@@ -318,6 +318,39 @@ class IhsPlatform {
     return m == null ? null : OutputInfo._(m);
   }
 
+  /// The largest extent [resize] takes, in physical pixels.
+  static const int maxExtent = 16384;
+
+  /// Size view [viewId] to [width] x [height] physical pixels.  drm-kms-egl
+  /// frames view 0 at that size on the current mode, clamped to it; a Wayland
+  /// window resizes itself unless it is fullscreen or maximized.  The resize
+  /// is not done when this returns: [onOutputChanged] reports the size the
+  /// view got.  Throws [PlatformException] `bad_args` for a size outside
+  /// 1..[maxExtent], `unknown_view` when this engine has no such view, and
+  /// `not_supported` when the backend or the window cannot be resized.
+  static Future<void> resize(int width, int height, {int viewId = 0}) async {
+    try {
+      await _channel.invokeMethod<void>('resize', <String, Object?>{
+        'viewId': viewId,
+        'width': width,
+        'height': height,
+      });
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  /// Size view [viewId] as the config does again.
+  static Future<void> resetSize({int viewId = 0}) async {
+    try {
+      await _channel.invokeMethod<void>('resetSize', <String, Object?>{
+        'viewId': viewId,
+      });
+    } on MissingPluginException {
+      return;
+    }
+  }
+
   /// Every view's output, view 0 first.
   static Future<List<OutputInfo>?> getOutputs() async {
     try {

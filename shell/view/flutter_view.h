@@ -399,6 +399,23 @@ class FlutterView {
   /// engine at once. Platform thread.
   SetRatioResult SetAppPixelRatio(int64_t view_id, std::optional<double> ratio);
 
+  /// What ihs/platform resize and resetSize did (#953).
+  enum class ResizeResult {
+    kRequested,     // under way; outputChanged reports the new size
+    kUnknownView,   // no such view on this engine
+    kNotSupported,  // this backend, or this window, cannot be resized
+    kNotRunning,
+  };
+
+  /// Size view @p view_id to @p width x @p height physical px, or with
+  /// nullopt back to the size it had before. drm-kms-egl frames view 0 at that
+  /// size on its mode, clamped to it; a Wayland window that is not
+  /// fullscreen or maximized resizes itself, at the output's scale. Neither
+  /// is done by the time this returns. Platform thread.
+  ResizeResult ResizeView(int64_t view_id,
+                          std::optional<uint32_t> width,
+                          std::optional<uint32_t> height);
+
   /// This view's platform task runner, or nullptr before Initialize(). Exposed
   /// for the OSGi host, which pins a critical bundle's engine thread to the
   /// core its manifest names -- the thread belongs to the runner, and nothing

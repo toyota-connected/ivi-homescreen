@@ -4599,6 +4599,66 @@ TEST_F(DrmBackendVkmsReconfigure, AnExtentChangeIsLatchedThenApplied) {
   EXPECT_TRUE(backend->Present());
 }
 
+// A render size the app asks for (ihs/platform resize, #953) is adopted like
+// an extent change on the same mode: framed on it, and back to the panel's
+// size when handed back to the config.
+TEST_F(DrmBackendVkmsReconfigure, ARenderSizeIsLatchedThenApplied) {
+  auto backend = BackendWithMode("1024x768@60");
+  if (backend == nullptr) {
+    GTEST_SKIP() << "this vkms has no 1024x768@60 mode";
+  }
+  ASSERT_TRUE(backend->RequestRenderSize(640, 480));
+  EXPECT_TRUE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->width(), 1024u) << "applied before the raster thread ran";
+
+  ASSERT_TRUE(backend->MakeCurrent());
+  ASSERT_TRUE(backend->ApplyPendingExtentChange());
+  EXPECT_FALSE(backend->ExtentChangePending());
+  EXPECT_EQ(backend->mode_width(), 1024u) << "the mode is not the app's";
+  EXPECT_EQ(backend->mode_height(), 768u);
+  EXPECT_EQ(backend->width(), 640u);
+  EXPECT_EQ(backend->height(), 480u);
+  // A framed size presents through the compositor, as a configured one does;
+  // the backend's own Present is the legacy path, which cannot frame.
+
+  // Larger than the mode is clamped to it.
+  ASSERT_TRUE(backend->RequestRenderSize(4000, 300));
+  ASSERT_TRUE(backend->ApplyPendingExtentChange());
+  EXPECT_EQ(backend->width(), 1024u);
+  EXPECT_EQ(backend->height(), 300u);
+
+  // Handed back: no configured size, so the panel's.
+  ASSERT_TRUE(backend->RequestRenderSize(std::nullopt, std::nullopt));
+  ASSERT_TRUE(backend->ApplyPendingExtentChange());
+  EXPECT_EQ(backend->width(), 1024u);
+  EXPECT_EQ(backend->height(), 768u);
+  EXPECT_TRUE(backend->Present());
+}
+
+// A connector reconfigure that lands on the mode being driven drops a queued
+// mode change, but not a render size the app asked for (#953).
+TEST_F(DrmBackendVkmsReconfigure, ARenderSizeOutlastsADroppedModeChange) {
+  auto backend = BackendWithMode("1024x768@60");
+  if (backend == nullptr) {
+    GTEST_SKIP() << "this vkms has no 1024x768@60 mode";
+  }
+  const auto other = AModeOfADifferentExtent(backend->mode());
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this vkms offers only one extent";
+  }
+  ASSERT_TRUE(backend->RequestRenderSize(800, 600));
+  EXPECT_EQ(backend->RequestModeChange(*other),
+            DrmBackend::ModeChange::kExtent);
+  // Back to the mode being driven: the queued mode goes, the size stays.
+  (void)backend->RequestModeChange(backend->mode());
+  EXPECT_TRUE(backend->ExtentChangePending());
+  ASSERT_TRUE(backend->MakeCurrent());
+  ASSERT_TRUE(backend->ApplyPendingExtentChange());
+  EXPECT_EQ(backend->mode_width(), 1024u);
+  EXPECT_EQ(backend->width(), 800u);
+  EXPECT_EQ(backend->height(), 600u);
+}
+
 // Re-requesting the extent we just adopted is kNone, so a uevent storm does
 // not rebuild the ring once per event.
 TEST_F(DrmBackendVkmsReconfigure, ReRequestingTheAppliedModeIsNoChange) {

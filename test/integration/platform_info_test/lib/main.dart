@@ -133,7 +133,70 @@ Future<void> _run() async {
   } on PlatformException catch (e) {
     _check('set unknown view', e.code == 'unknown_view', e.code);
   }
+  for (final o in all ?? const <OutputInfo>[]) {
+    await _checkResize(o);
+  }
+  try {
+    await IhsPlatform.resize(0, 100);
+    _check('size out of range', false, 'no error');
+  } on PlatformException catch (e) {
+    _check('size out of range', e.code == 'bad_args', e.code);
+  }
   _log('done');
+}
+
+// Flutter's own size for view [id], once a frame has gone by.
+Future<Size?> _flutterSize(int id) async {
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  for (final v in WidgetsBinding.instance.platformDispatcher.views) {
+    if (v.viewId == id) {
+      return v.physicalSize;
+    }
+  }
+  return null;
+}
+
+// The next outputChanged that reports view [id] at [w] x [h], or null after
+// two seconds.
+Future<OutputInfo?> _sizeReported(int id, int w, int h) => IhsPlatform
+    .onOutputChanged
+    .map((l) => l.where((o) => o.viewId == id).firstOrNull)
+    .where((o) => o != null && o.widthPx == w && o.heightPx == h)
+    .first
+    .timeout(const Duration(seconds: 2), onTimeout: () => null);
+
+// Size view [o] to three quarters of its extent, see the report and Flutter
+// follow, then hand it back.  A backend that cannot says not_supported.
+Future<void> _checkResize(OutputInfo o) async {
+  final id = o.viewId;
+  // Even, so a Wayland output scale of 2 maps it to whole logical px.
+  final w = (o.widthPx * 3 ~/ 4) & ~1;
+  final h = (o.heightPx * 3 ~/ 4) & ~1;
+  final reported = _sizeReported(id, w, h);
+  try {
+    await IhsPlatform.resize(w, h, viewId: id);
+  } on PlatformException catch (e) {
+    _check('resize view $id', e.code == 'not_supported', e.code);
+    return;
+  }
+  final got = await reported;
+  _check('resize view $id reported', got != null,
+      got == null ? 'no outputChanged at ${w}x$h' : '${w}x$h');
+  final seen = await _flutterSize(id);
+  _check('view $id laid out at it',
+      seen != null && seen.width == w && seen.height == h,
+      '${seen?.width}x${seen?.height}');
+  final back = _sizeReported(id, o.widthPx, o.heightPx);
+  await IhsPlatform.resetSize(viewId: id);
+  _check('resetSize view $id reported', await back != null,
+      '${o.widthPx}x${o.heightPx}');
+  final again = await _flutterSize(id);
+  _check(
+      'view $id back at its size',
+      again != null &&
+          again.width == o.widthPx &&
+          again.height == o.heightPx,
+      '${again?.width}x${again?.height}');
 }
 
 bool _near(double a, double b) => (a - b).abs() < 0.01;

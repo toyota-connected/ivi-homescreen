@@ -823,6 +823,8 @@ bool DrmBackend::InitDrm() {
   }
 
   // Framebuffer size: explicit request wins; otherwise full-screen.
+  size_w_ = cfg_.width;
+  size_h_ = cfg_.height;
   const Extents ext =
       ExtentsForMode(cfg_.width, cfg_.height, cfg_.rotation, mode_);
   fb_w_ = ext.fb_w;
@@ -1526,7 +1528,9 @@ DrmBackend::ModeChange DrmBackend::RequestModeChange(
       const std::lock_guard<std::mutex> lock(pending_extent_mu_);
       dropped = pending_extent_mode_;
       pending_extent_mode_.reset();
-      extent_change_pending_.store(false, std::memory_order_release);
+      // A new render size the app asked for still stands.
+      extent_change_pending_.store(size_change_pending_,
+                                   std::memory_order_release);
     }
     if (dropped.has_value()) {
       ihs::log::info(
@@ -1604,6 +1608,29 @@ void DrmBackend::KickFrameForModeChange() {
       ScheduleFrameOnPlatform(engine);
     }
   }
+}
+
+bool DrmBackend::RequestRenderSize(const std::optional<uint32_t> width,
+                                   const std::optional<uint32_t> height) {
+#if !BUILD_COMPOSITOR
+  if (cfg_.rotation != 0) {
+    return false;
+  }
+#endif
+  {
+    const std::lock_guard<std::mutex> lock(pending_extent_mu_);
+    size_w_ = width.has_value() ? width : cfg_.width;
+    size_h_ = height.has_value() ? height : cfg_.height;
+    size_change_pending_ = true;
+  }
+  if (width.has_value() && height.has_value()) {
+    ihs::log::info("[DrmBackend] render size {}x{} requested", *width, *height);
+  } else {
+    ihs::log::info("[DrmBackend] render size handed back to the config");
+  }
+  extent_change_pending_.store(true, std::memory_order_release);
+  KickFrameForModeChange();
+  return true;
 }
 
 void DrmBackend::SetExtentAdoptedHandler(std::function<void()> handler) {
@@ -1691,21 +1718,26 @@ bool DrmBackend::ApplyPendingExtentChange() {
     return false;
   }
   drmModeModeInfo picked{};
+  std::optional<uint32_t> size_w;
+  std::optional<uint32_t> size_h;
   {
     const std::lock_guard<std::mutex> lock(pending_extent_mu_);
-    if (!pending_extent_mode_.has_value()) {
+    if (!pending_extent_mode_.has_value() && !size_change_pending_) {
       extent_change_pending_.store(false, std::memory_order_release);
       return false;
     }
-    picked = *pending_extent_mode_;
+    // A new render size alone keeps the mode.
+    picked = pending_extent_mode_.value_or(mode_);
     pending_extent_mode_.reset();
+    size_change_pending_ = false;
+    size_w = size_w_;
+    size_h = size_h_;
   }
   extent_change_pending_.store(false, std::memory_order_release);
 
-  // Same rule InitDrm picks the FB size by, so a configured (framed) size
-  // survives the change and an unconfigured one follows the panel.
-  const Extents next =
-      ExtentsForMode(cfg_.width, cfg_.height, cfg_.rotation, picked);
+  // Same rule InitDrm picks the FB size by, so a requested (framed) size
+  // survives the change and an unrequested one follows the panel.
+  const Extents next = ExtentsForMode(size_w, size_h, cfg_.rotation, picked);
   const uint32_t new_w = next.fb_w;
   const uint32_t new_h = next.fb_h;
 

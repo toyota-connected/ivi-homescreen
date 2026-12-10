@@ -148,10 +148,73 @@ IhsPlatformHandler::IhsPlatformHandler(flutter::BinaryMessenger* messenger,
           SetPixelRatio(call, std::move(result), /*reset=*/false);
         } else if (method == kMethodResetPixelRatio) {
           SetPixelRatio(call, std::move(result), /*reset=*/true);
+        } else if (method == kMethodResize) {
+          Resize(call, std::move(result), /*reset=*/false);
+        } else if (method == kMethodResetSize) {
+          Resize(call, std::move(result), /*reset=*/true);
         } else {
           result->NotImplemented();
         }
       });
+}
+
+void IhsPlatformHandler::Resize(const flutter::MethodCall<>& call,
+                                std::unique_ptr<flutter::MethodResult<>> result,
+                                const bool reset) const {
+  const auto view_id = ViewIdArg(call);
+  if (!view_id.has_value()) {
+    result->Error("bad_args", "viewId is not an integer");
+    return;
+  }
+  std::optional<uint32_t> width;
+  std::optional<uint32_t> height;
+  if (!reset) {
+    const auto* args = std::get_if<EncodableMap>(call.arguments());
+    const auto extent = [args](const char* key) -> std::optional<uint32_t> {
+      if (args == nullptr) {
+        return std::nullopt;
+      }
+      const auto it = args->find(EncodableValue(key));
+      if (it == args->end() || (!std::holds_alternative<int32_t>(it->second) &&
+                                !std::holds_alternative<int64_t>(it->second))) {
+        return std::nullopt;
+      }
+      const int64_t v = it->second.LongValue();
+      if (v < 1 || v > kMaxExtent) {
+        return std::nullopt;
+      }
+      return static_cast<uint32_t>(v);
+    };
+    width = extent("width");
+    height = extent("height");
+    if (!width.has_value() || !height.has_value()) {
+      result->Error("bad_args",
+                    fmt::format("width and height must be integers from 1 "
+                                "to {}",
+                                kMaxExtent));
+      return;
+    }
+  }
+  if (view_ == nullptr) {
+    result->Error("not_supported", "no view in headless mode");
+    return;
+  }
+  switch (view_->ResizeView(*view_id, width, height)) {
+    case FlutterView::ResizeResult::kRequested:
+      result->Success();
+      return;
+    case FlutterView::ResizeResult::kUnknownView:
+      result->Error("unknown_view", "no view " + std::to_string(*view_id) +
+                                        " with a display on this engine");
+      return;
+    case FlutterView::ResizeResult::kNotSupported:
+      result->Error("not_supported", "view " + std::to_string(*view_id) +
+                                         " cannot be resized here");
+      return;
+    case FlutterView::ResizeResult::kNotRunning:
+      result->Error("not_running", "the engine is not running");
+      return;
+  }
 }
 
 bool IhsPlatformHandler::ValidPixelRatio(const double ratio) {

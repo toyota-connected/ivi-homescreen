@@ -1055,6 +1055,14 @@ void Display::ArmWaylandRead() {
                      });
 }
 
+bool Display::PostToEventLoop(std::function<void()> fn) const {
+  if (ioc_ == nullptr) {
+    return false;
+  }
+  asio::post(*ioc_, std::move(fn));
+  return true;
+}
+
 void Display::WithoutPendingRead(const std::function<void()>& fn) {
   const bool armed = read_armed_;
   if (armed) {

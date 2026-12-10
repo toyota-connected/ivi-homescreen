@@ -325,6 +325,16 @@ class Display : public IDisplay,
    */
   void WithoutPendingRead(const std::function<void()>& fn);
 
+  /**
+   * @brief Run @p fn on the loop that dispatches this display's events
+   * @return false when no loop is wired yet
+   * @relation
+   * wayland
+   *
+   * Window geometry belongs to that loop: a configure rewrites it there.
+   */
+  bool PostToEventLoop(std::function<void()> fn) const;
+
   // Track WaylandWindows so wl_output.mode changes after startup can fan
   // out to their geometry-clamp path (Weston re-resizes its nested
   // output without re-sending xdg_toplevel.configure).
