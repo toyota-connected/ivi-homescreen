@@ -544,7 +544,6 @@ void FlutterView::DropAddedView(AddedView& view) {
 }
 #endif
 
-#if BUILD_BACKEND_DRM_KMS_EGL
 namespace {
 // An output's density from the size its backend reports.
 std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
@@ -552,7 +551,6 @@ std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
                                       size.width_mm, size.height_mm);
 }
 }  // namespace
-#endif
 
 double FlutterView::OutputPixelRatio(
     const int64_t view_id,
