@@ -19,6 +19,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -401,6 +402,29 @@ std::shared_ptr<IDisplay> MakeLeasedSoftwareDisplay(
 }
 #endif
 
+#if BUILD_BACKEND_DRM_KMS_EGL || BUILD_BACKEND_DRM_KMS_VULKAN
+// The outputs [[view.output]] lists after the first, handed to @p add as
+// views 1..N; a view id is used only when its output was added, so the views
+// stay dense.
+void AddAdditionalOutputs(
+    const Configuration::Config& config,
+    const std::function<bool(const std::string&, int64_t, int)>& add) {
+  int64_t next_view_id = 1;
+  for (const auto& extra : config.view.additional_outputs) {
+    const std::string connector = extra.drm_connector.value_or("");
+    if (connector.empty()) {
+      ihs::log::warn(
+          "[backend] additional [[view.output]] has no drm_connector; "
+          "skipping");
+      continue;
+    }
+    if (add(connector, next_view_id, extra.rotation.value_or(0))) {
+      ++next_view_id;
+    }
+  }
+}
+#endif
+
 #if BUILD_BACKEND_DRM_KMS_EGL
 std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
                                            IDisplay* display) {
@@ -587,24 +611,13 @@ std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
     // cursor plane is in panel space, and touch digitizers report it.
     drm_display->SetCursorRotation(drm_backend->rotation());
 
-    // this one engine also drives the additional outputs listed in
-    // [[view.output]] (entries 2..N). Each becomes a compositor on its own CRTC
-    // (sharing this backend's EGL/GBM) bound to view id 1..N; FlutterView
-    // FlutterEngineAddView's them once the engine is running.
-    int64_t next_view_id = 1;
-    for (const auto& extra : config.view.additional_outputs) {
-      const std::string connector = extra.drm_connector.value_or("");
-      if (connector.empty()) {
-        ihs::log::warn(
-            "[FlutterView] additional [[view.output]] has no drm_connector; "
-            "skipping");
-        continue;
-      }
-      if (drm_backend->AddOutput(connector, next_view_id,
-                                 extra.rotation.value_or(0))) {
-        ++next_view_id;
-      }
-    }
+    // This one engine also drives the outputs [[view.output]] lists after the
+    // first, each on its own CRTC as view 1..N.
+    AddAdditionalOutputs(
+        config, [&](const std::string& connector, const int64_t view_id,
+                    const int rotation) {
+          return drm_backend->AddOutput(connector, view_id, rotation);
+        });
   }
   return m_backend;
 }
@@ -695,6 +708,12 @@ std::shared_ptr<Backend> MakeDrmVulkanBackend(
   }
   drm_display->SetCursorRotation(vk_backend->rotation());
   drm_display->SetInputTransforms(config.view.drm_input_transforms);
+  // As drm-kms-egl does (#968): views 1..N on this card, drawn with the same
+  // device. Needs the compositor mode, set above.
+  AddAdditionalOutputs(config, [&](const std::string& connector,
+                                   const int64_t view_id, const int rotation) {
+    return vk_backend->AddOutput(connector, view_id, rotation);
+  });
   m_backend = vk_backend;
   return m_backend;
 }

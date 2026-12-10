@@ -60,12 +60,17 @@ struct ScanoutTarget {
 // connected connector with a mode. A card can expose a virtual connector
 // alongside the panel, and the first-connected pick is then a coin flip that
 // scans out somewhere invisible.
+//
+// @p taken_crtcs are CRTCs other outputs of the same backend drive (#968):
+// the connector's current CRTC is kept only when it is not one of them, and
+// the walk of possible_crtcs skips them.
 bool DiscoverScanoutTarget(const std::string& drm_device,
                            uint32_t fourcc,
                            const std::string& mode_spec,
                            const std::string& connector_name,
                            ScanoutTarget& out,
-                           std::string& err);
+                           std::string& err,
+                           const std::vector<uint32_t>& taken_crtcs = {});
 
 // wayland-leased-drm: probe an already-open fd instead of opening a card.
 // @p drm_fd is borrowed -- never closed here.
