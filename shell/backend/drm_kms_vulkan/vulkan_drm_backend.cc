@@ -5361,9 +5361,11 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   output->modifiers_unusable_ = modifiers_unusable_;
   output->caps_ = caps_;
   output->enabled_device_extensions_ = enabled_device_extensions_;
+#if BUILD_HUD
   // No HUD on an additional output: it is drawn on the primary.
   output->hud_checked_ = true;
   output->hud_enabled_ = false;
+#endif
   output->taken_crtcs_.push_back(scanout_crtc_id_);
   for (const auto& o : extra_outputs_) {
     output->taken_crtcs_.push_back(o->scanout_crtc_id_);
@@ -5374,6 +5376,7 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
                     connector_name, view_id, err);
     return false;
   }
+#if BUILD_COMPOSITOR
   {
     // Platform views registered before this output existed.
     const std::lock_guard<std::mutex> lock(compositor_surfaces_mu_);
@@ -5381,6 +5384,7 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
       output->KeepSurface(id, surface);
     }
   }
+#endif
   extra_outputs_.push_back(std::move(output));
   return true;
 }

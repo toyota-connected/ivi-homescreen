@@ -453,9 +453,11 @@ class VulkanDrmBackend final : public Backend {
   // This output's half of OnSessionPaused / OnSessionResumed.
   void PauseOutput();
   void ResumeOutput(int new_fd);
+#if BUILD_COMPOSITOR
   // Adds @p surface to this output's registry alone.
   void KeepSurface(FlutterPlatformViewIdentifier id,
                    std::shared_ptr<ICompositorSurface> surface);
+#endif
   // The queue mutex every submit to graphics_queue_ takes: the primary's, as
   // an additional output submits to the primary's queue.
   std::mutex& QueueMutex() {
