@@ -390,7 +390,7 @@ void WaylandWindow::ApplyScale(const int32_t scale_120) {
   m_scale = ivi::ScalePolicy::CanvasScale(scale_120);
   ihs::log::debug(
       "({}) ApplyScale: {} ({}/120) — {}x{} logical -> {}x{} buffer px",
-      m_index, m_scale, scale_120, m_geometry.width, m_geometry.height,
+      m_index, m_scale.load(), scale_120, m_geometry.width, m_geometry.height,
       PhysWidth(), PhysHeight());
 
   DeclareSurfaceMapping();
@@ -398,7 +398,7 @@ void WaylandWindow::ApplyScale(const int32_t scale_120) {
     // An added view's ratio travels with its size, in ResizeTarget.
     ResizeTarget();
     if (m_view_id == 0) {
-      m_flutter_engine->SetPixelRatio(m_pixel_ratio * m_scale);
+      m_flutter_engine->SetPixelRatio(PixelRatio());
     }
     m_flutter_engine->SetPointerScale(m_scale, m_view_id);
   }
@@ -531,7 +531,7 @@ void WaylandWindow::SetEngine(const std::shared_ptr<Engine>& engine) {
       ihs::log::error("Failed to set Flutter Engine Window Size");
     }
 
-    result = m_flutter_engine->SetPixelRatio(m_pixel_ratio * m_scale);
+    result = m_flutter_engine->SetPixelRatio(PixelRatio());
     if (result != kSuccess) {
       ihs::log::error("Failed to set Flutter Engine Pixel Ratio");
     }
@@ -564,6 +564,24 @@ WaylandWindow::window_type WaylandWindow::get_window_type(
     return WINDOW_PANEL_RIGHT;
   }
   return WINDOW_NORMAL;
+}
+
+void WaylandWindow::SetBasePixelRatio(const double ratio) {
+  m_pixel_ratio.store(ratio);
+  if (!m_flutter_engine) {
+    return;
+  }
+  if (m_view_id == 0) {
+    m_flutter_engine->SetPixelRatio(PixelRatio());
+    return;
+  }
+  // An added view's ratio travels with its size.
+  if (m_view_live && m_view_added.load(std::memory_order_acquire)) {
+    m_flutter_engine->SetViewSize(m_view_id, static_cast<size_t>(PhysWidth()),
+                                  static_cast<size_t>(PhysHeight()),
+                                  PixelRatio(),
+                                  homescreen::DisplayIdForView(m_view_id));
+  }
 }
 
 void WaylandWindow::ResizeTarget() {

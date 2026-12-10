@@ -147,7 +147,7 @@ class WaylandWindow {
   // Effective surface scale: buffer pixels per surface-local (logical) unit.
   // Fractional when the compositor speaks wp_fractional_scale_v1, otherwise
   // the integer wl_output scale, otherwise 1.
-  [[nodiscard]] double GetScale() const { return m_scale; }
+  [[nodiscard]] double GetScale() const { return m_scale.load(); }
 
   [[nodiscard]] uint32_t GetOutputIndex() const { return m_output_index; }
 
@@ -165,7 +165,14 @@ class WaylandWindow {
   // away). A no-op for view 0 and for a view already gone.
   void LeaveEngine();
 
-  [[nodiscard]] double PixelRatio() const { return m_pixel_ratio * m_scale; }
+  [[nodiscard]] double PixelRatio() const {
+    return m_pixel_ratio.load() * m_scale.load();
+  }
+  // The ratio before the output scale. Any thread.
+  [[nodiscard]] double BasePixelRatio() const { return m_pixel_ratio.load(); }
+  // Platform thread: a new base ratio from ihs/platform setPixelRatio
+  // (#953). Kept for every later metrics send, and sent now.
+  void SetBasePixelRatio(double ratio);
   [[nodiscard]] int32_t PhysicalWidth() const { return PhysWidth(); }
   [[nodiscard]] int32_t PhysicalHeight() const { return PhysHeight(); }
 
@@ -188,7 +195,9 @@ class WaylandWindow {
   wl_output* m_wl_output;
   uint32_t m_output_index;
   std::shared_ptr<Engine> m_flutter_engine;
-  double m_pixel_ratio;
+  // The view's ratio before the output scale: configured, or set by the app
+  // (#953). Atomic, with m_scale: read on the platform thread too.
+  std::atomic<double> m_pixel_ratio;
   // Owning FlutterView (non-owning back-pointer; the view owns this window
   // and outlives it). Used to re-send Flutter display metadata on scale
   // change. Null in unit-test construction.
@@ -238,7 +247,7 @@ class WaylandWindow {
   int32_t m_scale_120{ivi::ScalePolicy::kUnityScale120};
   // Derived double (m_scale_120 / 120) for the FP-domain consumers: engine
   // pixel ratio, pointer scale, and the integer buffer_scale fallback.
-  double m_scale{1.0};
+  std::atomic<double> m_scale{1.0};
   // wp_viewport for m_base_surface (null without wp_viewporter). With a
   // viewport the buffer scale stays 1 and set_destination declares the
   // logical size — the fractional-capable path.

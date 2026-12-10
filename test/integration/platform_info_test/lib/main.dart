@@ -118,7 +118,75 @@ Future<void> _run() async {
   } on PlatformException catch (e) {
     _check('unknown view', e.code == 'unknown_view', e.code);
   }
+  for (final o in all ?? const <OutputInfo>[]) {
+    await _checkSetPixelRatio(o);
+  }
+  try {
+    await IhsPlatform.setPixelRatio(100);
+    _check('ratio out of range', false, 'no error');
+  } on PlatformException catch (e) {
+    _check('ratio out of range', e.code == 'bad_args', e.code);
+  }
+  try {
+    await IhsPlatform.setPixelRatio(1.5, viewId: 9999);
+    _check('set unknown view', false, 'no error');
+  } on PlatformException catch (e) {
+    _check('set unknown view', e.code == 'unknown_view', e.code);
+  }
   _log('done');
+}
+
+bool _near(double a, double b) => (a - b).abs() < 0.01;
+
+// The ratio Flutter itself has for view [id], once a frame has gone by.
+Future<double?> _flutterRatio(int id) async {
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  for (final v in WidgetsBinding.instance.platformDispatcher.views) {
+    if (v.viewId == id) {
+      return v.devicePixelRatio;
+    }
+  }
+  return null;
+}
+
+// Set view [o]'s ratio to half again its base, see it reach the reply and
+// Flutter, then hand it back.
+Future<void> _checkSetPixelRatio(OutputInfo o) async {
+  final id = o.viewId;
+  final base = o.pixelRatio / o.outputScale;
+  final want = (base * 1.5).clamp(
+    IhsPlatform.minPixelRatio,
+    IhsPlatform.maxPixelRatio,
+  );
+  final set = await IhsPlatform.setPixelRatio(want, viewId: id);
+  _check(
+    'setPixelRatio view $id',
+    set != null &&
+        set.pixelRatioSource == 'app' &&
+        _near(set.pixelRatio, want * o.outputScale),
+    '${set?.pixelRatio} (${set?.pixelRatioSource}), wanted '
+        '${want * o.outputScale}',
+  );
+  final seen = await _flutterRatio(id);
+  _check(
+    'view $id lays out at it',
+    seen != null && _near(seen, want * o.outputScale),
+    '$seen',
+  );
+  final reset = await IhsPlatform.resetPixelRatio(viewId: id);
+  _check(
+    'resetPixelRatio view $id',
+    reset != null &&
+        reset.pixelRatioSource == o.pixelRatioSource &&
+        _near(reset.pixelRatio, o.pixelRatio),
+    '${reset?.pixelRatio} (${reset?.pixelRatioSource})',
+  );
+  final back = await _flutterRatio(id);
+  _check(
+    'view $id back at its ratio',
+    back != null && _near(back, o.pixelRatio),
+    '$back',
+  );
 }
 
 void main() {

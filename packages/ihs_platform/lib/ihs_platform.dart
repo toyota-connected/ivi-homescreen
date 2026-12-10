@@ -249,8 +249,8 @@ class OutputInfo {
   /// A Wayland output's buffer scale; 1 elsewhere.
   final double outputScale;
 
-  /// `pixel_ratio` (the config), `reference_dpi` (the output's density) or
-  /// `default`.
+  /// `app` (set with [IhsPlatform.setPixelRatio]), `pixel_ratio` (the
+  /// config), `reference_dpi` (the output's density) or `default`.
   final String pixelRatioSource;
 }
 
@@ -285,6 +285,36 @@ class IhsPlatform {
   /// `unknown_view` when this engine has no such view.
   static Future<OutputInfo?> getOutput([int viewId = 0]) async {
     final m = await _call('getOutput', <String, Object?>{'viewId': viewId});
+    return m == null ? null : OutputInfo._(m);
+  }
+
+  /// The smallest and largest ratio [setPixelRatio] takes.
+  static const double minPixelRatio = 0.25;
+  static const double maxPixelRatio = 8.0;
+
+  /// Lay view [viewId] out at [ratio] logical pixels per physical pixel,
+  /// before a Wayland output's scale.  Overrides the config's `pixel_ratio`
+  /// and `reference_dpi` for that view alone, and lasts through mode changes
+  /// and hotplugs until [resetPixelRatio].  Returns the view's output at the
+  /// new ratio.  Throws [PlatformException] `bad_args` for a ratio outside
+  /// [minPixelRatio]..[maxPixelRatio], `unknown_view` when this engine has no
+  /// such view.
+  static Future<OutputInfo?> setPixelRatio(
+    double ratio, {
+    int viewId = 0,
+  }) async {
+    final m = await _call('setPixelRatio', <String, Object?>{
+      'viewId': viewId,
+      'ratio': ratio,
+    });
+    return m == null ? null : OutputInfo._(m);
+  }
+
+  /// Hand view [viewId]'s ratio back to the config.
+  static Future<OutputInfo?> resetPixelRatio({int viewId = 0}) async {
+    final m = await _call('resetPixelRatio', <String, Object?>{
+      'viewId': viewId,
+    });
     return m == null ? null : OutputInfo._(m);
   }
 
