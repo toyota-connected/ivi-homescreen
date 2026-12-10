@@ -56,8 +56,10 @@ struct OutputReport;
 //   setBacklight({viewId, level}) -> that view's output, at the new level
 //
 // An output's report carries backlight: {level, max, writable} when the view
-// has one: on the DRM backends, the one view on a panel connector (eDP, LVDS,
-// DSI, DPI), when /sys/class/backlight has a device. On Wayland the compositor
+// has one, on the DRM backends: the view on the connector a
+// /sys/class/backlight device's sysfs parent is, and, for a device that is no
+// connector's, the one view on a panel connector (eDP, LVDS, DSI, DPI). Of
+// several, firmware before platform before raw. On Wayland the compositor
 // owns the display, and no view has one. The level is read when the report
 // is sent, and left as the app set it when the shell exits. writable is false
 // once a setBacklight has been refused, until one succeeds.
@@ -95,11 +97,20 @@ class IhsPlatformHandler {
       const OutputReport& r,
       const std::optional<ihs::backlight::Level>& backlight = std::nullopt);
 
-  // The view the backlight belongs to: the one view on a panel connector,
-  // and only when the shell drives the display (@p drm). Public for tests.
+  // The one view on a panel connector, if there is one, and only when the
+  // shell drives the display (@p drm). A backlight that is no connector's
+  // goes to it. Public for tests.
   [[nodiscard]] static std::optional<int64_t> BacklightViewId(
       const std::vector<OutputReport>& reports,
       bool drm);
+
+  // The backlight of view @p view_id among @p devices: see
+  // ihs::backlight::ForOutput. Public for tests.
+  [[nodiscard]] static std::optional<ihs::backlight::Device> BacklightFor(
+      int64_t view_id,
+      const std::vector<OutputReport>& reports,
+      bool drm,
+      const std::vector<ihs::backlight::Device>& devices);
 
   // A setPixelRatio ratio: a finite number within the bounds. Public for
   // tests.

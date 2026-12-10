@@ -26,6 +26,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ihs::backlight {
 
@@ -34,6 +35,11 @@ struct Device {
   std::string path;  // <root>/<name>
   std::string type;  // "firmware" | "platform" | "raw" | as the kernel says
   uint32_t max = 0;  // max_brightness, > 0
+  // The DRM connector the device's sysfs parent is ("eDP-1" for
+  // .../drm/card0/card0-eDP-1), as a GPU driver's raw backlight has; empty
+  // for one that is not a connector's, as firmware (ACPI) and I2C panel
+  // backlights are.
+  std::string connector;
 };
 
 struct Level {
@@ -45,11 +51,26 @@ struct Level {
   bool writable = true;
 };
 
-// The backlight to use: devices with max_brightness > 0, by type firmware,
-// platform, raw, then any other, the order the kernel's ABI document gives,
-// and by name within a type. None is the normal case for an HDMI or DP
-// monitor.
+// The devices with max_brightness > 0. None is the normal case for an HDMI or
+// DP monitor.
+std::vector<Device> List(const std::string& root = "/sys/class/backlight");
+
+// The best of @p devices: by type firmware, platform, raw, then any other, the
+// order the kernel's ABI document gives, and by name within a type.
+std::optional<Device> Best(const std::vector<Device>& devices);
+
+// The best of List(@p root).
 std::optional<Device> Find(const std::string& root = "/sys/class/backlight");
+
+// The backlight of the output on connector @p output: the best of the devices
+// whose parent is that connector, and, when @p sole_panel (it is the one
+// output on a panel connector), of those that are no connector's. A device
+// that is another connector's is never it, so two panels each get their own.
+// Matched by connector name, not card: two cards with a backlit panel on the
+// same connector name get none on either.
+std::optional<Device> ForOutput(std::string_view output,
+                                bool sole_panel,
+                                const std::vector<Device>& devices);
 
 // actual_brightness when the driver has it, else brightness.
 std::optional<Level> Read(const Device& device);

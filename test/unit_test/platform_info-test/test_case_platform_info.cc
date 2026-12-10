@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <limits>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -354,6 +355,115 @@ TEST_F(BacklightTree, PicksByTypeThenName) {
   d = ihs::backlight::Find(root_.string());
   ASSERT_TRUE(d.has_value());
   EXPECT_EQ(d->name, "fw");
+}
+
+namespace {
+// A backlight whose sysfs parent is @p parent, a directory under root.
+void Linked(const std::filesystem::path& root,
+            const std::string& name,
+            const std::string& type,
+            const std::string& parent) {
+  std::filesystem::create_directories(root / "class" / name);
+  std::filesystem::create_directories(root / parent);
+  std::ofstream(root / "class" / name / "max_brightness") << "100\n";
+  std::ofstream(root / "class" / name / "type") << type << "\n";
+  std::filesystem::create_directory_symlink(root / parent,
+                                            root / "class" / name / "device");
+}
+
+ihs::backlight::Device Dev(const std::string& name,
+                           const std::string& type,
+                           const std::string& connector) {
+  ihs::backlight::Device d;
+  d.name = name;
+  d.path = "/sys/class/backlight/" + name;
+  d.type = type;
+  d.max = 100;
+  d.connector = connector;
+  return d;
+}
+}  // namespace
+
+// A GPU driver's backlight is its connector's; ACPI's, an I2C panel's and
+// one on the GPU itself are no connector's.
+TEST_F(BacklightTree, ReadsTheConnectorParent) {
+  Linked(root_, "intel_backlight", "raw",
+         "devices/pci0000:00/0000:00:02.0/drm/card0/card0-eDP-1");
+  Linked(root_, "acpi_video0", "firmware", "devices/LNXSYSTM:00/LNXVIDEO:00");
+  Linked(root_, "10-0045", "raw", "devices/platform/i2c/10-0045");
+  Linked(root_, "amdgpu_bl1", "raw",
+         "devices/pci0000:00/0000:03:00.0/drm/card1");
+  Linked(root_, "odd", "raw", "devices/x/notdrm/card0/card0-eDP-1");
+  auto list = ihs::backlight::List((root_ / "class").string());
+  std::sort(list.begin(), list.end(),
+            [](const auto& a, const auto& b) { return a.name < b.name; });
+  ASSERT_EQ(list.size(), 5U);
+  EXPECT_EQ(list[0].name, "10-0045");
+  EXPECT_EQ(list[0].connector, "");
+  EXPECT_EQ(list[1].connector, "");  // acpi_video0
+  EXPECT_EQ(list[2].connector, "");  // amdgpu_bl1
+  EXPECT_EQ(list[3].name, "intel_backlight");
+  EXPECT_EQ(list[3].connector, "eDP-1");
+  EXPECT_EQ(list[4].connector, "");  // odd: not under drm/
+}
+
+// Two panels each get the backlight that is their connector's, and neither
+// gets one that is no connector's.
+TEST(Backlight, TwoPanelsEachGetTheirOwn) {
+  const std::vector<ihs::backlight::Device> devices = {
+      Dev("intel_backlight", "raw", "eDP-1"),
+      Dev("card0-eDP-2-backlight", "raw", "eDP-2"),
+      Dev("acpi_video0", "firmware", "")};
+  auto a = ihs::backlight::ForOutput("eDP-1", false, devices);
+  auto b = ihs::backlight::ForOutput("eDP-2", false, devices);
+  ASSERT_TRUE(a.has_value());
+  ASSERT_TRUE(b.has_value());
+  EXPECT_EQ(a->name, "intel_backlight");
+  EXPECT_EQ(b->name, "card0-eDP-2-backlight");
+  EXPECT_FALSE(ihs::backlight::ForOutput("HDMI-A-1", false, devices));
+}
+
+// One panel: as before, firmware first, and a backlight with no connector
+// parent (the Pi's I2C one) is its.
+TEST(Backlight, OnePanelPrefersFirmware) {
+  EXPECT_EQ(ihs::backlight::ForOutput("eDP-1", true,
+                                      {Dev("intel_backlight", "raw", "eDP-1"),
+                                       Dev("acpi_video0", "firmware", "")})
+                ->name,
+            "acpi_video0");
+  EXPECT_EQ(
+      ihs::backlight::ForOutput("DSI-1", true, {Dev("10-0045", "raw", "")})
+          ->name,
+      "10-0045");
+}
+
+// Another connector's backlight is never this output's; two of the same
+// connector name (two cards) are neither's.
+TEST(Backlight, NeverAnotherConnectorsOrAnAmbiguousOne) {
+  EXPECT_FALSE(
+      ihs::backlight::ForOutput("eDP-1", true, {Dev("x", "raw", "eDP-2")}));
+  EXPECT_FALSE(ihs::backlight::ForOutput(
+      "eDP-1", true, {Dev("a", "raw", "eDP-1"), Dev("b", "raw", "eDP-1")}));
+  EXPECT_FALSE(ihs::backlight::ForOutput("", true, {Dev("x", "raw", "")}));
+}
+
+TEST(Backlight, ForAView) {
+  using H = IhsPlatformHandler;
+  const std::vector<ihs::backlight::Device> devices = {
+      Dev("bl1", "raw", "DSI-1"), Dev("bl2", "raw", "DSI-2"),
+      Dev("i2c", "raw", "")};
+  const std::vector<OutputReport> two = {On(0, "DSI-1"), On(1, "DSI-2"),
+                                         On(2, "HDMI-A-1")};
+  EXPECT_EQ(H::BacklightFor(0, two, true, devices)->name, "bl1");
+  EXPECT_EQ(H::BacklightFor(1, two, true, devices)->name, "bl2");
+  EXPECT_FALSE(H::BacklightFor(2, two, true, devices));
+  EXPECT_FALSE(H::BacklightFor(0, two, false, devices));
+  EXPECT_FALSE(H::BacklightFor(7, two, true, devices));
+  // The sole panel view gets the unlinked one.
+  EXPECT_EQ(H::BacklightFor(1, {On(0, "HDMI-A-2"), On(1, "DSI-2")}, true,
+                            {Dev("i2c", "raw", "")})
+                ->name,
+            "i2c");
 }
 
 TEST_F(BacklightTree, ReadsActualThenBrightness) {

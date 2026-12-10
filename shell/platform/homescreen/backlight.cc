@@ -76,9 +76,30 @@ int TypeRank(const std::string& type) {
   return 3;
 }
 
+// The connector @p device_link is, when it is a DRM connector's directory:
+// .../drm/cardN/cardN-<connector>.
+std::string ConnectorOf(const std::filesystem::path& device_link) {
+  std::error_code ec;
+  const auto dir = std::filesystem::canonical(device_link, ec);
+  if (ec) {
+    return {};
+  }
+  const std::string base = dir.filename().string();
+  const std::string card = dir.parent_path().filename().string();
+  if (card.size() < 5 || card.compare(0, 4, "card") != 0 ||
+      !std::all_of(card.begin() + 4, card.end(),
+                   [](const char c) { return c >= '0' && c <= '9'; }) ||
+      dir.parent_path().parent_path().filename() != "drm" ||
+      base.size() <= card.size() + 1 ||
+      base.compare(0, card.size() + 1, card + "-") != 0) {
+    return {};
+  }
+  return base.substr(card.size() + 1);
+}
+
 }  // namespace
 
-std::optional<Device> Find(const std::string& root) {
+std::vector<Device> List(const std::string& root) {
   std::error_code ec;
   std::vector<Device> found;
   for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
@@ -91,17 +112,47 @@ std::optional<Device> Find(const std::string& root) {
     }
     d.max = *max;
     d.type = ReadLine(d.path + "/type").value_or("");
+    d.connector = ConnectorOf(entry.path() / "device");
     found.push_back(std::move(d));
   }
-  if (found.empty()) {
+  return found;
+}
+
+std::optional<Device> Best(const std::vector<Device>& devices) {
+  if (devices.empty()) {
     return std::nullopt;
   }
-  return *std::min_element(found.begin(), found.end(),
+  return *std::min_element(devices.begin(), devices.end(),
                            [](const Device& a, const Device& b) {
                              const int ra = TypeRank(a.type);
                              const int rb = TypeRank(b.type);
                              return ra != rb ? ra < rb : a.name < b.name;
                            });
+}
+
+std::optional<Device> Find(const std::string& root) {
+  return Best(List(root));
+}
+
+std::optional<Device> ForOutput(const std::string_view output,
+                                const bool sole_panel,
+                                const std::vector<Device>& devices) {
+  std::vector<Device> candidates;
+  size_t linked = 0;
+  for (const auto& d : devices) {
+    if (!d.connector.empty() && d.connector == output) {
+      candidates.push_back(d);
+      ++linked;
+    } else if (d.connector.empty() && sole_panel) {
+      candidates.push_back(d);
+    }
+  }
+  // Two linked to one name: panels on two cards, and which is this one's
+  // needs the card.
+  if (output.empty() || linked > 1) {
+    return std::nullopt;
+  }
+  return Best(candidates);
 }
 
 std::optional<Level> Read(const Device& device) {
