@@ -89,12 +89,9 @@ std::optional<int64_t> ViewIdArg(const flutter::MethodCall<>& call) {
   return it->second.LongValue();
 }
 
-std::optional<OutputReport> ReportOf(const FlutterView* view,
+std::optional<OutputReport> ReportOf(const std::vector<OutputReport>& reports,
                                      const int64_t view_id) {
-  if (view == nullptr) {
-    return std::nullopt;
-  }
-  for (auto& r : view->OutputReports()) {
+  for (const auto& r : reports) {
     if (r.view_id == view_id) {
       return r;
     }
@@ -102,14 +99,13 @@ std::optional<OutputReport> ReportOf(const FlutterView* view,
   return std::nullopt;
 }
 
-EncodableList OutputList(const FlutterView* view) {
-  EncodableList list;
-  if (view != nullptr) {
-    for (const auto& r : view->OutputReports()) {
-      list.emplace_back(IhsPlatformHandler::OutputMap(r));
-    }
-  }
-  return list;
+std::vector<OutputReport> ReportsOf(const FlutterView* view) {
+  return view != nullptr ? view->OutputReports() : std::vector<OutputReport>{};
+}
+
+std::string UnknownView(const int64_t view_id) {
+  return "no view " + std::to_string(view_id) +
+         " with a display on this engine";
 }
 }  // namespace
 
@@ -136,18 +132,25 @@ IhsPlatformHandler::IhsPlatformHandler(flutter::BinaryMessenger* messenger,
             result->Error("bad_args", "viewId is not an integer");
             return;
           }
-          if (const auto r = ReportOf(view_, *view_id)) {
-            result->Success(EncodableValue(OutputMap(*r)));
+          const auto reports = ReportsOf(view_);
+          if (const auto r = ReportOf(reports, *view_id)) {
+            result->Success(EncodableValue(ReportMap(*r, reports)));
             return;
           }
-          result->Error("unknown_view", "no view " + std::to_string(*view_id) +
-                                            " with a display on this engine");
+          result->Error("unknown_view", UnknownView(*view_id));
         } else if (method == kMethodGetOutputs) {
-          result->Success(EncodableValue(OutputList(view_)));
+          const auto reports = ReportsOf(view_);
+          EncodableList list;
+          for (const auto& r : reports) {
+            list.emplace_back(ReportMap(r, reports));
+          }
+          result->Success(EncodableValue(std::move(list)));
         } else if (method == kMethodSetPixelRatio) {
           SetPixelRatio(call, std::move(result), /*reset=*/false);
         } else if (method == kMethodResetPixelRatio) {
           SetPixelRatio(call, std::move(result), /*reset=*/true);
+        } else if (method == kMethodSetBacklight) {
+          SetBacklight(call, std::move(result));
         } else if (method == kMethodResize) {
           Resize(call, std::move(result), /*reset=*/false);
         } else if (method == kMethodResetSize) {
@@ -204,8 +207,7 @@ void IhsPlatformHandler::Resize(const flutter::MethodCall<>& call,
       result->Success();
       return;
     case FlutterView::ResizeResult::kUnknownView:
-      result->Error("unknown_view", "no view " + std::to_string(*view_id) +
-                                        " with a display on this engine");
+      result->Error("unknown_view", UnknownView(*view_id));
       return;
     case FlutterView::ResizeResult::kNotSupported:
       result->Error("not_supported", "view " + std::to_string(*view_id) +
@@ -261,8 +263,7 @@ void IhsPlatformHandler::SetPixelRatio(
     case FlutterView::SetRatioResult::kDone:
       break;
     case FlutterView::SetRatioResult::kUnknownView:
-      result->Error("unknown_view", "no view " + std::to_string(*view_id) +
-                                        " with a display on this engine");
+      result->Error("unknown_view", UnknownView(*view_id));
       return;
     case FlutterView::SetRatioResult::kNotSupported:
       result->Error("not_supported", "this backend cannot set view " +
@@ -273,8 +274,9 @@ void IhsPlatformHandler::SetPixelRatio(
       result->Error("not_running", "the engine is not running");
       return;
   }
-  if (const auto r = ReportOf(view_, *view_id)) {
-    result->Success(EncodableValue(OutputMap(*r)));
+  const auto reports = ReportsOf(view_);
+  if (const auto r = ReportOf(reports, *view_id)) {
+    result->Success(EncodableValue(ReportMap(*r, reports)));
   } else {
     result->Success();
   }
@@ -369,7 +371,9 @@ EncodableMap IhsPlatformHandler::NetworkInfo() {
           {EncodableValue("dnsServers"), EncodableValue(std::move(dns))}};
 }
 
-EncodableMap IhsPlatformHandler::OutputMap(const OutputReport& r) {
+EncodableMap IhsPlatformHandler::OutputMap(
+    const OutputReport& r,
+    const std::optional<ihs::backlight::Level>& backlight) {
   EncodableMap m;
   m[EncodableValue("viewId")] = EncodableValue(r.view_id);
   PutString(m, "output", r.output);
@@ -392,14 +396,123 @@ EncodableMap IhsPlatformHandler::OutputMap(const OutputReport& r) {
   m[EncodableValue("pixelRatio")] = EncodableValue(r.pixel_ratio);
   m[EncodableValue("outputScale")] = EncodableValue(r.output_scale);
   PutString(m, "pixelRatioSource", r.pixel_ratio_source);
+  if (backlight.has_value()) {
+    m[EncodableValue("backlight")] = EncodableValue(EncodableMap{
+        {EncodableValue("level"),
+         EncodableValue(static_cast<int64_t>(backlight->level))},
+        {EncodableValue("max"),
+         EncodableValue(static_cast<int64_t>(backlight->max))},
+        {EncodableValue("writable"), EncodableValue(backlight->writable)}});
+  }
   return m;
+}
+
+std::optional<int64_t> IhsPlatformHandler::BacklightViewId(
+    const std::vector<OutputReport>& reports,
+    const bool drm) {
+  if (!drm) {
+    return std::nullopt;
+  }
+  std::optional<int64_t> view_id;
+  for (const auto& r : reports) {
+    if (ihs::backlight::IsPanelConnector(r.output)) {
+      if (view_id.has_value()) {
+        // Two panels: which backlight is whose needs the sysfs links the
+        // first version does not follow.
+        return std::nullopt;
+      }
+      view_id = r.view_id;
+    }
+  }
+  return view_id;
+}
+
+std::optional<ihs::backlight::Device> IhsPlatformHandler::BacklightOf(
+    const int64_t view_id,
+    const std::vector<OutputReport>& reports) const {
+  if (view_ == nullptr) {
+    return std::nullopt;
+  }
+  const std::string& key = backend::BackendRegistry::Instance().Active().key;
+  const bool drm = key.rfind("drm-", 0) == 0;
+  if (BacklightViewId(reports, drm) != view_id) {
+    return std::nullopt;
+  }
+  return ihs::backlight::Find();
+}
+
+std::optional<ihs::backlight::Level> IhsPlatformHandler::LevelOf(
+    const ihs::backlight::Device& device) const {
+  auto level = ihs::backlight::Read(device);
+  if (level.has_value() && backlight_setter_) {
+    level->writable = !backlight_setter_->Refused(device);
+  }
+  return level;
+}
+
+EncodableMap IhsPlatformHandler::ReportMap(
+    const OutputReport& r,
+    const std::vector<OutputReport>& reports) const {
+  std::optional<ihs::backlight::Level> level;
+  if (const auto device = BacklightOf(r.view_id, reports)) {
+    level = LevelOf(*device);
+  }
+  return OutputMap(r, level);
+}
+
+void IhsPlatformHandler::SetBacklight(
+    const flutter::MethodCall<>& call,
+    std::unique_ptr<flutter::MethodResult<>> result) {
+  const auto view_id = ViewIdArg(call);
+  if (!view_id.has_value()) {
+    result->Error("bad_args", "viewId is not an integer");
+    return;
+  }
+  std::optional<int64_t> level;
+  if (const auto* args = std::get_if<EncodableMap>(call.arguments())) {
+    const auto it = args->find(EncodableValue("level"));
+    if (it != args->end() && (std::holds_alternative<int32_t>(it->second) ||
+                              std::holds_alternative<int64_t>(it->second))) {
+      level = it->second.LongValue();
+    }
+  }
+  if (!level.has_value() || *level < 0) {
+    result->Error("bad_args", "level must be an integer from 0 to max");
+    return;
+  }
+  const auto reports = ReportsOf(view_);
+  const auto report = ReportOf(reports, *view_id);
+  if (!report.has_value()) {
+    result->Error("unknown_view", UnknownView(*view_id));
+    return;
+  }
+  const auto device = BacklightOf(*view_id, reports);
+  if (!device.has_value()) {
+    result->Error("not_supported", "view " + std::to_string(*view_id) +
+                                       " has no backlight the shell can set");
+    return;
+  }
+  if (*level > device->max) {
+    result->Error("bad_args",
+                  fmt::format("level must be from 0 to {}", device->max));
+    return;
+  }
+  if (!backlight_setter_) {
+    backlight_setter_ = std::make_unique<ihs::backlight::Setter>();
+  }
+  if (!backlight_setter_->Set(*device, static_cast<uint32_t>(*level))) {
+    result->Error("refused", "neither logind nor " + device->path +
+                                 "/brightness would take the level");
+    return;
+  }
+  result->Success(EncodableValue(OutputMap(*report, LevelOf(*device))));
 }
 
 void IhsPlatformHandler::OutputsChanged(
     const std::vector<OutputReport>& reports) const {
   EncodableList list;
   for (const auto& r : reports) {
-    list.emplace_back(OutputMap(r));
+    list.emplace_back(ReportMap(r, reports));
   }
   channel_->InvokeMethod(
       kEventOutputChanged,

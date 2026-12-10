@@ -17,18 +17,21 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <binary_messenger.h>
 #include <encodable_value.h>
 #include <method_channel.h>
 
+#include "platform/homescreen/backlight.h"
+
 class FlutterView;
 struct OutputReport;
 
 // The ihs/platform method channel (#991): what an app can learn from the
-// shell about the host it runs on. Registered on every engine; the
-// per-view display methods of #953 and the backlight of #956 join it later.
+// shell about the host it runs on, and the display each view is on (#953,
+// #956). Registered on every engine.
 //
 //   getSystemInfo  -> {os: {...}, shell: {...}}   fixed while the shell runs
 //   getMemoryInfo  -> {total, available, ...}     a snapshot, in bytes
@@ -50,6 +53,15 @@ struct OutputReport;
 // that size on its mode, clamped to it; a Wayland window resizes itself
 // unless it is fullscreen or maximized. Otherwise not_supported.
 //
+//   setBacklight({viewId, level}) -> that view's output, at the new level
+//
+// An output's report carries backlight: {level, max, writable} when the view
+// has one: on the DRM backends, the one view on a panel connector (eDP, LVDS,
+// DSI, DPI), when /sys/class/backlight has a device. On Wayland the compositor
+// owns the display, and no view has one. The level is read when the report
+// is sent, and left as the app set it when the shell exits. writable is false
+// once a setBacklight has been refused, until one succeeds.
+//
 // and sends outputChanged({outputs: [...]}) when what the engine is told about
 // a view's display changes: a mode, a hotplug, a pixel ratio.
 //
@@ -67,6 +79,7 @@ class IhsPlatformHandler {
   static constexpr char kMethodResize[] = "resize";
   static constexpr char kMethodResetSize[] = "resetSize";
   static constexpr int64_t kMaxExtent = 16384;
+  static constexpr char kMethodSetBacklight[] = "setBacklight";
   static constexpr char kEventOutputChanged[] = "outputChanged";
   static constexpr double kMinPixelRatio = 0.25;
   static constexpr double kMaxPixelRatio = 8.0;
@@ -78,7 +91,15 @@ class IhsPlatformHandler {
       const FlutterView* view);
   [[nodiscard]] static flutter::EncodableMap MemoryInfo();
   [[nodiscard]] static flutter::EncodableMap NetworkInfo();
-  [[nodiscard]] static flutter::EncodableMap OutputMap(const OutputReport& r);
+  [[nodiscard]] static flutter::EncodableMap OutputMap(
+      const OutputReport& r,
+      const std::optional<ihs::backlight::Level>& backlight = std::nullopt);
+
+  // The view the backlight belongs to: the one view on a panel connector,
+  // and only when the shell drives the display (@p drm). Public for tests.
+  [[nodiscard]] static std::optional<int64_t> BacklightViewId(
+      const std::vector<OutputReport>& reports,
+      bool drm);
 
   // A setPixelRatio ratio: a finite number within the bounds. Public for
   // tests.
@@ -88,6 +109,19 @@ class IhsPlatformHandler {
   void OutputsChanged(const std::vector<OutputReport>& reports) const;
 
  private:
+  // The backlight view @p view_id has, if any, given every view's report.
+  [[nodiscard]] std::optional<ihs::backlight::Device> BacklightOf(
+      int64_t view_id,
+      const std::vector<OutputReport>& reports) const;
+  // @p device's level, and whether its last set was refused.
+  [[nodiscard]] std::optional<ihs::backlight::Level> LevelOf(
+      const ihs::backlight::Device& device) const;
+  // OutputMap of @p r with its backlight.
+  [[nodiscard]] flutter::EncodableMap ReportMap(
+      const OutputReport& r,
+      const std::vector<OutputReport>& reports) const;
+  void SetBacklight(const flutter::MethodCall<>& call,
+                    std::unique_ptr<flutter::MethodResult<>> result);
   void Resize(const flutter::MethodCall<>& call,
               std::unique_ptr<flutter::MethodResult<>> result,
               bool reset) const;
@@ -98,4 +132,6 @@ class IhsPlatformHandler {
   std::unique_ptr<flutter::MethodChannel<>> channel_;
   // The view whose engine this channel serves. Null in headless mode.
   FlutterView* view_;
+  // Made on the first setBacklight. Platform thread.
+  std::unique_ptr<ihs::backlight::Setter> backlight_setter_;
 };

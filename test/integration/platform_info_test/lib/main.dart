@@ -142,7 +142,56 @@ Future<void> _run() async {
   } on PlatformException catch (e) {
     _check('size out of range', e.code == 'bad_args', e.code);
   }
+  for (final o in all ?? const <OutputInfo>[]) {
+    await _checkBacklight(o);
+  }
   _log('done');
+}
+
+// A view with a backlight: set it to half, check, then put it back.  A view
+// without one must say not_supported.
+Future<void> _checkBacklight(OutputInfo o) async {
+  final id = o.viewId;
+  final b = o.backlight;
+  if (b == null) {
+    _log('view $id has no backlight');
+    try {
+      await IhsPlatform.setBacklight(1, viewId: id);
+      _check('setBacklight view $id', false, 'no error');
+    } on PlatformException catch (e) {
+      _check('setBacklight view $id', e.code == 'not_supported', e.code);
+    }
+    return;
+  }
+  _log('view $id backlight ${b.level}/${b.max}');
+  final half = b.max ~/ 2 == 0 ? 1 : b.max ~/ 2;
+  final OutputInfo? set;
+  try {
+    set = await IhsPlatform.setBacklight(half, viewId: id);
+  } on PlatformException catch (e) {
+    _check('setBacklight view $id', false, '${e.code}: ${e.message}');
+    final after = await IhsPlatform.getOutput(id);
+    _check('backlight view $id not writable after refusal',
+        after?.backlight?.writable == false,
+        '${after?.backlight?.writable}');
+    return;
+  }
+  _check('setBacklight view $id', set?.backlight?.level == half,
+      '${set?.backlight?.level} want $half');
+  final read = await IhsPlatform.getOutput(id);
+  _check('backlight view $id read back', read?.backlight?.level == half,
+      '${read?.backlight?.level}');
+  _check('backlight view $id writable', read?.backlight?.writable == true,
+      '${read?.backlight?.writable}');
+  try {
+    await IhsPlatform.setBacklight(b.max + 1, viewId: id);
+    _check('backlight out of range', false, 'no error');
+  } on PlatformException catch (e) {
+    _check('backlight out of range', e.code == 'bad_args', e.code);
+  }
+  final back = await IhsPlatform.setBacklight(b.level, viewId: id);
+  _check('backlight view $id put back', back?.backlight?.level == b.level,
+      '${back?.backlight?.level} want ${b.level}');
 }
 
 // Flutter's own size for view [id], once a frame has gone by.
