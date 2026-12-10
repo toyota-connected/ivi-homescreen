@@ -3924,11 +3924,14 @@ TEST_F(DrmBackendVkms, AnEarlyFlipCompletionLeavesNoStaleLatch) {
   compositor_->UnregisterSurface(11);
 }
 
-// A window too tight for the composite widens. Each flip is judged against the
-// vblank its present waited for, which the next present used to clear on its
-// way in -- before that flip had landed -- so no flip was ever judged, the
-// window never moved, and a GL composite slower than it ran at 20 Hz for good.
-TEST_F(DrmBackendVkmsTightWindow, AWindowTooTightForTheCompositeWidens) {
+// A window too tight for the composite makes room for it. It used to widen
+// only after missed vblanks, which needed each flip judged against the vblank
+// its present waited for: the next present cleared that on its way in, before
+// the flip had landed, so no flip was ever judged, the window never moved, and
+// a GL composite slower than it ran at 20 Hz for good. Now the composite is
+// timed and the window allows for it before anything misses (#995); a miss
+// still widens the window underneath.
+TEST_F(DrmBackendVkmsTightWindow, AWindowTooTightForTheCompositeMakesRoom) {
   auto view = std::make_shared<FakePlatformView>(12);
   view->set_texture(tex_);
   compositor_->RegisterSurface(12, view);
@@ -3937,10 +3940,30 @@ TEST_F(DrmBackendVkmsTightWindow, AWindowTooTightForTheCompositeWidens) {
   for (int i = 0; i < 10; ++i) {
     ASSERT_TRUE(PresentPlatformView(12)) << "present " << i;
   }
-  EXPECT_GT(compositor_->RepaintWindowNsForTest(), base)
-      << "missed vblanks did not widen the window";
+  const uint64_t waited = compositor_->EffectiveRepaintWindowNsForTest();
+  EXPECT_TRUE(waited == 0 || waited > base)
+      << "the window the presents waited for (" << waited
+      << " ns) still leaves the composite no room";
+  EXPECT_GE(compositor_->RepaintWindowNsForTest(), base);
 
   compositor_->UnregisterSurface(12);
+}
+
+// A held present's composite is timed, so the window can leave room for it
+// rather than only widen after misses (#995).
+TEST_F(DrmBackendVkmsTightWindow, AHeldPresentsCompositeIsTimed) {
+  auto view = std::make_shared<FakePlatformView>(13);
+  view->set_texture(tex_);
+  compositor_->RegisterSurface(13, view);
+
+  EXPECT_EQ(compositor_->CompositeNsForTest(), 0U);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(PresentPlatformView(13)) << "present " << i;
+  }
+  EXPECT_GT(compositor_->CompositeNsForTest(), 0U)
+      << "no present was timed from its window to its commit";
+
+  compositor_->UnregisterSurface(13);
 }
 
 // The repaint window holds a present only for a frame with a platform view
