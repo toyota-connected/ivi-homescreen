@@ -46,7 +46,7 @@
 
 namespace {
 
-std::unique_ptr<homescreen::DrmSession> OpenSessionOrLog(bool no_seat) {
+std::shared_ptr<homescreen::DrmSession> OpenSessionOrLog(bool no_seat) {
   if (no_seat) {
     ihs::log::warn(
         "[DrmDisplay] --drm-no-seat: bypassing libseat — the backend opens "
@@ -55,7 +55,8 @@ std::unique_ptr<homescreen::DrmSession> OpenSessionOrLog(bool no_seat) {
         "responsible for ensuring nothing else holds the display.");
     return nullptr;
   }
-  auto session = homescreen::DrmSession::Open();
+  // Shared: every display in the process is one seat's session (#968).
+  auto session = homescreen::DrmSession::Shared();
   if (!session) {
     ihs::log::info(
         "[DrmDisplay] no libseat backend available — falling back to "
@@ -204,9 +205,16 @@ DrmDisplay::DrmDisplay(int32_t width,
         }
         return true;
       });
-      session_->AddPauseHandler([drm_seat]() { drm_seat->OnSessionPaused(); });
-      session_->AddResumeHandler(
-          [drm_seat](int /*fd*/) { drm_seat->OnSessionResumed(); });
+      session_handlers_.push_back(session_->AddPauseHandler(
+          [drm_seat]() { drm_seat->OnSessionPaused(); }));
+      // Once per resume: when this display's card comes back.
+      session_handlers_.push_back(session_->AddResumeHandler(
+          [drm_seat, path = device_path_](const std::string_view device,
+                                          int /*fd*/) {
+            if (homescreen::DrmSession::SameDevice(device, path)) {
+              drm_seat->OnSessionResumed();
+            }
+          }));
     }
   }
 }
@@ -278,6 +286,12 @@ DrmDisplay::DrmDisplay(AdoptFd,
 }
 
 DrmDisplay::~DrmDisplay() {
+  // The session can outlive this display: another one may share it.
+  if (session_) {
+    for (const auto id : session_handlers_) {
+      session_->RemoveHandler(id);
+    }
+  }
   // Detach the hotplug descriptor before anything else. The fd belongs to the
   // HotplugMonitor, so release() it -- closing it here would leave the monitor
   // holding a stale fd, and asio would close it a second time. Cancel first so

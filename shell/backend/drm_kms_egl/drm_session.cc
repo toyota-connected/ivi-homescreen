@@ -18,6 +18,8 @@
 #include "logging/logging.h"
 
 #include <poll.h>
+#include <sys/stat.h>
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -60,9 +62,12 @@ DrmSession::DrmSession(drm::session::Seat seat) : seat_(std::move(seat)) {
     std::vector<PauseFn> handlers;
     {
       std::lock_guard lk(lifecycle_mu_);
-      handlers = pause_handlers_;
+      for (const auto& [id, h] : pause_handlers_) {
+        handlers.push_back(h);
+      }
     }
     if (!handlers.empty()) {
+      const std::lock_guard running(dispatch_mu_);
       for (auto& h : handlers) {
         h();
       }
@@ -71,20 +76,20 @@ DrmSession::DrmSession(drm::session::Seat seat) : seat_(std::move(seat)) {
     ihs::log::warn(
         "[DrmSession] session preempted (VT switch-out) before lifecycle "
         "handlers installed — raising SIGTERM");
-    // raise() delivers to this thread; SIGTERM's handler is async-
-    // signal-safe and just flips the global `running` flag, which the
-    // main loop observes on its next iteration.
     raise(SIGTERM);
   });
   seat_.set_resume_callback([this](std::string_view path, int new_fd) {
     std::vector<ResumeFn> handlers;
     {
       std::lock_guard lk(lifecycle_mu_);
-      handlers = resume_handlers_;
+      for (const auto& [id, h] : resume_handlers_) {
+        handlers.push_back(h);
+      }
     }
     if (!handlers.empty()) {
+      const std::lock_guard running(dispatch_mu_);
       for (auto& h : handlers) {
-        h(new_fd);
+        h(path, new_fd);
       }
       return;
     }
@@ -92,22 +97,21 @@ DrmSession::DrmSession(drm::session::Seat seat) : seat_(std::move(seat)) {
         "[DrmSession] resume for {} (fd={}) ignored — no lifecycle handler",
         std::string(path), new_fd);
   });
-
-  // Open the DRM hotplug monitor unless explicitly gated off. Failure
-  // is non-fatal — the rest of the session works without hotplug, just
-  // without connector-change notifications.
   const char* hotplug_gate = std::getenv("IVI_DRM_HOTPLUG");
   if (hotplug_gate == nullptr || std::string_view(hotplug_gate) != "0") {
     if (auto hp = drm::display::HotplugMonitor::open()) {
       hotplug_.emplace(std::move(*hp));
       hotplug_->set_handler([this](const drm::display::HotplugEvent& e) {
-        HotplugHandler local;
+        std::vector<HotplugHandler> local;
         {
           std::lock_guard lk(hotplug_handler_mu_);
-          local = hotplug_handler_;
+          for (const auto& [id, h] : hotplug_handlers_) {
+            local.push_back(h);
+          }
         }
-        if (local) {
-          local(e);
+        const std::lock_guard running(dispatch_mu_);
+        for (auto& h : local) {
+          h(e);
         }
       });
     } else {
@@ -158,14 +162,64 @@ int DrmSession::SwitchSession(const int session_num) {
   return 0;
 }
 
-void DrmSession::AddPauseHandler(PauseFn on_pause) {
+DrmSession::HandlerId DrmSession::AddPauseHandler(PauseFn on_pause) {
+  const HandlerId id = next_handler_id_.fetch_add(1);
   std::lock_guard lk(lifecycle_mu_);
-  pause_handlers_.push_back(std::move(on_pause));
+  pause_handlers_.emplace_back(id, std::move(on_pause));
+  return id;
 }
 
-void DrmSession::AddResumeHandler(ResumeFn on_resume) {
+DrmSession::HandlerId DrmSession::AddResumeHandler(ResumeFn on_resume) {
+  const HandlerId id = next_handler_id_.fetch_add(1);
   std::lock_guard lk(lifecycle_mu_);
-  resume_handlers_.push_back(std::move(on_resume));
+  resume_handlers_.emplace_back(id, std::move(on_resume));
+  return id;
+}
+
+void DrmSession::RemoveHandler(const HandlerId id) {
+  const auto drop = [id](auto& list) {
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [id](const auto& e) { return e.first == id; }),
+               list.end());
+  };
+  {
+    std::lock_guard lk(lifecycle_mu_);
+    drop(pause_handlers_);
+    drop(resume_handlers_);
+  }
+  {
+    std::lock_guard lk(hotplug_handler_mu_);
+    drop(hotplug_handlers_);
+  }
+  // A handler snapshotted before the erase may still be running; wait it out,
+  // unless this is that handler, which holds the lock already.
+  if (std::this_thread::get_id() != thread_.get_id()) {
+    const std::lock_guard running(dispatch_mu_);
+  }
+}
+
+bool DrmSession::SameDevice(const std::string_view a,
+                            const std::string_view b) {
+  if (a == b) {
+    return true;
+  }
+  struct stat sa{};
+  struct stat sb{};
+  return ::stat(std::string(a).c_str(), &sa) == 0 &&
+         ::stat(std::string(b).c_str(), &sb) == 0 && S_ISCHR(sa.st_mode) &&
+         S_ISCHR(sb.st_mode) && sa.st_rdev == sb.st_rdev;
+}
+
+std::shared_ptr<DrmSession> DrmSession::Shared() {
+  static std::mutex mu;
+  static std::weak_ptr<DrmSession> shared;
+  const std::lock_guard lock(mu);
+  if (auto live = shared.lock()) {
+    return live;
+  }
+  std::shared_ptr<DrmSession> fresh = Open();
+  shared = fresh;
+  return fresh;
 }
 
 void DrmSession::DispatchLoop() {
@@ -262,9 +316,11 @@ void DrmSession::DispatchLoop() {
   }
 }
 
-void DrmSession::set_hotplug_handler(HotplugHandler handler) {
+DrmSession::HandlerId DrmSession::AddHotplugHandler(HotplugHandler handler) {
+  const HandlerId id = next_handler_id_.fetch_add(1);
   std::lock_guard lk(hotplug_handler_mu_);
-  hotplug_handler_ = std::move(handler);
+  hotplug_handlers_.emplace_back(id, std::move(handler));
+  return id;
 }
 
 }  // namespace homescreen
