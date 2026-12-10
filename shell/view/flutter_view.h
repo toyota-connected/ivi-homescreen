@@ -167,8 +167,10 @@ class FlutterView {
   // An output this view's engine drives as an additional view (a second
   // [[view.output]]) appeared or was reconfigured: let the backend re-pick its
   // mode and, when it moved, re-send that view's window metrics (#856). A no-op
-  // for any other output.
-  void OnAdditionalOutputChanged(std::string_view output_name) const;
+  // for any other output. @p device is the card the output is on, empty for
+  // the view's own.
+  void OnAdditionalOutputChanged(std::string_view output_name,
+                                 std::string_view device = {}) const;
 
   // Wayland: match [[view.output]] entries 2..N against the live wl_outputs
   // again after one came, went or changed. An entry whose output appeared

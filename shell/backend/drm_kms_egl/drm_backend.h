@@ -300,7 +300,8 @@ class DrmBackend : public Backend, public IFlipSink {
 
   // See Backend. Matches the connector by name on this backend's card.
   std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
-      std::string_view connector_name) override;
+      std::string_view connector_name,
+      std::string_view device) override;
   // The same for a mode already in hand (a test, or a runtime mode switch).
   std::optional<ViewOutputSpec> RequestAdditionalOutputMode(
       int64_t view_id,

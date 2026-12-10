@@ -2741,4 +2741,146 @@ TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {
   EXPECT_GT(second->PresentedFramesForTest(), before);
 }
 
+// A connected Virtual connector on a vkms card other than @p not_path, with
+// its first mode. Empty path when there is none.
+struct VkmsOther {
+  std::string path;
+  std::string connector;
+  uint32_t mode_w = 0;
+  uint32_t mode_h = 0;
+};
+
+VkmsOther FindOtherVkms(const std::string& not_path) {
+  for (int i = 0; i < 8; ++i) {
+    const std::string path = "/dev/dri/card" + std::to_string(i);
+    if (path == not_path) {
+      continue;
+    }
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+      continue;
+    }
+    drmVersionPtr v = drmGetVersion(fd);
+    const bool is_vkms =
+        v != nullptr && v->name != nullptr && std::string(v->name) == "vkms";
+    if (v != nullptr) {
+      drmFreeVersion(v);
+    }
+    VkmsOther out;
+    if (is_vkms) {
+      if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
+        for (int c = 0; c < res->count_connectors && out.path.empty(); ++c) {
+          drmModeConnector* conn = drmModeGetConnector(fd, res->connectors[c]);
+          if (conn == nullptr) {
+            continue;
+          }
+          if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0 &&
+              conn->connector_type == DRM_MODE_CONNECTOR_VIRTUAL) {
+            out.path = path;
+            out.connector =
+                "Virtual-" + std::to_string(conn->connector_type_id);
+            out.mode_w = conn->modes[0].hdisplay;
+            out.mode_h = conn->modes[0].vdisplay;
+          }
+          drmModeFreeConnector(conn);
+        }
+        drmModeFreeResources(res);
+      }
+    }
+    ::close(fd);
+    if (!out.path.empty()) {
+      return out;
+    }
+  }
+  return {};
+}
+
+// One engine across two cards (#968): the primary on the dual vkms card, an
+// additional output on another vkms card.
+class VulkanDrmVkmsCrossCard : public VulkanDrmVkmsDual {
+ protected:
+  void SetUp() override {
+    VulkanDrmVkmsDual::SetUp();
+    if (IsSkipped()) {
+      return;
+    }
+    other_ = FindOtherVkms(card_.path);
+    if (other_.path.empty()) {
+      GTEST_SKIP() << "no second vkms card with a connected output "
+                      "(modprobe vkms gives one; vkms_dual.sh up the other)";
+    }
+  }
+
+  VkmsOther other_;
+};
+
+TEST_F(VulkanDrmVkmsCrossCard, AnOutputOnAnotherCardHasThatCardsFd) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].view_id, 1);
+  EXPECT_EQ(views[0].width, other_.mode_w);
+  EXPECT_EQ(views[0].height, other_.mode_h);
+  EXPECT_EQ(views[0].output_name, other_.connector);
+  VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  EXPECT_NE(other->DrmFdForTest(), backend_->DrmFdForTest());
+  EXPECT_EQ(backend_->OtherCards(), std::vector<std::string>{other_.path});
+  // The primary's card still has its second CRTC free: the other card's
+  // output took none of this card's.
+  EXPECT_TRUE(backend_->AddOutput(card_.connectors[1], 2));
+  EXPECT_EQ(backend_->OtherCards().size(), 1u);
+}
+
+TEST_F(VulkanDrmVkmsCrossCard, EachCardPresentsItsViewAndReadsItsFlips) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+    ASSERT_TRUE(PresentView(1, other_.mode_w, other_.mode_h)) << i;
+  }
+  EXPECT_GE(backend_->PresentedFramesForTest(), 5u);
+  EXPECT_GE(other->PresentedFramesForTest(), 5u);
+  // Its flips arrive on its own card's fd, which the primary does not read.
+  for (int i = 0; i < 100 && other->LastFlipNsForTest() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_NE(other->LastFlipNsForTest(), 0u)
+      << "no flip event reached the output on the other card";
+}
+
+// A resume names its card: the other card's output comes back on that card's
+// alone, and the primary's card's on its own.
+TEST_F(VulkanDrmVkmsCrossCard, AResumeReachesOnlyTheOutputsOnItsCard) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_TRUE(PresentView(1, other_.mode_w, other_.mode_h));
+  backend_->OnSessionPaused();
+  EXPECT_TRUE(backend_->SessionPaused());
+  EXPECT_TRUE(other->SessionPaused());
+  backend_->OnSessionResumed(backend_->DrmFdForTest());
+  EXPECT_FALSE(backend_->SessionPaused());
+  EXPECT_TRUE(other->SessionPaused()) << "resumed on the other card's behalf";
+  backend_->OnSessionResumed(other_.path, other->DrmFdForTest());
+  EXPECT_FALSE(other->SessionPaused());
+  const uint64_t before = other->PresentedFramesForTest();
+  EXPECT_TRUE(PresentView(1, other_.mode_w, other_.mode_h));
+  EXPECT_GT(other->PresentedFramesForTest(), before);
+}
+
+// Connector names repeat across cards, so a reconfigure is matched by card
+// too: the other card's connector named without its card is not this
+// backend's.
+TEST_F(VulkanDrmVkmsCrossCard, AReconfigureIsMatchedByCard) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  EXPECT_FALSE(backend_->OnAdditionalOutputReconfigured(other_.connector, ""));
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(other_.connector, card_.path));
+  // Its own card, but nothing moved.
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(other_.connector, other_.path));
+}
+
 #endif  // BUILD_COMPOSITOR

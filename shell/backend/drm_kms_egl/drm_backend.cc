@@ -3043,7 +3043,11 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
 
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::OnAdditionalOutputReconfigured(
-    const std::string_view connector_name) {
+    const std::string_view connector_name,
+    const std::string_view device) {
+  if (!device.empty()) {
+    return std::nullopt;  // every output here is on this backend's card
+  }
   const auto it = std::find_if(
       extra_outputs_.begin(), extra_outputs_.end(),
       [&](const ExtraOutput& o) { return o.connector_name == connector_name; });
@@ -3123,8 +3127,8 @@ bool DrmBackend::AddOutput(const std::string& /*connector_name*/,
 }
 
 std::optional<DrmBackend::ViewOutputSpec>
-DrmBackend::OnAdditionalOutputReconfigured(
-    std::string_view /*connector_name*/) {
+DrmBackend::OnAdditionalOutputReconfigured(std::string_view /*connector_name*/,
+                                           std::string_view /*device*/) {
   return std::nullopt;
 }
 

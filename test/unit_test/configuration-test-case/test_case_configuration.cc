@@ -281,6 +281,26 @@ TEST(HomescreenConfigurationGetTomlConfig, OutputRotation) {
 }
 
 /****************************************************************
+Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_OutputDevice
+Use Case Name: Initialization
+Test Summary：An additional [[view.output]] can name the card it is on; unset
+or empty is the view's card.
+***************************************************************/
+TEST(HomescreenConfigurationGetTomlConfig, OutputDevice) {
+  Configuration::Config config{};
+  std::filesystem::path config_toml_path = kSourceRoot;
+  config_toml_path /= "files/GetTomlConfig_OutputDevice.toml";
+
+  Configuration::get_toml_config(config_toml_path.c_str(), config);
+
+  EXPECT_FALSE(config.view.output.drm_device.has_value());
+  ASSERT_EQ(2u, config.view.additional_outputs.size());
+  EXPECT_EQ("/dev/dri/card1",
+            config.view.additional_outputs[0].drm_device.value_or(""));
+  EXPECT_FALSE(config.view.additional_outputs[1].drm_device.has_value());
+}
+
+/****************************************************************
 Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_OutputSurfaceId
 Use Case Name: Initialization
 Test Summary：Each additional [[view.output]] may carry its window's ivi surface

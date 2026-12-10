@@ -448,7 +448,17 @@ bundle = '/path/to/bundle'
 - Only on the compositor path. Presenting through the root surface (Impeller
   without `compositor = 'planes'`, or `compositor = 'gl'`) has one view, and
   the other outputs are not added.
-- All the outputs are on one card. One engine across cards is not done yet.
+- An output on another card names it with `device`. That card is taken
+  through the seat session (or opened, with master, when there is no seat),
+  its scanout path is found by probing its planes, and it reads its own
+  flips. A VT switch resumes each card's outputs on that card, and its
+  connector changes are followed as the primary card's are.
+
+  ```toml
+    [[view.output]]
+    name = 'DSI-2'
+    device = '/dev/dri/card1'
+  ```
 
 ### Env vars
 

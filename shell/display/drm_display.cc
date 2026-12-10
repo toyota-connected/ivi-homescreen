@@ -168,6 +168,32 @@ bool VerifyForegroundVt(const std::string& drm_device) {
 
 }  // namespace
 
+// Forwards one other card's changes, with its path, to other_card_fn_.
+struct DrmDisplay::OtherCard final : homescreen::IOutputListener {
+  OtherCard(DrmDisplay* display, std::string path)
+      : display(display), path(std::move(path)), provider(this->path) {}
+
+  void OnOutputAdded(const homescreen::OutputInfo& output) override {
+    Report(homescreen::OutputEvent::kAdded, output);
+  }
+  void OnOutputRemoved(const homescreen::OutputInfo& output) override {
+    Report(homescreen::OutputEvent::kRemoved, output);
+  }
+  void OnOutputChanged(const homescreen::OutputInfo& output) override {
+    Report(homescreen::OutputEvent::kChanged, output);
+  }
+  void Report(const homescreen::OutputEvent event,
+              const homescreen::OutputInfo& output) const {
+    if (display->other_card_fn_) {
+      display->other_card_fn_(path, event, output);
+    }
+  }
+
+  DrmDisplay* display;
+  std::string path;
+  homescreen::DrmOutputProvider provider;
+};
+
 DrmDisplay::DrmDisplay(int32_t width,
                        int32_t height,
                        double refresh_rate_hz,
@@ -575,6 +601,26 @@ void DrmDisplay::SetEventLoop(asio::io_context& ioc) {
   ihs::log::debug("[DrmDisplay] connector hotplug wired to the App reactor");
 }
 
+void DrmDisplay::WatchOtherCard(const std::string& device_path) {
+  if (homescreen::DrmSession::SameDevice(device_path, device_path_)) {
+    return;
+  }
+  for (const auto& card : other_cards_) {
+    if (homescreen::DrmSession::SameDevice(device_path, card->path)) {
+      return;
+    }
+  }
+  auto card = std::make_unique<OtherCard>(this, device_path);
+  // Seeds the baseline, so the first rescan reports changes from here on.
+  card->provider.SetOutputListener(card.get());
+  ihs::log::debug("[DrmDisplay] watching connectors on {} too", device_path);
+  other_cards_.push_back(std::move(card));
+}
+
+void DrmDisplay::SetOtherCardListener(OtherCardFn fn) {
+  other_card_fn_ = std::move(fn);
+}
+
 void DrmDisplay::ArmHotplugWait() {
   if (!hotplug_fd_.has_value()) {
     return;
@@ -594,6 +640,9 @@ void DrmDisplay::ArmHotplugWait() {
         }
         if (hotplug_pending_) {
           output_provider_.RescanAndNotify();
+          for (const auto& card : other_cards_) {
+            card->provider.RescanAndNotify();
+          }
         }
         ArmHotplugWait();
       });

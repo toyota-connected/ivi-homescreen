@@ -117,6 +117,7 @@ META = {
     # [view.output] — pin the view to a physical output
     "output.name": ("(primary)", "e.g. DP-1, HDMI-A-1", "all", "Pin the view to this output by name (fills both the wl_output and DRM connector match)."),
     "output.wl_name": ("(none)", "e.g. DP-1", "wayland", "Wayland: match this wl_output name (overrides output.name)."),
+    "output.device": ("(the view's card)", "/dev/dri/cardN or /dev/dri/by-path/<path>-card", "drm", "Card of an additional [[view.output]] (entries 2..N) on a card other than the view's. drm-kms-vulkan only; drm-kms-egl refuses it."),
     "output.drm_connector": ("(none)", "e.g. HDMI-A-1", "drm", "DRM: match this connector name (overrides output.name)."),
     "output.serial": ("(none)", "EDID serial", "drm", "DRM: refine the match to this EDID serial when it is unique."),
     "output.index": ("(none)", "int", "all", "Deprecated: match the Nth connected output (prefer a name)."),

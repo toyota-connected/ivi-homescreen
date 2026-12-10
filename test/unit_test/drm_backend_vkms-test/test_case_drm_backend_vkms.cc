@@ -1804,10 +1804,13 @@ TEST_P(DrmBackendVkmsDual, PauseAndResumeReachTheSecondary) {
 // A reconfigure naming a connector that is not an additional output, or one
 // whose mode did not move, changes nothing.
 TEST_P(DrmBackendVkmsDual, AReconfigureWithNothingToAdoptIsIgnored) {
-  EXPECT_FALSE(backend_->OnAdditionalOutputReconfigured("no-such-connector"));
-  EXPECT_FALSE(backend_->OnAdditionalOutputReconfigured(card_.connectors[0]))
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured("no-such-connector", ""));
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(card_.connectors[0], ""))
       << "the primary is not an additional output";
-  EXPECT_FALSE(backend_->OnAdditionalOutputReconfigured(card_.connectors[1]))
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(card_.connectors[1], ""))
       << "the secondary's mode did not change";
   EXPECT_FALSE(backend_->RequestAdditionalOutputMode(
       1, secondary_->OutputForTest().mode()));
