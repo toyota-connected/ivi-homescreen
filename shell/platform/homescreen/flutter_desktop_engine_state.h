@@ -14,6 +14,7 @@
 #include "flutter_desktop_plugin_registrar.h"
 #include "flutter_desktop_texture_registrar.h"
 #include "flutter_desktop_view_controller_state.h"
+#include "platform/homescreen/ihs_platform_handler.h"
 #include "platform/homescreen/logging_handler.h"
 #include "platform/homescreen/mouse_cursor_handler.h"
 #include "platform/homescreen/platform_handler.h"
@@ -74,6 +75,8 @@ struct FlutterDesktopEngineState {
 
   // Handler for the flutter/platform channel.
   std::unique_ptr<PlatformHandler> platform_handler{};
+  // ihs/platform: system, memory and network info (#991).
+  std::unique_ptr<IhsPlatformHandler> ihs_platform_handler{};
 
   // Owns platform-view id->instance lifecycle + the view-type factory table.
   // Declared before the handler so it outlives the handler that adapts to it,
