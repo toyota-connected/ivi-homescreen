@@ -684,6 +684,8 @@ class DrmBackend : public Backend, public IFlipSink {
 
   DrmConfig cfg_;
   homescreen::DrmSession* session_ = nullptr;
+  // What this backend installed on session_, removed when it goes.
+  std::vector<uint64_t> session_handlers_;
   // Device-context (non-owning). Used for cross-view plane reservation on the
   // shared card.
   DrmDisplay* drm_display_ = nullptr;

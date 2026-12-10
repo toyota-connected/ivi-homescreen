@@ -22,7 +22,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "input/wake_event_fd.h"
@@ -63,6 +65,12 @@ class DrmSession {
  public:
   static std::unique_ptr<DrmSession> Open();
 
+  // The process's session, opened on first use and shared by every display
+  // after it (#968): a seat has one session controller, and a second
+  // libseat client in one process is refused or never activated. Null when
+  // Open() would be. Released when the last holder lets go.
+  static std::shared_ptr<DrmSession> Shared();
+
   ~DrmSession();
 
   DrmSession(const DrmSession&) = delete;
@@ -97,10 +105,26 @@ class DrmSession {
   // work (set atomics, post to another thread). The fd passed to
   // resume handlers is the same fd as the initial TakeDevice
   // (preserve-fd contract).
+  //
+  // A session can hold several cards. Pause is the seat's, once; resume
+  // comes once per device taken, with that device's path, so a handler acts
+  // on the one it uses.
+  //
+  // Each Add returns an id for RemoveHandler, which a holder calls before it
+  // goes: the session can outlive it.
+  using HandlerId = uint64_t;
   using PauseFn = std::function<void()>;
-  using ResumeFn = std::function<void(int fd)>;
-  void AddPauseHandler(PauseFn on_pause);
-  void AddResumeHandler(ResumeFn on_resume);
+  using ResumeFn = std::function<void(std::string_view path, int fd)>;
+  HandlerId AddPauseHandler(PauseFn on_pause);
+  HandlerId AddResumeHandler(ResumeFn on_resume);
+  // Removes the handler with @p id, whatever kind it is. Once this returns
+  // the handler is not running and will not run again, unless this is called
+  // from inside a handler, on the dispatch thread.
+  void RemoveHandler(HandlerId id);
+
+  // Whether @p a and @p b name the same device node: the same path, or two
+  // paths to one character device (a by-path link and the card node).
+  [[nodiscard]] static bool SameDevice(std::string_view a, std::string_view b);
 
   // Install or replace a handler invoked on every DRM hotplug uevent
   // (connector plug/unplug). Fires on the dispatch thread, so the
@@ -108,7 +132,7 @@ class DrmSession {
   // No-op if the underlying HotplugMonitor failed to open or was
   // disabled via IVI_DRM_HOTPLUG=0.
   using HotplugHandler = std::function<void(const drm::display::HotplugEvent&)>;
-  void set_hotplug_handler(HotplugHandler handler);
+  HandlerId AddHotplugHandler(HotplugHandler handler);
 
  private:
   explicit DrmSession(drm::session::Seat seat);
@@ -117,15 +141,18 @@ class DrmSession {
   drm::session::Seat seat_;
   std::optional<drm::display::HotplugMonitor> hotplug_;
   std::mutex hotplug_handler_mu_;
-  HotplugHandler hotplug_handler_;
+  std::vector<std::pair<HandlerId, HotplugHandler>> hotplug_handlers_;
   // Lifecycle handler lists + their mutex. Guards installation racing
   // with the dispatch thread reading them inside the libseat trampoline.
   // The dispatch loop snapshots the lists under the mutex before
   // invoking, so handlers run lock-free (they may themselves call back
   // into DrmSession without re-entering this mutex).
   std::mutex lifecycle_mu_;
-  std::vector<PauseFn> pause_handlers_;
-  std::vector<ResumeFn> resume_handlers_;
+  std::vector<std::pair<HandlerId, PauseFn>> pause_handlers_;
+  std::vector<std::pair<HandlerId, ResumeFn>> resume_handlers_;
+  std::atomic<HandlerId> next_handler_id_{1};
+  // Held while handlers run, so RemoveHandler can wait out one in flight.
+  std::mutex dispatch_mu_;
   std::thread thread_;
   std::atomic<bool> stop_{false};
   // Breaks the dispatch loop out of its indefinite poll at teardown. Without

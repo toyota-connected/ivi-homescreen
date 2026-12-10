@@ -371,7 +371,9 @@ class DrmDisplay final : public IDisplay {
   // Seat session must outlive seat_ (DrmSeat's libinput_opener captures
   // into the session's internal state). Declare it first so it's
   // destroyed last.
-  std::unique_ptr<homescreen::DrmSession> session_;
+  std::shared_ptr<homescreen::DrmSession> session_;
+  // What this display installed on session_, removed when it goes.
+  std::vector<uint64_t> session_handlers_;
 
   // Input source. Defaults to a libinput-backed DrmSeat; the polymorphism
   // is there so a Wayland-client + DRM-rendering configuration can swap in

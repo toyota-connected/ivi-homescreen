@@ -528,6 +528,12 @@ VulkanDrmBackend::VulkanDrmBackend(std::string drm_device,
 }
 
 VulkanDrmBackend::~VulkanDrmBackend() {
+  // First: the session can outlive this backend, and its handlers call in.
+  if (session_ != nullptr) {
+    for (const auto id : session_handlers_) {
+      session_->RemoveHandler(id);
+    }
+  }
   VulkanDrmBackend* self = this;
   s_active_.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
   // Cadence profile summary (no-op unless IVI_PROFILE / IVI_DRMVK_PROFILE ran).
@@ -639,15 +645,23 @@ std::shared_ptr<VulkanDrmBackend> VulkanDrmBackend::FinishCreate(
   // backend does. DrmSeat installs its own pair for libinput separately.
   if (backend->session_ != nullptr) {
     VulkanDrmBackend* raw = backend.get();
-    backend->session_->AddPauseHandler([raw]() { raw->OnSessionPaused(); });
-    backend->session_->AddResumeHandler(
-        [raw](int new_fd) { raw->OnSessionResumed(new_fd); });
+    auto& ids = backend->session_handlers_;
+    ids.push_back(backend->session_->AddPauseHandler(
+        [raw]() { raw->OnSessionPaused(); }));
+    // The session can hold other cards (#968): resume on this one's.
+    ids.push_back(backend->session_->AddResumeHandler(
+        [raw, path = backend->drm_device_](const std::string_view device,
+                                           const int new_fd) {
+          if (homescreen::DrmSession::SameDevice(device, path)) {
+            raw->OnSessionResumed(new_fd);
+          }
+        }));
     // Log every connector uevent, as the EGL tier does, so a field trace
     // shows when a display changed under us. Nothing is acted on here: a
     // reconfigure reaches OnOutputReconfigured through the output provider,
     // and that compares the connector's mode with the one being driven (#765).
     const uint32_t our_connector = backend->scanout_connector_id_;
-    backend->session_->set_hotplug_handler(
+    ids.push_back(backend->session_->AddHotplugHandler(
         [our_connector](const drm::display::HotplugEvent& e) {
           const std::string id_str = e.connector_id
                                          ? std::to_string(*e.connector_id)
@@ -657,7 +671,7 @@ std::shared_ptr<VulkanDrmBackend> VulkanDrmBackend::FinishCreate(
               "[VulkanDrmBackend] hotplug: devnode={} connector_id={}{}",
               e.devnode.empty() ? std::string_view{"<unknown>"} : e.devnode,
               id_str, ours ? " (active connector)" : "");
-        });
+        }));
   }
   // Built here rather than when the task runner arrives, so it is never null on
   // a live backend -- a null one would make every tick a silent no-op, which a

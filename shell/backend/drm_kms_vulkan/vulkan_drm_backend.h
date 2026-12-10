@@ -673,7 +673,9 @@ class VulkanDrmBackend final : public Backend {
   bool enable_validation_ = false;
   // Reused by the session/vsync glue in a later change; held now so Create()'s
   // signature and the FlutterView wiring are stable.
-  [[maybe_unused]] homescreen::DrmSession* session_ = nullptr;  // not owned
+  homescreen::DrmSession* session_ = nullptr;  // not owned
+  // What this backend installed on session_, removed when it goes.
+  std::vector<uint64_t> session_handlers_;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

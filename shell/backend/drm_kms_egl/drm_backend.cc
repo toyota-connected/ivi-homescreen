@@ -207,7 +207,7 @@ std::unique_ptr<DrmBackend> DrmBackend::Create(const DrmConfig& cfg,
   // uevent so field traces show display changes. No state mutation yet.
   if (session != nullptr) {
     const uint32_t our_connector = backend->connector_id_;
-    session->set_hotplug_handler(
+    backend->session_handlers_.push_back(session->AddHotplugHandler(
         [our_connector](const drm::display::HotplugEvent& e) {
           const std::string id_str = e.connector_id
                                          ? std::to_string(*e.connector_id)
@@ -217,7 +217,7 @@ std::unique_ptr<DrmBackend> DrmBackend::Create(const DrmConfig& cfg,
               "[DrmBackend] hotplug: devnode={} connector_id={}{}",
               e.devnode.empty() ? std::string_view{"<unknown>"} : e.devnode,
               id_str, ours ? " (active connector)" : "");
-        });
+        }));
   }
 
   // Resolve tristate knobs now — InitDrm has the CRTC selected and the
@@ -354,9 +354,16 @@ std::unique_ptr<DrmBackend> DrmBackend::Create(const DrmConfig& cfg,
   // DrmSeat installs its own pair separately (libinput suspend/resume).
   if (session != nullptr) {
     DrmBackend* raw = backend.get();
-    session->AddPauseHandler([raw]() { raw->OnSessionPaused(); });
-    session->AddResumeHandler(
-        [raw](int new_fd) { raw->OnSessionResumed(new_fd); });
+    backend->session_handlers_.push_back(
+        session->AddPauseHandler([raw]() { raw->OnSessionPaused(); }));
+    // The session can hold other cards (#968): resume on this one's.
+    backend->session_handlers_.push_back(session->AddResumeHandler(
+        [raw, path = cfg.drm_device](const std::string_view device,
+                                     const int new_fd) {
+          if (homescreen::DrmSession::SameDevice(device, path)) {
+            raw->OnSessionResumed(new_fd);
+          }
+        }));
   }
 
   return backend;
@@ -437,6 +444,12 @@ homescreen::ICursorPositionSink* DrmBackend::gl_cursor() const {
 }
 
 DrmBackend::~DrmBackend() {
+  // First: the session can outlive this backend, and its handlers call in.
+  if (session_ != nullptr) {
+    for (const auto id : session_handlers_) {
+      session_->RemoveHandler(id);
+    }
+  }
   // The vsync provider's session summary (IVI_VSYNC_PROFILE) is logged from
   // vsync_.Stop() in StopVsyncMonitor, which FlutterView calls before the
   // engine destructs.
