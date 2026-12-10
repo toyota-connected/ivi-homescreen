@@ -151,6 +151,7 @@ shell/backend/
 ├── wayland_egl/           # Wayland client + EGL backend     (see wayland_egl/README.md)
 ├── wayland_vulkan/        # Wayland client + Vulkan backend  (see wayland_vulkan/README.md)
 ├── wayland_leased_drm/    # drm-lease-v1 client (leased tiers) (see wayland_leased_drm/README.md)
+├── drm_lease_manager/     # AGL DRM lease manager client (see drm_lease_manager/README.md)
 └── hud/                   # Compositor debug HUD overlay      (Dear ImGui)
 ```
 
@@ -225,6 +226,7 @@ Options are declared in [`cmake/options.cmake`](../../cmake/options.cmake):
 | Leased DRM (EGL renderer) | `-DBUILD_BACKEND_WAYLAND_LEASED_DRM=ON -DBUILD_BACKEND_DRM_KMS_EGL=ON` | `drm-kms-egl`, `wayland-leased-drm-egl` |
 | Leased DRM (Vulkan renderer) | `-DBUILD_BACKEND_WAYLAND_LEASED_DRM=ON -DBUILD_BACKEND_DRM_KMS_VULKAN=ON` | `drm-kms-vulkan`, `wayland-leased-drm-vulkan` |
 | Leased DRM (software) | `-DBUILD_BACKEND_WAYLAND_LEASED_DRM=ON -DBUILD_BACKEND_SOFTWARE=ON -DBUILD_SOFTWARE_SINK_DRM=ON` | `software`, `wayland-leased-drm-software` |
+| DRM lease manager | `-DBUILD_BACKEND_DRM_LEASE_MANAGER=ON` plus any of the three renderer stacks above | `drm-lease-manager-egl`, `-vulkan`, `-software` |
 
 Multiple backends may be enabled together; each adds its key, and
 `ResolveKeyForConfig` picks between them per view.
@@ -240,10 +242,10 @@ compiled in). Selection precedence, per view:
    (CLI) — the primary path.
 2. If only one backend is compiled in, that backend (with a warning if a
    different one was explicitly requested).
-3. The **leased** family (`wayland-leased-drm[-egl|-vulkan|-software]`) —
-   resolved before any fallback; the bare name `wayland-leased-drm` picks the
-   first available tier (vulkan → egl → software) and never falls back to an
-   unleased backend.
+3. The **leased** families (`wayland-leased-drm[-egl|-vulkan|-software]`,
+   `drm-lease-manager[-egl|-vulkan|-software]`) — resolved before any
+   fallback; a bare family name picks its first available tier (vulkan → egl
+   → software) and never falls back to an unleased backend.
 4. Otherwise an environment heuristic: a live Wayland session
    (`WAYLAND_DISPLAY` set **and** the socket exists) selects a `wayland-*`
    backend; otherwise KMS-direct (`drm-kms-*`) then `software`. The legacy
@@ -298,6 +300,7 @@ configuration surface and layering order.
   - [`wayland_egl/README.md`](wayland_egl/README.md)
   - [`wayland_vulkan/README.md`](wayland_vulkan/README.md)
   - [`wayland_leased_drm/README.md`](wayland_leased_drm/README.md)
+  - [`drm_lease_manager/README.md`](drm_lease_manager/README.md)
   - [`drm_kms_egl/README.md`](drm_kms_egl/README.md)
   - [`drm_kms_vulkan/README.md`](drm_kms_vulkan/README.md)
   - [`headless_egl/README.md`](headless_egl/README.md)

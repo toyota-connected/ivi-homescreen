@@ -295,6 +295,9 @@ if (BUILD_BACKEND_WAYLAND_LEASED_DRM)
         add_subdirectory(leased_drm_vkms-test)
     endif ()
 endif ()
+if (BUILD_BACKEND_DRM_LEASE_MANAGER)
+    add_subdirectory(dlm_lease-test)
+endif ()
 # The GL-composited platform-view release path, driven through a real
 # DrmCompositor on a vkms card. Needs the DRM-EGL backend (for DrmBackend) and
 # the compositor (for DrmCompositor); skips itself when no vkms card is loaded,

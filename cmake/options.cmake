@@ -121,6 +121,9 @@ option(BUILD_COMPOSITOR_DMABUF_EXPORT
 # DRM
 #
 option(BUILD_BACKEND_WAYLAND_LEASED_DRM "Build Wayland Leased DRM backend" OFF)
+option(BUILD_BACKEND_DRM_LEASE_MANAGER
+        "Build the drm-lease-manager backend: a lease from the AGL DRM lease manager (needs libdlmclient)"
+        OFF)
 option(BUILD_BACKEND_DRM_KMS_EGL
         "Build DRM/KMS EGL backend (mutually exclusive with EGL and Vulkan backends)"
         OFF)
@@ -578,6 +581,33 @@ endif ()
 message(STATUS "Wayland (surface) ...... ${IVI_WAYLAND_SURFACE_BACKENDS}")
 message(STATUS "Wayland (any conn.) .... ${IVI_WAYLAND_ANY}")
 message(STATUS "Leased DRM tiers ....... egl=${IVI_LEASED_DRM_EGL} vulkan=${IVI_LEASED_DRM_VULKAN} software=${IVI_LEASED_DRM_SOFTWARE}")
+
+# Per-tier availability for the drm-lease-manager registry keys (#1002): the
+# same renderer stacks as wayland-leased-drm, with the lease from the AGL DRM
+# lease manager instead of a Wayland compositor.
+set(IVI_DLM_EGL FALSE)
+set(IVI_DLM_VULKAN FALSE)
+set(IVI_DLM_SOFTWARE FALSE)
+if (BUILD_BACKEND_DRM_LEASE_MANAGER)
+    if (BUILD_BACKEND_DRM_KMS_EGL)
+        set(IVI_DLM_EGL TRUE)
+    endif ()
+    if (BUILD_BACKEND_DRM_KMS_VULKAN)
+        set(IVI_DLM_VULKAN TRUE)
+    endif ()
+    if (BUILD_BACKEND_SOFTWARE AND BUILD_SOFTWARE_SINK_DRM)
+        set(IVI_DLM_SOFTWARE TRUE)
+    endif ()
+    if (NOT IVI_DLM_EGL AND NOT IVI_DLM_VULKAN AND NOT IVI_DLM_SOFTWARE)
+        message(FATAL_ERROR
+                "BUILD_BACKEND_DRM_LEASE_MANAGER=ON but no renderer tier is "
+                "available. Enable one of: BUILD_BACKEND_DRM_KMS_EGL "
+                "(drm-lease-manager-egl), BUILD_BACKEND_DRM_KMS_VULKAN "
+                "(drm-lease-manager-vulkan), or BUILD_BACKEND_SOFTWARE + "
+                "BUILD_SOFTWARE_SINK_DRM (drm-lease-manager-software).")
+    endif ()
+endif ()
+message(STATUS "drm-lease-manager tiers  egl=${IVI_DLM_EGL} vulkan=${IVI_DLM_VULKAN} software=${IVI_DLM_SOFTWARE}")
 
 #
 # OSGi multi-bundle framework

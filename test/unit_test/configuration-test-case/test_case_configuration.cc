@@ -399,3 +399,56 @@ TEST(HomescreenConfigurationParseConfig, LayeredMerge) {
   EXPECT_EQ(3, v.view.activation_area_width);
   EXPECT_EQ(4, v.view.activation_area_height);
 }
+
+/****************************************************************
+Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_Lease
+Use Case Name: Initialization
+Test Summary：[view.backend.lease] is read, including the lease name the
+drm-lease-manager backend asks the AGL DRM lease manager for (#1002).
+***************************************************************/
+TEST(HomescreenConfigurationGetTomlConfig, Lease) {
+  Configuration::Config config{};
+  std::filesystem::path config_toml_path = kSourceRoot;
+  config_toml_path /= "files/GetTomlConfig_Lease.toml";
+
+  Configuration::get_toml_config(config_toml_path.c_str(), config);
+
+  EXPECT_EQ("drm-lease-manager", config.view.backend.value_or(""));
+  EXPECT_EQ("card0-HDMI-A-1", config.view.lease_name.value_or(""));
+  EXPECT_EQ("HDMI-A-1", config.view.lease_connector.value_or(""));
+  EXPECT_EQ("gate", config.view.lease_on_revoke.value_or(""));
+  EXPECT_EQ("off", config.view.lease_input.value_or(""));
+}
+
+/****************************************************************
+Test Case Name.Test Name： HomescreenConfigurationParseArgcArgv_LeaseFlags
+Use Case Name: Initialization
+Test Summary：--lease-* flags reach the bundle's config; they were parsed and
+then dropped before #1002.
+***************************************************************/
+TEST(HomescreenConfigurationParseArgcArgv, LeaseFlags) {
+  constexpr int argc = 11;
+  const char* argv[argc] = {"homescreen",
+                            "-b",
+                            kSourceRoot,
+                            "--backend=drm-lease-manager-vulkan",
+                            "--lease-name=card2-Virtual-2",
+                            "--lease-connector=Virtual-2",
+                            "--lease-on-revoke=gate",
+                            "--lease-input=on",
+                            "--lease-device=1",
+                            "--lease-timeout-ms",
+                            "1234"};
+  char** argv_p = reinterpret_cast<char**>(&argv);
+
+  const auto configs = Configuration::ParseArgcArgv(argc, argv_p);
+  ASSERT_FALSE(configs.empty());
+  const auto& view = configs.back().view;
+  EXPECT_EQ("drm-lease-manager-vulkan", view.backend.value_or(""));
+  EXPECT_EQ("card2-Virtual-2", view.lease_name.value_or(""));
+  EXPECT_EQ("Virtual-2", view.lease_connector.value_or(""));
+  EXPECT_EQ("gate", view.lease_on_revoke.value_or(""));
+  EXPECT_EQ("on", view.lease_input.value_or(""));
+  EXPECT_EQ("1", view.lease_device.value_or(""));
+  EXPECT_EQ(1234u, view.lease_timeout_ms.value_or(0));
+}

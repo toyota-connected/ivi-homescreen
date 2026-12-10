@@ -175,6 +175,22 @@ if (BUILD_BACKEND_WAYLAND_LEASED_DRM)
     target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::DRM)
 endif ()
 
+# drm-lease-manager (#1002): a lease from the AGL DRM lease manager through
+# libdlmclient. Like wayland-leased-drm it only acquires the fd; the renderer
+# tiers scan out on it.
+if (BUILD_BACKEND_DRM_LEASE_MANAGER)
+    pkg_check_modules(DLMCLIENT REQUIRED IMPORTED_TARGET GLOBAL libdlmclient)
+    target_sources(${PROJECT_NAME} PRIVATE
+            backend/drm_lease_manager/dlm_lease.cc
+    )
+    target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_DLMCLIENT=1)
+    if (NOT TARGET PkgConfig::DRM)
+        pkg_check_modules(DRM REQUIRED IMPORTED_TARGET GLOBAL libdrm)
+    endif ()
+    target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::DLMCLIENT
+            PkgConfig::DRM)
+endif ()
+
 if (BUILD_BACKEND_SOFTWARE)
     target_sources(${PROJECT_NAME} PRIVATE
             backend/software/file_sink.cc

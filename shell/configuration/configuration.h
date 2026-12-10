@@ -155,11 +155,13 @@ class Configuration {
       std::optional<int> drm_rotation;
       // Backend selection when several backends are compiled into one binary.
       // Accepts a full registry key (wayland-egl | wayland-vulkan | drm-kms-egl
-      // | drm-kms-vulkan | software | wayland-leased-drm-{egl,vulkan,software})
-      // or, for back-compat, an "egl" | "vulkan" renderer-family hint. The bare
-      // family name "wayland-leased-drm" is also accepted and resolves to the
-      // first available leased tier. Empty/unset = the sole compiled backend.
-      // Set per bundle under [view] in the bundle's TOML, or process-wide via
+      // | drm-kms-vulkan | software | wayland-leased-drm-{egl,vulkan,software}
+      // | drm-lease-manager-{egl,vulkan,software}) or, for back-compat, an
+      // "egl" | "vulkan" renderer-family hint. The bare family names
+      // "wayland-leased-drm" and "drm-lease-manager" are also accepted and
+      // resolve to the first available tier of that family. Empty/unset = the
+      // sole compiled backend. Set per bundle under [view] in the bundle's
+      // TOML, or process-wide via
       // --backend. One process drives one backend today, so the first bundle's
       // value wins.
       std::optional<std::string> backend;
@@ -206,7 +208,13 @@ class Configuration {
       //                         a host session
       //                         (embedded-under-compositor).
       //                       "off"            — never read evdev.
+      //   lease_name      : drm-lease-manager only: the lease to ask the AGL
+      //                     DRM lease manager for, "<card>-<connector>"
+      //                     ("card0-HDMI-A-1"). Required there. lease_connector
+      //                     then picks among the lease's connectors, and
+      //                     lease_on_revoke and lease_input apply as above.
       std::optional<std::string> lease_device;
+      std::optional<std::string> lease_name;
       std::optional<std::string> lease_connector;
       std::optional<uint32_t> lease_timeout_ms;
       std::optional<std::string> lease_on_revoke;
