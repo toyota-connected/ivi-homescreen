@@ -229,6 +229,7 @@ class VulkanDrmBackend final : public Backend {
   // Both run on DrmSession's dispatch thread, so they do atomic-flag work and
   // hand the scene its own pause/resume -- no ioctls -- to keep that loop
   // responsive.
+  // The session's, for every output: the additional ones first.
   void OnSessionPaused();
   void OnSessionResumed(int new_fd);
 
@@ -303,6 +304,31 @@ class VulkanDrmBackend final : public Backend {
   // moved (RequestModeChange). Returns true when it did, so the app re-reports
   // the display to the engine; an extent change is reported and not adopted.
   bool OnOutputReconfigured() override;
+
+  // Drive @p connector_name on this backend's card as view @p view_id as well
+  // (#968): its own CRTC, scene and scanout buffers, drawn by this backend's
+  // Vulkan device and paced by its flips, as drm_kms_egl's AddOutput does.
+  // @p rotation turns that output's picture as --drm-rotation turns the
+  // primary's. Platform thread, before the engine runs. False when the
+  // connector is not there or not connected, no CRTC is free for it, its
+  // scanout cannot be set up, or this backend presents through the root
+  // surface rather than the compositor, which has one view only.
+  bool AddOutput(const std::string& connector_name,
+                 int64_t view_id,
+                 int rotation = 0);
+
+  // |Backend| The outputs AddOutput took, view 1 first.
+  [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const override;
+
+  // |Backend| An additional output's connector was reconfigured. A refresh
+  // change is adopted at its next present, as the primary's is; an extent
+  // change is reported and not adopted.
+  std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
+      std::string_view connector_name) override;
+
+  // The output presenting view @p view_id: this one for 0, else the one
+  // AddOutput made; null when there is none. For tests.
+  [[nodiscard]] VulkanDrmBackend* OutputForViewForTest(int64_t view_id);
 
   // Ask for @p mode on the connector being driven, and say what kind of change
   // that is. Platform thread.
@@ -414,6 +440,29 @@ class VulkanDrmBackend final : public Backend {
   static bool PresentLayersCb(const FlutterLayer** layers,
                               size_t count,
                               void* user_data);
+  // Routes view_id to the output that presents it.
+  static bool PresentViewCb(const FlutterPresentViewInfo* info);
+  // Whether the engine is handed the compositor (and so can have more than
+  // one view) rather than presenting through the root surface.
+  [[nodiscard]] bool UsesCompositor() const;
+  // The output owning backing store @p store; null when none does.
+  VulkanDrmBackend* OwnerOfStore(const FlutterBackingStore* store);
+  [[nodiscard]] ViewOutputSpec SpecForView() const;
+  // Stops the flip reader of this output and of every additional one.
+  void StopFlipReaders();
+  // This output's half of OnSessionPaused / OnSessionResumed.
+  void PauseOutput();
+  void ResumeOutput(int new_fd);
+#if BUILD_COMPOSITOR
+  // Adds @p surface to this output's registry alone.
+  void KeepSurface(FlutterPlatformViewIdentifier id,
+                   std::shared_ptr<ICompositorSurface> surface);
+#endif
+  // The queue mutex every submit to graphics_queue_ takes: the primary's, as
+  // an additional output submits to the primary's queue.
+  std::mutex& QueueMutex() {
+    return primary_ != nullptr ? primary_->queue_mutex_ : queue_mutex_;
+  }
   // Called as stores are handed out. Reports once if the engine has taken
   // several and presented none, which is what an engine without Impeller
   // Vulkan backing stores looks like from here.
@@ -517,6 +566,17 @@ class VulkanDrmBackend final : public Backend {
 #endif
 
   std::atomic<bool> session_paused_{false};
+  // Set on an output AddOutput made: the backend whose Vulkan device, queue
+  // and DRM fd it borrows, and whose flips and session it follows. Null on
+  // the primary.
+  VulkanDrmBackend* primary_ = nullptr;
+  // The view this output presents: 0 on the primary.
+  int64_t view_id_ = 0;
+  // CRTCs other outputs drive, which SetupCompositor must not take.
+  std::vector<uint32_t> taken_crtcs_;
+  // On the primary: the outputs AddOutput made, in view order. Platform thread
+  // grows it before the engine runs; read on every thread after.
+  std::vector<std::unique_ptr<VulkanDrmBackend>> extra_outputs_;
   // Borrowed: owned by the DrmDisplay that opened it. Null when this backend
   // opens the card itself.
   drm::Device* shared_device_ = nullptr;

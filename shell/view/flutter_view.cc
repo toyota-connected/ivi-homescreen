@@ -544,7 +544,6 @@ void FlutterView::DropAddedView(AddedView& view) {
 }
 #endif
 
-#if BUILD_BACKEND_DRM_KMS_EGL
 namespace {
 // An output's density from the size its backend reports.
 std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
@@ -552,7 +551,6 @@ std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
                                       size.width_mm, size.height_mm);
 }
 }  // namespace
-#endif
 
 double FlutterView::OutputPixelRatio(
     const int64_t view_id,
@@ -632,9 +630,8 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
     configured_source = PixelRatioSource(-1, resolved_density);
     reports.push_back(std::move(r));
   }
-#if BUILD_BACKEND_DRM_KMS_EGL
-  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
-    for (const auto& v : drm->AdditionalViews()) {
+  if (m_backend) {
+    for (const auto& v : m_backend->AdditionalViews()) {
       const std::optional<double> density = DensityOf(v.physical);
       const double ratio = OutputPixelRatio(v.view_id, density);
       displays.push_back(homescreen::MakeDisplayMetadata(
@@ -651,7 +648,6 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
       reports.push_back(std::move(r));
     }
   }
-#endif
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
   // An added view's window is on an output of its own (#963).
   for (const auto& view : m_added_views) {
@@ -726,18 +722,15 @@ FlutterView::SetRatioResult FlutterView::SetAppPixelRatio(
   }
   // The view has to exist before its ratio can be kept.
   bool known = view_id == 0;
-#if BUILD_BACKEND_DRM_KMS_EGL
-  std::optional<DrmBackend::ViewOutputSpec> drm_view;
-  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get());
-      drm != nullptr && view_id != 0) {
-    for (const auto& v : drm->AdditionalViews()) {
+  std::optional<Backend::ViewOutputSpec> drm_view;
+  if (m_backend && view_id != 0) {
+    for (const auto& v : m_backend->AdditionalViews()) {
       if (v.view_id == view_id) {
         drm_view = v;
         known = true;
       }
     }
   }
-#endif
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
   std::shared_ptr<WaylandWindow> window =
       view_id == 0 ? m_wayland_window : nullptr;
@@ -838,16 +831,16 @@ FlutterView::ResizeResult FlutterView::ResizeView(
     return ResizeResult::kRequested;
   }
 #endif
+  if (m_backend && view_id != 0) {
+    for (const auto& v : m_backend->AdditionalViews()) {
+      if (v.view_id == view_id) {
+        return ResizeResult::kNotSupported;
+      }
+    }
+    return ResizeResult::kUnknownView;
+  }
 #if BUILD_BACKEND_DRM_KMS_EGL
   if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
-    if (view_id != 0) {
-      for (const auto& v : drm->AdditionalViews()) {
-        if (v.view_id == view_id) {
-          return ResizeResult::kNotSupported;
-        }
-      }
-      return ResizeResult::kUnknownView;
-    }
     return drm->RequestRenderSize(width, height) ? ResizeResult::kRequested
                                                  : ResizeResult::kNotSupported;
   }
@@ -1313,16 +1306,15 @@ bool FlutterView::Initialize() {
 #endif
   }
 
-#if BUILD_BACKEND_DRM_KMS_EGL
-  // this one engine drives additional outputs on the same DRM card.
+  // This one engine drives additional outputs on the same DRM card.
   // Each was set up as a compositor bound to view id 1..N in the backend; now
   // that the engine is running, attach those views so Flutter builds and
   // presents them. The backend's present_view_callback routes each view to its
   // compositor/CRTC.
   // Each view is on a display of its own, published above, at its own
   // output's pixel ratio.
-  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
-    for (const auto& v : drm->AdditionalViews()) {
+  if (m_backend) {
+    for (const auto& v : m_backend->AdditionalViews()) {
       const double pixel_ratio =
           OutputPixelRatio(v.view_id, DensityOf(v.physical));
       const auto r =
@@ -1335,7 +1327,6 @@ bool FlutterView::Initialize() {
           homescreen::DisplayIdForView(v.view_id), static_cast<int>(r));
     }
   }
-#endif
 
   IHS_DEBUG("({}) Engine running...", m_index);
   return true;
@@ -1449,13 +1440,11 @@ bool FlutterView::OnOutputReconfigured() {
 }
 
 void FlutterView::OnAdditionalOutputChanged(
-    [[maybe_unused]] const std::string_view output_name) const {
-#if BUILD_BACKEND_DRM_KMS_EGL
-  auto* drm = dynamic_cast<DrmBackend*>(m_backend.get());
-  if (drm == nullptr || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
+    const std::string_view output_name) const {
+  if (!m_backend || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
     return;
   }
-  const auto spec = drm->OnAdditionalOutputReconfigured(output_name);
+  const auto spec = m_backend->OnAdditionalOutputReconfigured(output_name);
   if (!spec.has_value()) {
     return;
   }
@@ -1471,7 +1460,6 @@ void FlutterView::OnAdditionalOutputChanged(
       "result={}",
       spec->view_id, output_name, spec->width, spec->height,
       static_cast<int>(r));
-#endif
 }
 
 void FlutterView::SyncAddedViews() {

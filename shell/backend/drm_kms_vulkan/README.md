@@ -408,6 +408,48 @@ CRTC:
 If the display refuses the new timing, the modeset fails for that one frame
 and the backend goes back to the timing it had.
 
+### Additional outputs
+
+One engine can drive more than one output of the card (#968), as
+drm-kms-egl does. Each `[[view.output]]` after the first names a connector,
+which becomes view 1, 2 and so on:
+
+```toml
+[[view]]
+bundle = '/path/to/bundle'
+  [[view.output]]
+  name = 'HDMI-A-2'
+  [[view.output]]
+  name = 'HDMI-A-1'
+  rotation = 90
+  [view.backend]
+  type = 'drm-kms-vulkan'
+    [view.backend.drm]
+    compositor = 'planes'
+```
+
+- The app has to draw every view: `runWidget` with a `View` per
+  `FlutterView`, as `test/integration/multi_view_test` does. An app that
+  calls `runApp` draws view 0 alone, and the other outputs stay as they were.
+- Each output has its own CRTC, scanout buffers and preferred mode, drawn by
+  the same Vulkan device. A connector with no CRTC left that can drive it is
+  not added, and a warning says so.
+- The first output's flips pace the engine; each other output's flips are
+  its view's clock.
+- An output's own `rotation` turns its picture, as `--drm-rotation` turns the
+  first.
+- A timing change on an additional output's connector is adopted as above;
+  an extent change is not.
+- A VT switch pauses and resumes every output. Platform views are known to
+  every output.
+- An additional output blends its layers into its primary plane
+  (`IVI_DRMVK_PLANE_LAYERS` does not apply to it), and has no cursor and no
+  HUD.
+- Only on the compositor path. Presenting through the root surface (Impeller
+  without `compositor = 'planes'`, or `compositor = 'gl'`) has one view, and
+  the other outputs are not added.
+- All the outputs are on one card. One engine across cards is not done yet.
+
 ### Env vars
 
 | Env | Default | Effect |

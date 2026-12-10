@@ -23,6 +23,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -107,7 +108,12 @@ bool DiscoverScanoutTargetOnFd(int fd,
                                uint32_t want_connector_id,
                                const std::string& want_connector_name,
                                ScanoutTarget& out,
-                               std::string& err) {
+                               std::string& err,
+                               const std::vector<uint32_t>& taken_crtcs) {
+  const auto taken = [&taken_crtcs](const uint32_t crtc_id) {
+    return std::find(taken_crtcs.begin(), taken_crtcs.end(), crtc_id) !=
+           taken_crtcs.end();
+  };
   drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1);
   drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
 
@@ -226,7 +232,7 @@ bool DiscoverScanoutTargetOnFd(int fd,
   // CRTC is the one to keep.
   drmModeEncoder* enc =
       conn->encoder_id != 0 ? drmModeGetEncoder(fd, conn->encoder_id) : nullptr;
-  if (enc && enc->crtc_id) {
+  if (enc && enc->crtc_id && !taken(enc->crtc_id)) {
     out.crtc_id = enc->crtc_id;
   } else {
     // Nothing is driving it -- the normal state for a connector the compositor
@@ -246,7 +252,7 @@ bool DiscoverScanoutTargetOnFd(int fd,
         continue;
       }
       for (int c = 0; c < res->count_crtcs; ++c) {
-        if ((cand->possible_crtcs & (1u << c)) != 0) {
+        if ((cand->possible_crtcs & (1u << c)) != 0 && !taken(res->crtcs[c])) {
           out.crtc_id = res->crtcs[c];
           break;
         }
@@ -259,7 +265,9 @@ bool DiscoverScanoutTargetOnFd(int fd,
   }
   drmModeFreeConnector(conn);
   if (!out.crtc_id) {
-    err = "no CRTC for connector";
+    err = taken_crtcs.empty() ? "no CRTC for connector"
+                              : "no CRTC for connector that another output "
+                                "is not driving";
     drmModeFreeResources(res);
     return false;
   }
@@ -337,7 +345,8 @@ bool DiscoverScanoutTarget(const std::string& drm_device,
                            const std::string& mode_spec,
                            const std::string& connector_name,
                            ScanoutTarget& out,
-                           std::string& err) {
+                           std::string& err,
+                           const std::vector<uint32_t>& taken_crtcs) {
   const int fd = ::open(drm_device.c_str(), O_RDWR | O_CLOEXEC);
   if (fd < 0) {
     err = "open('" + drm_device + "'): " + std::strerror(errno);
@@ -346,9 +355,9 @@ bool DiscoverScanoutTarget(const std::string& drm_device,
   // A path-opened tier drives the whole card, so the operator's
   // --drm-connector is the only thing that says which panel. Empty keeps the
   // first-connected pick.
-  const bool ok = DiscoverScanoutTargetOnFd(fd, fourcc, mode_spec,
-                                            /*want_connector_id=*/0,
-                                            connector_name, out, err);
+  const bool ok = DiscoverScanoutTargetOnFd(
+      fd, fourcc, mode_spec,
+      /*want_connector_id=*/0, connector_name, out, err, taken_crtcs);
   ::close(fd);
   return ok;
 }
@@ -367,7 +376,7 @@ bool DiscoverScanoutTarget(int drm_fd,
   // any name the operator asked for.
   return DiscoverScanoutTargetOnFd(drm_fd, fourcc, mode_spec, want_connector_id,
                                    /*want_connector_name=*/std::string(), out,
-                                   err);
+                                   err, /*taken_crtcs=*/{});
 }
 
 }  // namespace drm_kms_vulkan

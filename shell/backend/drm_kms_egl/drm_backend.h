@@ -296,29 +296,11 @@ class DrmBackend : public Backend, public IFlipSink {
                  int64_t view_id,
                  int rotation = 0);
 
-  // Geometry FlutterView needs to FlutterEngineAddView each additional output.
-  struct ViewOutputSpec {
-    int64_t view_id;
-    uint32_t width;
-    uint32_t height;
-    // The mode and the connector's physical size, for the view's pixel
-    // ratio; 0 mm when the connector reports none.
-    PhysicalOutputSize physical{};
-    // The mode's refresh, for the view's display.
-    double refresh_hz{0.0};
-    // The connector, for ihs/platform getOutput.
-    std::string output_name{};
-  };
-  [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const;
+  [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const override;
 
-  // An additional output's connector was reconfigured: re-pick its mode the
-  // way AddOutput did and, when it differs from the one being driven, have
-  // that output's compositor adopt it at its next present. Returns the view's
-  // geometry at the new mode, which the caller re-sends as that view's window
-  // metrics; nullopt when @p connector_name is not an additional output of
-  // this backend or its mode did not change (#856). Platform thread.
+  // See Backend. Matches the connector by name on this backend's card.
   std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
-      std::string_view connector_name);
+      std::string_view connector_name) override;
   // The same for a mode already in hand (a test, or a runtime mode switch).
   std::optional<ViewOutputSpec> RequestAdditionalOutputMode(
       int64_t view_id,

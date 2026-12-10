@@ -85,6 +85,7 @@
 #include "view/layer_scanout.h"
 #include "view/platform_view_geometry.h"
 #include "view/presentation.h"
+#include "vsync/frame_clock.h"
 
 // The frame clock's hook has to be in the production build, not only in the
 // unit tests: a hook a test can see and the shell cannot reports no clock, with
@@ -539,6 +540,13 @@ VulkanDrmBackend::~VulkanDrmBackend() {
   if (device_ != VK_NULL_HANDLE) {
     ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_, d().vkDeviceWaitIdle);
   }
+  // The additional outputs hold Vulkan objects on this device and commit on
+  // this backend's fd: they go before either does. Every flip reader stops
+  // first: an output draining its last flip reads the shared fd itself, and
+  // an event it takes from under a reader leaves that reader blocked in
+  // read() for good, and this destructor joining it.
+  StopFlipReaders();
+  extra_outputs_.clear();
 #if BUILD_HUD
   // ~VulkanHud runs ImGui_ImplVulkan_Shutdown, which frees device memory.
   hud_.reset();
@@ -1068,7 +1076,11 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // Give every layer its own KMS plane rather than blending them into one.
   // Off by default while it proves out; the blend path stays the fallback and
   // is what runs whenever a frame's layers do not all get planes.
-  plane_layers_ = std::getenv("IVI_DRMVK_PLANE_LAYERS") != nullptr;
+  // An additional output blends its layers into its primary plane: overlay
+  // planes can be shared between CRTCs, and two scenes picking them apart is
+  // not done yet.
+  plane_layers_ =
+      primary_ == nullptr && std::getenv("IVI_DRMVK_PLANE_LAYERS") != nullptr;
   // An overlay layer needs an alpha channel or it paints opaque black over
   // whatever plane is below it -- Flutter draws transparent pixels where a
   // platform view shows through. The blend path does not care, because it
@@ -1087,7 +1099,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
                                     lease_connector_id_, target, err)
                               : drm_kms_vulkan::DiscoverScanoutTarget(
                                     drm_device_, scanout_fourcc, mode_spec_,
-                                    connector_name_, target, err);
+                                    connector_name_, target, err, taken_crtcs_);
   if (!discovered) {
     return false;
   }
@@ -1156,6 +1168,10 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   std::optional<drm::Device> dev;
   if (injected_fd_ >= 0) {
     dev.emplace(drm::Device::from_fd(injected_fd_));
+  } else if (primary_ != nullptr) {
+    // An additional output commits on the primary's fd, so the primary's flip
+    // reader sees its events and the session's master covers it.
+    dev.emplace(drm::Device::from_fd(primary_->compositor_->device.fd()));
   } else if (shared_device_ != nullptr) {
     // The DrmDisplay already opened this card -- through libseat when there is
     // a seat. Adopt that fd rather than opening the node again: only a device
@@ -1571,7 +1587,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // Master is libseat's to hand over for a device taken through the seat, and
   // the lessor's on a lease. Taking it ourselves there is both unnecessary and
   // the thing that made VK_KHR_display's loader grab fail with EPERM.
-  const bool own_master = injected_fd_ < 0 && shared_device_ == nullptr;
+  const bool own_master =
+      injected_fd_ < 0 && shared_device_ == nullptr && primary_ == nullptr;
   if (own_master && drmSetMaster(state->device.fd()) != 0) {
     if (const int set_err = errno;
         set_err == EBUSY || set_err == EACCES || set_err == EPERM) {
@@ -1641,6 +1658,16 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
       window_base / 1000,
       compositor_->repaint_window_adapts ? ", widened after a missed vblank"
                                          : ", fixed");
+  if (primary_ != nullptr) {
+    // The primary's reader takes this output's flip events off the shared fd
+    // and hands each to OnFlipEvent here by its user_data; the primary's
+    // flips pace the engine. No cursor: it is on the primary's CRTC.
+    ihs::log::info(
+        "[VulkanDrmBackend] view {} on connector {} crtc {}: {}x{}, flips on "
+        "the primary's reader",
+        view_id_, target.connector_name, target.crtc_id, width_, height_);
+    return true;
+  }
   vsync_.SetPeriodNs(period_ns);
   vsync_.SetPaceToVblank(ivi::IVsyncProvider::PaceEnabledByEnv());
   vsync_.EnableProfile(profiling::FrameProfile::Enabled("IVI_VSYNC_PROFILE"),
@@ -1753,21 +1780,64 @@ bool VulkanDrmBackend::CreateBackingStoreCb(
     const FlutterBackingStoreConfig* config,
     FlutterBackingStore* out,
     void* user_data) {
-  return static_cast<VulkanDrmBackend*>(user_data)->CreateBackingStoreImpl(
-      config, out);
+  auto* self = static_cast<VulkanDrmBackend*>(user_data);
+  VulkanDrmBackend* output = self->OutputForViewForTest(config->view_id);
+  if (output == nullptr) {
+    ihs::log::error("[VulkanDrmBackend] backing store for unknown view {}",
+                    config->view_id);
+    return false;
+  }
+  return output->CreateBackingStoreImpl(config, out);
 }
 
 bool VulkanDrmBackend::CollectBackingStoreCb(const FlutterBackingStore* store,
                                              void* user_data) {
-  return static_cast<VulkanDrmBackend*>(user_data)->CollectBackingStoreImpl(
-      store);
+  auto* self = static_cast<VulkanDrmBackend*>(user_data);
+  VulkanDrmBackend* owner = self->OwnerOfStore(store);
+  return (owner != nullptr ? owner : self)->CollectBackingStoreImpl(store);
 }
 
-bool VulkanDrmBackend::PresentLayersCb(const FlutterLayer** layers,
-                                       size_t count,
-                                       void* user_data) {
-  return static_cast<VulkanDrmBackend*>(user_data)->PresentLayersImpl(layers,
-                                                                      count);
+bool VulkanDrmBackend::PresentViewCb(const FlutterPresentViewInfo* info) {
+  auto* self = static_cast<VulkanDrmBackend*>(info->user_data);
+  VulkanDrmBackend* output = self->OutputForViewForTest(info->view_id);
+  if (output == nullptr) {
+    ihs::log::error("[VulkanDrmBackend] present for unknown view {}",
+                    info->view_id);
+    return false;
+  }
+  if (output != self) {
+    // The engine set the ratio this view is laid out at on the primary, the
+    // backend it knows; the layers' platform-view geometry needs it here.
+    output->SetPresentPixelRatio(self->PresentPixelRatio());
+  }
+  return output->PresentLayersImpl(info->layers, info->layers_count);
+}
+
+VulkanDrmBackend* VulkanDrmBackend::OutputForViewForTest(
+    const int64_t view_id) {
+  if (view_id == view_id_) {
+    return this;
+  }
+  for (auto& o : extra_outputs_) {
+    if (o->view_id_ == view_id) {
+      return o.get();
+    }
+  }
+  return nullptr;
+}
+
+VulkanDrmBackend* VulkanDrmBackend::OwnerOfStore(
+    const FlutterBackingStore* store) {
+  if (compositor_ && compositor_->key_to_slot.count(store->user_data) != 0) {
+    return this;
+  }
+  for (auto& o : extra_outputs_) {
+    if (o->compositor_ &&
+        o->compositor_->key_to_slot.count(store->user_data) != 0) {
+      return o.get();
+    }
+  }
+  return nullptr;
 }
 
 // An engine without an Impeller render target for
@@ -1914,7 +1984,7 @@ bool VulkanDrmBackend::FinishBackingStore(const int slot,
   // old layout discards the slot's prior contents — the engine fully repaints
   // each frame (avoid_backing_store_cache), so nothing is lost.
   SubmitImageBarrier(device_, c.barrier_pool, c.barrier_fence, graphics_queue_,
-                     queue_mutex_,
+                     QueueMutex(),
                      ColorBarrier(store->image(), VK_IMAGE_LAYOUT_UNDEFINED,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
                                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
@@ -2072,7 +2142,26 @@ uint64_t VulkanDrmBackend::PresentationSerialForTest() const {
 }
 #endif
 
+void VulkanDrmBackend::StopFlipReaders() {
+  if (compositor_) {
+    compositor_->StopFlipReader();
+  }
+  // An additional output has none of its own.
+  for (auto& o : extra_outputs_) {
+    if (o->compositor_) {
+      o->compositor_->StopFlipReader();
+    }
+  }
+}
+
 void VulkanDrmBackend::OnSessionPaused() {
+  for (auto& o : extra_outputs_) {
+    o->PauseOutput();
+  }
+  PauseOutput();
+}
+
+void VulkanDrmBackend::PauseOutput() {
   ihs::log::info("[VulkanDrmBackend] session paused (VT switch-out)");
   session_paused_.store(true, std::memory_order_release);
   CompositorState* c = compositor_.get();
@@ -2093,6 +2182,15 @@ void VulkanDrmBackend::OnSessionPaused() {
 }
 
 void VulkanDrmBackend::OnSessionResumed(const int new_fd) {
+  // The additional outputs first: they commit on the same fd, and the baton
+  // this resume hands back asks for a frame every view draws.
+  for (auto& o : extra_outputs_) {
+    o->ResumeOutput(new_fd);
+  }
+  ResumeOutput(new_fd);
+}
+
+void VulkanDrmBackend::ResumeOutput(const int new_fd) {
   ihs::log::info("[VulkanDrmBackend] session resumed (VT switch-in, fd={})",
                  new_fd);
   CompositorState* c = compositor_.get();
@@ -2205,6 +2303,20 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
   // Before the flag clears: a present waiting on it reads the vblank next.
   c->last_flip_ns.store(tv_ns, std::memory_order_release);
   c->flip_pending.store(false, std::memory_order_release);
+  if (primary_ != nullptr) {
+    // An additional output: its flips are its view's clock (#966), and the
+    // primary's flips alone return the engine's baton -- every view presents
+    // off the same engine tick.
+    ivi::ViewFrameClocks::Instance().Publish(view_id_, tv_ns, c->period_ns);
+    PresentationTime shown;
+    shown.ust_ns = tv_ns;
+    shown.refresh_ns = c->period_ns;
+    shown.msc = sequence;
+    shown.flags = kPresentedVsync | kPresentedHwClock | kPresentedHwCompletion;
+    c->presentation.Presented(
+        c->presentation_serial.load(std::memory_order_acquire), shown);
+    return;
+  }
   vsync_.SetSourcePending(false);
   stall_->NoteFlip();  // progress, for the stall detector
   // The kernel's vblank timestamp for a flip the display completed.
@@ -2318,7 +2430,7 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
     // black views. This branch used to return before reaching it, so any target
     // without IN_FENCE_FD composited the base backing store alone.
     SubmitOneShot(
-        device_, c.barrier_pool, c.barrier_fence, graphics_queue_, queue_mutex_,
+        device_, c.barrier_pool, c.barrier_fence, graphics_queue_, QueueMutex(),
         [&](VkCommandBuffer cmd) {
           NormalizeEngineOutputLayout(cmd, image);
           bool composited = false;
@@ -2477,7 +2589,7 @@ int VulkanDrmBackend::SubmitSyncRing(CompositorState& c, const size_t i) {
   si.pSignalSemaphores = &c.sync_sem[i];
   int fd = -1;
   {
-    const std::lock_guard<std::mutex> queue_lock(queue_mutex_);
+    const std::lock_guard<std::mutex> queue_lock(QueueMutex());
     if (d().vkQueueSubmit(graphics_queue_, 1, &si, c.sync_fence[i]) !=
         VK_SUCCESS) {
       return -1;
@@ -2625,12 +2737,27 @@ bool VulkanDrmBackend::RecordHud(VkCommandBuffer cmd,
 void VulkanDrmBackend::RegisterCompositorSurface(
     const FlutterPlatformViewIdentifier id,
     std::shared_ptr<ICompositorSurface> surface) {
+  // Every output knows every platform view: which view shows one is up to
+  // each frame's layers (#965).
+  for (auto& o : extra_outputs_) {
+    o->KeepSurface(id, surface);
+  }
+  KeepSurface(id, std::move(surface));
+}
+
+void VulkanDrmBackend::KeepSurface(
+    const FlutterPlatformViewIdentifier id,
+    std::shared_ptr<ICompositorSurface> surface) {
   const std::lock_guard<std::mutex> lock(compositor_surfaces_mu_);
   compositor_surfaces_[id] = std::move(surface);
 }
 
 void VulkanDrmBackend::UnregisterCompositorSurface(
     const FlutterPlatformViewIdentifier id) {
+  for (auto& o : extra_outputs_) {
+    const std::lock_guard<std::mutex> lock(o->compositor_surfaces_mu_);
+    o->compositor_surfaces_.erase(id);
+  }
   const std::lock_guard<std::mutex> lock(compositor_surfaces_mu_);
   compositor_surfaces_.erase(id);
 }
@@ -5053,6 +5180,9 @@ void VulkanDrmBackend::PopulateCaps() {
 }
 
 void VulkanDrmBackend::Teardown() {
+  if (primary_ != nullptr) {
+    return;  // the device, queue and instance are the primary's
+  }
   if (graphics_queue_ != VK_NULL_HANDLE) {
     ihs::vulkan::QueueInterposer::UnregisterQueue(graphics_queue_);
     graphics_queue_ = VK_NULL_HANDLE;
@@ -5173,6 +5303,132 @@ FlutterRendererConfig VulkanDrmBackend::GetRenderConfig() {
   return config;
 }
 
+bool VulkanDrmBackend::UsesCompositor() const {
+#if BUILD_COMPOSITOR
+  if (compositor_mode_ == drm_config::Compositor::kGl) {
+    return false;
+  }
+  return !ihs::engine_switches::ImpellerActive() ||
+         compositor_mode_ == drm_config::Compositor::kPlanes;
+#else
+  return false;
+#endif
+}
+
+bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
+                                 const int64_t view_id,
+                                 const int rotation) {
+  if (primary_ != nullptr || !compositor_) {
+    return false;
+  }
+  if (!UsesCompositor()) {
+    ihs::log::warn(
+        "[VulkanDrmBackend] output '{}' not added: presenting through the root "
+        "surface, which has one view; pass --drm-compositor planes",
+        connector_name);
+    return false;
+  }
+  if (injected_fd_ >= 0) {
+    ihs::log::warn(
+        "[VulkanDrmBackend] output '{}' not added: a lease holds one "
+        "connector",
+        connector_name);
+    return false;
+  }
+  if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) {
+    ihs::log::error(
+        "[VulkanDrmBackend] output '{}': rotation {} is not a quarter turn",
+        connector_name, rotation);
+    return false;
+  }
+  auto output = std::unique_ptr<VulkanDrmBackend>(new VulkanDrmBackend(
+      drm_device_, enable_validation_, /*session=*/nullptr,
+      /*mode_spec=*/std::string(), connector_name, rotation));
+  // The constructor took the root-surface slot; that is the primary's.
+  VulkanDrmBackend* expected = output.get();
+  s_active_.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
+  output->primary_ = this;
+  output->view_id_ = view_id;
+  output->shared_device_ = shared_device_;
+  output->explicit_sync_pref_ = explicit_sync_pref_;
+  output->compositor_mode_ = compositor_mode_;
+  output->instance_ = instance_;
+  output->physical_device_ = physical_device_;
+  output->device_ = device_;
+  output->graphics_queue_family_ = graphics_queue_family_;
+  output->graphics_queue_ = graphics_queue_;
+  output->has_drm_modifiers_ = has_drm_modifiers_;
+  output->modifiers_unusable_ = modifiers_unusable_;
+  output->caps_ = caps_;
+  output->enabled_device_extensions_ = enabled_device_extensions_;
+#if BUILD_HUD
+  // No HUD on an additional output: it is drawn on the primary.
+  output->hud_checked_ = true;
+  output->hud_enabled_ = false;
+#endif
+  output->taken_crtcs_.push_back(scanout_crtc_id_);
+  for (const auto& o : extra_outputs_) {
+    output->taken_crtcs_.push_back(o->scanout_crtc_id_);
+  }
+  std::string err;
+  if (!output->SetupCompositor(err)) {
+    ihs::log::error("[VulkanDrmBackend] output '{}' (view {}) not added: {}",
+                    connector_name, view_id, err);
+    return false;
+  }
+#if BUILD_COMPOSITOR
+  {
+    // Platform views registered before this output existed.
+    const std::lock_guard<std::mutex> lock(compositor_surfaces_mu_);
+    for (const auto& [id, surface] : compositor_surfaces_) {
+      output->KeepSurface(id, surface);
+    }
+  }
+#endif
+  extra_outputs_.push_back(std::move(output));
+  return true;
+}
+
+Backend::ViewOutputSpec VulkanDrmBackend::SpecForView() const {
+  drmModeModeInfo mode{};
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    mode = mode_change_pending_.load(std::memory_order_acquire) ? pending_mode_
+                                                                : scanout_mode_;
+  }
+  const uint32_t period_ns =
+      ModeRefreshPeriodNs(mode.clock, mode.htotal, mode.vtotal);
+  return ViewOutputSpec{
+      view_id_,
+      width_,
+      height_,
+      PhysicalOutputSize{mode.hdisplay, mode.vdisplay, scanout_width_mm_,
+                         scanout_height_mm_},
+      period_ns > 0 ? 1e9 / static_cast<double>(period_ns) : 0.0,
+      scanout_connector_name_};
+}
+
+std::vector<Backend::ViewOutputSpec> VulkanDrmBackend::AdditionalViews() const {
+  std::vector<ViewOutputSpec> specs;
+  specs.reserve(extra_outputs_.size());
+  for (const auto& o : extra_outputs_) {
+    specs.push_back(o->SpecForView());
+  }
+  return specs;
+}
+
+std::optional<Backend::ViewOutputSpec>
+VulkanDrmBackend::OnAdditionalOutputReconfigured(
+    const std::string_view connector_name) {
+  for (auto& o : extra_outputs_) {
+    if (o->scanout_connector_name_ == connector_name) {
+      return o->OnOutputReconfigured() ? std::optional(o->SpecForView())
+                                       : std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
 FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
   FlutterCompositor compositor{};
   compositor.struct_size = sizeof(FlutterCompositor);
@@ -5210,7 +5466,9 @@ FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
   compositor.user_data = this;
   compositor.create_backing_store_callback = CreateBackingStoreCb;
   compositor.collect_backing_store_callback = CollectBackingStoreCb;
-  compositor.present_layers_callback = PresentLayersCb;
+  // present_view, not present_layers: the engine requires it to add a view,
+  // and each view's layers go to the output showing that view (#968).
+  compositor.present_view_callback = PresentViewCb;
   // Force a fresh backing store each frame so the engine cycles through the
   // scanout ring (rendering into a free buffer while KMS scans another) rather
   // than reusing one buffer — the basis for tear-free, vsync-paced present.
@@ -5328,11 +5586,14 @@ VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
 }
 
 void VulkanDrmBackend::KickFrameForModeChange() {
-  if (vsync_.DeliverParkedBaton()) {
+  // The engine's baton and handle are the primary's.
+  VulkanDrmBackend& engine_side = primary_ != nullptr ? *primary_ : *this;
+  if (engine_side.vsync_.DeliverParkedBaton()) {
     return;
   }
-  if (auto* engine = engine_handle_.load(std::memory_order_acquire)) {
-    ScheduleFrameOnPlatform(engine);
+  if (auto* engine =
+          engine_side.engine_handle_.load(std::memory_order_acquire)) {
+    engine_side.ScheduleFrameOnPlatform(engine);
   }
 }
 

@@ -2556,4 +2556,189 @@ TEST_F(PvHostVkmsVk, AFrameSubmittedJustAfterTheFlipMakesTheNextVblank) {
       << "compositing at once shows it a refresh later; if it no longer does, "
          "this case no longer measures the window";
 }
+// #968: one engine across two outputs of one card. Needs a vkms instance with
+// two connected pipes (third_party/drm-cxx/scripts/vkms_dual.sh up).
+namespace {
+struct VkmsDual {
+  std::string path;
+  std::array<std::string, 2> connectors;
+  std::array<uint32_t, 2> mode_w{};
+  std::array<uint32_t, 2> mode_h{};
+};
+
+VkmsDual FindVkmsDual() {
+  for (int i = 0; i < 8; ++i) {
+    const std::string path = "/dev/dri/card" + std::to_string(i);
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+      continue;
+    }
+    drmVersionPtr v = drmGetVersion(fd);
+    const bool is_vkms =
+        v != nullptr && v->name != nullptr && std::string(v->name) == "vkms";
+    if (v != nullptr) {
+      drmFreeVersion(v);
+    }
+    VkmsDual out;
+    int found = 0;
+    if (is_vkms) {
+      if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
+        for (int c = 0; c < res->count_connectors && found < 2; ++c) {
+          drmModeConnector* conn = drmModeGetConnector(fd, res->connectors[c]);
+          if (conn == nullptr) {
+            continue;
+          }
+          if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0 &&
+              conn->connector_type == DRM_MODE_CONNECTOR_VIRTUAL) {
+            out.connectors[found] =
+                "Virtual-" + std::to_string(conn->connector_type_id);
+            out.mode_w[found] = conn->modes[0].hdisplay;
+            out.mode_h[found] = conn->modes[0].vdisplay;
+            ++found;
+          }
+          drmModeFreeConnector(conn);
+        }
+        drmModeFreeResources(res);
+      }
+    }
+    ::close(fd);
+    if (found == 2) {
+      out.path = path;
+      return out;
+    }
+  }
+  return {};
+}
+
+class VulkanDrmVkmsDual : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    card_ = FindVkmsDual();
+    if (card_.path.empty()) {
+      GTEST_SKIP() << "no vkms card with two connected outputs "
+                      "(sudo third_party/drm-cxx/scripts/vkms_dual.sh up)";
+    }
+    if (const char* prev = std::getenv(kAllowSoftware); prev != nullptr) {
+      saved_allow_ = prev;
+    }
+    ::setenv(kAllowSoftware, "1", 1);
+    backend_ = VulkanDrmBackend::Create(
+        card_.path, /*enable_validation=*/false, /*session=*/nullptr,
+        /*shared_device=*/nullptr, "", card_.connectors[0], /*rotation=*/0);
+    if (backend_ == nullptr) {
+      GTEST_SKIP() << "VulkanDrmBackend::Create refused on " << card_.path;
+    }
+    compositor_ = backend_->GetCompositorConfig();
+    if (compositor_.present_view_callback == nullptr) {
+      GTEST_SKIP() << "the backend presents through the root surface here";
+    }
+  }
+
+  void TearDown() override {
+    backend_.reset();
+    if (saved_allow_) {
+      ::setenv(kAllowSoftware, saved_allow_->c_str(), 1);
+    } else {
+      ::unsetenv(kAllowSoftware);
+    }
+  }
+
+  // One frame of view @p view_id, through the callbacks the engine calls.
+  [[nodiscard]] bool PresentView(const int64_t view_id,
+                                 const uint32_t w,
+                                 const uint32_t h) const {
+    FlutterBackingStoreConfig cfg{};
+    cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+    cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
+    cfg.view_id = view_id;
+    FlutterBackingStore bs{};
+    if (!compositor_.create_backing_store_callback(&cfg, &bs,
+                                                   compositor_.user_data)) {
+      return false;
+    }
+    FlutterLayer layer{};
+    layer.struct_size = sizeof(FlutterLayer);
+    layer.type = kFlutterLayerContentTypeBackingStore;
+    layer.backing_store = &bs;
+    layer.size = cfg.size;
+    const FlutterLayer* layers[] = {&layer};
+    FlutterPresentViewInfo info{};
+    info.struct_size = sizeof(FlutterPresentViewInfo);
+    info.view_id = view_id;
+    info.layers = layers;
+    info.layers_count = 1;
+    info.user_data = compositor_.user_data;
+    const bool ok = compositor_.present_view_callback(&info);
+    compositor_.collect_backing_store_callback(&bs, compositor_.user_data);
+    return ok;
+  }
+
+  VkmsDual card_;
+  std::shared_ptr<VulkanDrmBackend> backend_;
+  FlutterCompositor compositor_{};
+
+ private:
+  std::optional<std::string> saved_allow_;
+};
+}  // namespace
+
+TEST_F(VulkanDrmVkmsDual, TheSecondOutputIsViewOneOnItsOwnCrtc) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].view_id, 1);
+  EXPECT_EQ(views[0].width, card_.mode_w[1]);
+  EXPECT_EQ(views[0].height, card_.mode_h[1]);
+  EXPECT_EQ(views[0].output_name, card_.connectors[1]);
+  EXPECT_GT(views[0].refresh_hz, 0.0);
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second, backend_.get());
+  EXPECT_NE(second->ScanoutCrtcForTest(), backend_->ScanoutCrtcForTest());
+  EXPECT_EQ(backend_->OutputForViewForTest(2), nullptr);
+}
+
+// Both CRTCs are taken, and a connector the card does not have is not there.
+TEST_F(VulkanDrmVkmsDual, AnOutputWithNoFreeCrtcIsRefused) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  EXPECT_FALSE(backend_->AddOutput(card_.connectors[1], 2));
+  EXPECT_FALSE(backend_->AddOutput("Virtual-99", 2));
+  EXPECT_EQ(backend_->AdditionalViews().size(), 1u);
+}
+
+TEST_F(VulkanDrmVkmsDual, EachViewPresentsOnItsOwnOutput) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+    ASSERT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1])) << i;
+  }
+  EXPECT_GE(backend_->PresentedFramesForTest(), 5u);
+  EXPECT_GE(second->PresentedFramesForTest(), 5u);
+  // The second output's flips reach it through the primary's reader.
+  for (int i = 0; i < 100 && second->LastFlipNsForTest() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_NE(second->LastFlipNsForTest(), 0u)
+      << "no flip event reached the second output";
+  EXPECT_FALSE(PresentView(7, 64, 64)) << "a view no output shows";
+}
+
+TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+  second->SetFlipPendingForTest(true);
+  backend_->OnSessionPaused();
+  EXPECT_TRUE(second->SessionPaused());
+  EXPECT_FALSE(second->FlipPendingForTest());
+  backend_->OnSessionResumed(backend_->DrmFdForTest());
+  EXPECT_FALSE(second->SessionPaused());
+  const uint64_t before = second->PresentedFramesForTest();
+  EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+  EXPECT_GT(second->PresentedFramesForTest(), before);
+}
+
 #endif  // BUILD_COMPOSITOR

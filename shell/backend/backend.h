@@ -21,6 +21,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "config/common.h"
 #include "configuration/configuration.h"
@@ -425,6 +427,41 @@ class Backend {
    * homescreen::OutputDensityDpi.
    */
   [[nodiscard]] virtual std::optional<PhysicalOutputSize> PhysicalSize() const {
+    return std::nullopt;
+  }
+
+  /// An output this backend drives as a view of its own, besides view 0
+  /// (#265, #968): what FlutterView needs to FlutterEngineAddView it.
+  struct ViewOutputSpec {
+    int64_t view_id;
+    uint32_t width;
+    uint32_t height;
+    // The mode and the connector's physical size, for the view's pixel
+    // ratio; 0 mm when the connector reports none.
+    PhysicalOutputSize physical{};
+    // The mode's refresh, for the view's display.
+    double refresh_hz{0.0};
+    // The connector, for ihs/platform getOutput.
+    std::string output_name{};
+  };
+
+  /// The additional outputs, view 1 first. Empty by default: one view.
+  [[nodiscard]] virtual std::vector<ViewOutputSpec> AdditionalViews() const {
+    return {};
+  }
+
+  /**
+   * @brief An additional output's connector was reconfigured.
+   *
+   * Re-pick its mode the way it was picked at start-up and, when it differs
+   * from the one being driven, adopt it at that output's next present.
+   * Returns the view's geometry at the new mode, which the caller re-sends as
+   * that view's window metrics; nullopt when @p connector_name is not an
+   * additional output of this backend or its mode did not change (#856).
+   * Platform thread.
+   */
+  virtual std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
+      std::string_view /*connector_name*/) {
     return std::nullopt;
   }
 
