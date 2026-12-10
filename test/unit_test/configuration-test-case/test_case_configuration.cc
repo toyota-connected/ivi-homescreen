@@ -29,7 +29,8 @@ TEST(HomescreenConfigurationParseConfig, Lv1Normal001) {
 
   const auto& [app_id, cursor_theme, disable_cursor, wayland_event_mask,
                debug_backend, bundle_paths, msaa_samples, enable_mcp,
-               mcp_allowed_tools, view, hud, config_file] = configs.back();
+               mcp_allowed_tools, view, hud, memory_pressure, config_file] =
+      configs.back();
 
   EXPECT_EQ("com.toyotaconnected.homescreen", app_id);
   EXPECT_EQ(false, disable_cursor.value_or(false));
@@ -91,7 +92,8 @@ TEST(HomescreenConfigurationParseArgcArgv, Lv1Normal001) {
 
   const auto& [app_id, cursor_theme, disable_cursor, wayland_event_mask,
                debug_backend, bundle_paths, msaa_samples, enable_mcp,
-               mcp_allowed_tools, view, hud, config_file] = configs.back();
+               mcp_allowed_tools, view, hud, memory_pressure, config_file] =
+      configs.back();
   // check result
 
   EXPECT_EQ(kSourceRoot, view.bundle_path);

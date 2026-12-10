@@ -116,6 +116,28 @@ void Configuration::get_global_parameters(toml::table* root, Config& instance) {
           kMsaaSampleCountsDescription, samples);
     }
   }
+  if (root->at_path("global.memory_pressure").is_string()) {
+    instance.memory_pressure.mode =
+        root->at_path("global.memory_pressure").as_string()->value_or("");
+  }
+  if (root->at_path("global.memory_pressure_stall_ms").is_integer()) {
+    instance.memory_pressure.stall_ms =
+        root->at_path("global.memory_pressure_stall_ms")
+            .value<int64_t>()
+            .value();
+  }
+  if (root->at_path("global.memory_pressure_window_ms").is_integer()) {
+    instance.memory_pressure.window_ms =
+        root->at_path("global.memory_pressure_window_ms")
+            .value<int64_t>()
+            .value();
+  }
+  if (root->at_path("global.memory_pressure_available_percent").is_integer()) {
+    instance.memory_pressure.available_percent =
+        root->at_path("global.memory_pressure_available_percent")
+            .value<int64_t>()
+            .value();
+  }
   if (root->at_path("global.enable_mcp").is_boolean()) {
     instance.enable_mcp =
         root->at_path("global.enable_mcp").value<bool>().value();

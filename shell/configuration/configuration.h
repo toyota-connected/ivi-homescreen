@@ -271,6 +271,17 @@ class Configuration {
       std::optional<std::string> text_color;
     } hud;
 
+    // [global] memory_pressure, memory_pressure_stall_ms,
+    // memory_pressure_window_ms, memory_pressure_available_percent (#992):
+    // when to tell the engines the system is low on memory. Validated where
+    // they are used (MemoryPressureConfigFrom in memory_pressure.h).
+    struct {
+      std::optional<std::string> mode;
+      std::optional<int64_t> stall_ms;
+      std::optional<int64_t> window_ms;
+      std::optional<int64_t> available_percent;
+    } memory_pressure;
+
     // Path to a master config.toml passed via --config. Process-level: it can
     // describe many [[view]] entries (each with its own bundle) and supplies
     // the process [global]/[sentry] tables. Empty/unset = legacy per-bundle
