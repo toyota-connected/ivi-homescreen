@@ -58,6 +58,11 @@ class DrmDisplay final : public IDisplay {
              std::string device_path,
              bool no_seat = false);
 
+  // Why a display has, or has no, seat session. kLease: the lessor owns the
+  // seat and the VT, and the lease fd is master already, so no session is
+  // opened and --drm-no-seat's warning would be wrong (#1012).
+  enum class SessionMode { kSeat, kNoSeat, kLease };
+
   // Tag for the adopted-fd construction path below.
   struct AdoptFd {};
 
@@ -334,6 +339,12 @@ class DrmDisplay final : public IDisplay {
   [[nodiscard]] const std::string& device_path() const { return device_path_; }
 
  private:
+  DrmDisplay(SessionMode mode,
+             int32_t width,
+             int32_t height,
+             double refresh_rate_hz,
+             std::string device_path);
+
   int32_t width_;
   int32_t height_;
   double refresh_rate_hz_;
