@@ -6,3 +6,9 @@ through the `ihs_platform` package.
 At start-up it calls `getSystemInfo`, `getMemoryInfo` and `getNetworkInfo`
 once, prints what came back and a `PASS` or `FAIL` line per check (prefix
 `platform_info_test:`), shows the same on screen, and ends with `done`.
+
+For each view it also sets the pixel ratio to half again its base with
+`setPixelRatio`, checks the reply and the ratio Flutter lays the view out
+at, then hands it back with `resetPixelRatio` and checks both again.  A
+ratio out of range and an unknown view must fail with `bad_args` and
+`unknown_view`.

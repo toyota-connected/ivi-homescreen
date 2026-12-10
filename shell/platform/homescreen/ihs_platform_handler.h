@@ -35,6 +35,12 @@ struct OutputReport;
 //   getNetworkInfo -> {interfaces, defaultRoutes, dnsServers}   a snapshot
 //   getOutput({viewId}) -> one view's output (#953); viewId defaults to 0
 //   getOutputs     -> [every view's output], view 0 first
+//   setPixelRatio({viewId, ratio}) -> that view's output, at the new ratio
+//   resetPixelRatio({viewId})      -> the same, back at the config's ratio
+//
+// A ratio the app sets is that view's alone. It wins over [view] pixel_ratio
+// and reference_dpi, and outlasts a mode change or hotplug, until reset.
+// Its bounds are kMinPixelRatio..kMaxPixelRatio.
 //
 // and sends outputChanged({outputs: [...]}) when what the engine is told about
 // a view's display changes: a mode, a hotplug, a pixel ratio.
@@ -48,7 +54,11 @@ class IhsPlatformHandler {
   static constexpr char kMethodGetNetworkInfo[] = "getNetworkInfo";
   static constexpr char kMethodGetOutput[] = "getOutput";
   static constexpr char kMethodGetOutputs[] = "getOutputs";
+  static constexpr char kMethodSetPixelRatio[] = "setPixelRatio";
+  static constexpr char kMethodResetPixelRatio[] = "resetPixelRatio";
   static constexpr char kEventOutputChanged[] = "outputChanged";
+  static constexpr double kMinPixelRatio = 0.25;
+  static constexpr double kMaxPixelRatio = 8.0;
 
   IhsPlatformHandler(flutter::BinaryMessenger* messenger, FlutterView* view);
 
@@ -59,10 +69,18 @@ class IhsPlatformHandler {
   [[nodiscard]] static flutter::EncodableMap NetworkInfo();
   [[nodiscard]] static flutter::EncodableMap OutputMap(const OutputReport& r);
 
+  // A setPixelRatio ratio: a finite number within the bounds. Public for
+  // tests.
+  [[nodiscard]] static bool ValidPixelRatio(double ratio);
+
   // Platform thread: tell the app its views' outputs changed.
   void OutputsChanged(const std::vector<OutputReport>& reports) const;
 
  private:
+  void SetPixelRatio(const flutter::MethodCall<>& call,
+                     std::unique_ptr<flutter::MethodResult<>> result,
+                     bool reset) const;
+
   std::unique_ptr<flutter::MethodChannel<>> channel_;
   // The view whose engine this channel serves. Null in headless mode.
   FlutterView* view_;

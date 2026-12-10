@@ -20,6 +20,8 @@
 #include <unistd.h>
 
 #include <climits>
+#include <cmath>
+#include <optional>
 #include <string>
 
 #include <flutter/standard_method_codec.h>
@@ -28,6 +30,7 @@
 #include "config/common.h"
 #include "engine_switches.h"
 #include "libflutter_engine.h"
+#include "logging/logging.h"
 #include "platform/homescreen/platform_info.h"
 #include "view/flutter_view.h"
 #include "view/output_report.h"
@@ -68,6 +71,37 @@ std::string RuntimeMode(const FlutterView* view) {
 }  // namespace
 
 namespace {
+// viewId from a call's arguments: 0 when absent, nullopt when not an integer.
+std::optional<int64_t> ViewIdArg(const flutter::MethodCall<>& call) {
+  const auto* args = std::get_if<EncodableMap>(call.arguments());
+  if (args == nullptr) {
+    return 0;
+  }
+  const auto it = args->find(EncodableValue("viewId"));
+  if (it == args->end() || it->second.IsNull()) {
+    return 0;
+  }
+  // Small ints arrive as int32, large as int64.
+  if (!std::holds_alternative<int32_t>(it->second) &&
+      !std::holds_alternative<int64_t>(it->second)) {
+    return std::nullopt;
+  }
+  return it->second.LongValue();
+}
+
+std::optional<OutputReport> ReportOf(const FlutterView* view,
+                                     const int64_t view_id) {
+  if (view == nullptr) {
+    return std::nullopt;
+  }
+  for (auto& r : view->OutputReports()) {
+    if (r.view_id == view_id) {
+      return r;
+    }
+  }
+  return std::nullopt;
+}
+
 EncodableList OutputList(const FlutterView* view) {
   EncodableList list;
   if (view != nullptr) {
@@ -97,35 +131,90 @@ IhsPlatformHandler::IhsPlatformHandler(flutter::BinaryMessenger* messenger,
         } else if (method == kMethodGetNetworkInfo) {
           result->Success(EncodableValue(NetworkInfo()));
         } else if (method == kMethodGetOutput) {
-          int64_t view_id = 0;
-          if (const auto* args = std::get_if<EncodableMap>(call.arguments())) {
-            const auto it = args->find(EncodableValue("viewId"));
-            if (it != args->end() && !it->second.IsNull()) {
-              // Small ints arrive as int32, large as int64.
-              if (!std::holds_alternative<int32_t>(it->second) &&
-                  !std::holds_alternative<int64_t>(it->second)) {
-                result->Error("bad_args", "viewId is not an integer");
-                return;
-              }
-              view_id = it->second.LongValue();
-            }
+          const auto view_id = ViewIdArg(call);
+          if (!view_id.has_value()) {
+            result->Error("bad_args", "viewId is not an integer");
+            return;
           }
-          const auto reports = view_ != nullptr ? view_->OutputReports()
-                                                : std::vector<OutputReport>{};
-          for (const auto& r : reports) {
-            if (r.view_id == view_id) {
-              result->Success(EncodableValue(OutputMap(r)));
-              return;
-            }
+          if (const auto r = ReportOf(view_, *view_id)) {
+            result->Success(EncodableValue(OutputMap(*r)));
+            return;
           }
-          result->Error("unknown_view", "no view " + std::to_string(view_id) +
+          result->Error("unknown_view", "no view " + std::to_string(*view_id) +
                                             " with a display on this engine");
         } else if (method == kMethodGetOutputs) {
           result->Success(EncodableValue(OutputList(view_)));
+        } else if (method == kMethodSetPixelRatio) {
+          SetPixelRatio(call, std::move(result), /*reset=*/false);
+        } else if (method == kMethodResetPixelRatio) {
+          SetPixelRatio(call, std::move(result), /*reset=*/true);
         } else {
           result->NotImplemented();
         }
       });
+}
+
+bool IhsPlatformHandler::ValidPixelRatio(const double ratio) {
+  return std::isfinite(ratio) && ratio >= kMinPixelRatio &&
+         ratio <= kMaxPixelRatio;
+}
+
+void IhsPlatformHandler::SetPixelRatio(
+    const flutter::MethodCall<>& call,
+    std::unique_ptr<flutter::MethodResult<>> result,
+    const bool reset) const {
+  const auto view_id = ViewIdArg(call);
+  if (!view_id.has_value()) {
+    result->Error("bad_args", "viewId is not an integer");
+    return;
+  }
+  std::optional<double> ratio;
+  if (!reset) {
+    const auto* args = std::get_if<EncodableMap>(call.arguments());
+    const auto it = args != nullptr ? args->find(EncodableValue("ratio"))
+                                    : EncodableMap::const_iterator{};
+    std::optional<double> value;
+    if (args != nullptr && it != args->end()) {
+      if (const auto* d = std::get_if<double>(&it->second)) {
+        value = *d;
+      } else if (std::holds_alternative<int32_t>(it->second) ||
+                 std::holds_alternative<int64_t>(it->second)) {
+        value = static_cast<double>(it->second.LongValue());
+      }
+    }
+    if (!value.has_value() || !ValidPixelRatio(*value)) {
+      result->Error("bad_args",
+                    fmt::format("ratio must be a number from {} to {}",
+                                kMinPixelRatio, kMaxPixelRatio));
+      return;
+    }
+    ratio = *value;
+  }
+  if (view_ == nullptr) {
+    result->Error("not_supported", "no view in headless mode");
+    return;
+  }
+  switch (view_->SetAppPixelRatio(*view_id, ratio)) {
+    case FlutterView::SetRatioResult::kDone:
+      break;
+    case FlutterView::SetRatioResult::kUnknownView:
+      result->Error("unknown_view", "no view " + std::to_string(*view_id) +
+                                        " with a display on this engine");
+      return;
+    case FlutterView::SetRatioResult::kNotSupported:
+      result->Error("not_supported", "this backend cannot set view " +
+                                         std::to_string(*view_id) +
+                                         "'s pixel ratio");
+      return;
+    case FlutterView::SetRatioResult::kNotRunning:
+      result->Error("not_running", "the engine is not running");
+      return;
+  }
+  if (const auto r = ReportOf(view_, *view_id)) {
+    result->Success(EncodableValue(OutputMap(*r)));
+  } else {
+    result->Success();
+  }
 }
 
 EncodableMap IhsPlatformHandler::SystemInfo(const FlutterView* view) {

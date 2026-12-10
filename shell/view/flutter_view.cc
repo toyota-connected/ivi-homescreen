@@ -507,7 +507,8 @@ bool FlutterView::CreateAddedWindow(Display& wl,
       m_config.view.window_type, wl.GetWlOutput(*output_index), *output_index,
       m_config.app_id, m_config.view.fullscreen.value_or(false),
       m_config.view.width.value_or(kDefaultViewWidth),
-      m_config.view.height.value_or(kDefaultViewHeight), PixelRatio(),
+      m_config.view.height.value_or(kDefaultViewHeight),
+      AppPixelRatio(view.view_id).value_or(ConfiguredPixelRatio()),
       m_config.view.activation_area_x, m_config.view.activation_area_y,
       m_config.view.activation_area_width, m_config.view.activation_area_height,
       m_backend.get(), view.surface_id, this, view.view_id);
@@ -553,14 +554,22 @@ std::optional<double> DensityOf(const Backend::PhysicalOutputSize& size) {
 #endif
 
 double FlutterView::OutputPixelRatio(
+    const int64_t view_id,
     const std::optional<double> density_dpi) const {
+  if (const auto app = AppPixelRatio(view_id)) {
+    return *app;
+  }
   return homescreen::PixelRatioForOutput(m_config.view.pixel_ratio,
                                          m_config.view.reference_dpi,
                                          density_dpi, kDefaultPixelRatio);
 }
 
 std::string FlutterView::PixelRatioSource(
+    const int64_t view_id,
     const std::optional<double> density_dpi) const {
+  if (AppPixelRatio(view_id).has_value()) {
+    return "app";
+  }
   if (m_config.view.pixel_ratio.has_value()) {
     return "pixel_ratio";
   }
@@ -597,6 +606,7 @@ OutputReport ReportFor(const FlutterEngineDisplay& display,
 void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
   std::vector<FlutterEngineDisplay> displays;
   std::vector<OutputReport> reports;
+  [[maybe_unused]] std::string configured_source;
   displays.push_back(primary);
   {
     // View 0. Only the DRM backends know the physical size; the Wayland
@@ -612,16 +622,20 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
     }
     // The resolved ratio, not the density: ResolveAutoPixelRatio can refuse
     // a density this reports.
-    r.pixel_ratio_source = PixelRatioSource(m_auto_pixel_ratio.has_value()
-                                                ? r.density_dpi.value_or(0.0)
-                                                : std::optional<double>());
+    const std::optional<double> resolved_density =
+        m_auto_pixel_ratio.has_value() ? r.density_dpi.value_or(0.0)
+                                       : std::optional<double>();
+    r.pixel_ratio_source = PixelRatioSource(0, resolved_density);
+    // What an added Wayland view, on view 0's ratio unless the app set its
+    // own, reports.
+    configured_source = PixelRatioSource(-1, resolved_density);
     reports.push_back(std::move(r));
   }
 #if BUILD_BACKEND_DRM_KMS_EGL
   if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
     for (const auto& v : drm->AdditionalViews()) {
       const std::optional<double> density = DensityOf(v.physical);
-      const double ratio = OutputPixelRatio(density);
+      const double ratio = OutputPixelRatio(v.view_id, density);
       displays.push_back(homescreen::MakeDisplayMetadata(
           v.refresh_hz, v.refresh_hz,
           homescreen::ViewExtent{static_cast<int32_t>(v.width),
@@ -632,7 +646,7 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
       r.width_mm = v.physical.width_mm;
       r.height_mm = v.physical.height_mm;
       r.density_dpi = density;
-      r.pixel_ratio_source = PixelRatioSource(density);
+      r.pixel_ratio_source = PixelRatioSource(v.view_id, density);
       reports.push_back(std::move(r));
     }
   }
@@ -647,11 +661,13 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
     const auto [width, height] = window->GetSize();
     displays.push_back(homescreen::MakeDisplayMetadata(
         0.0, m_display->GetRefreshRate(window->GetOutputIndex()),
-        homescreen::ViewExtent{width, height, window->GetScale()}, PixelRatio(),
+        homescreen::ViewExtent{width, height, window->GetScale()},
+        window->BasePixelRatio(),
         homescreen::DisplayIdForView(window->ViewId()), false));
-    OutputReport r =
-        ReportFor(displays.back(), window->ViewId(), "", PixelRatio());
-    r.pixel_ratio_source = reports.front().pixel_ratio_source;
+    OutputReport r = ReportFor(displays.back(), window->ViewId(), "",
+                               window->BasePixelRatio());
+    r.pixel_ratio_source =
+        AppPixelRatio(window->ViewId()).has_value() ? "app" : configured_source;
     reports.push_back(std::move(r));
   }
 #endif
@@ -686,6 +702,96 @@ void FlutterView::NotifyDisplays(FlutterEngineDisplay primary) const {
 }
 
 double FlutterView::PixelRatio() const {
+  if (const auto app = AppPixelRatio(0)) {
+    return *app;
+  }
+  return ConfiguredPixelRatio();
+}
+
+std::optional<double> FlutterView::AppPixelRatio(const int64_t view_id) const {
+  const std::lock_guard<std::mutex> lock(m_app_pixel_ratio_mu);
+  const auto it = m_app_pixel_ratio.find(view_id);
+  if (it == m_app_pixel_ratio.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+FlutterView::SetRatioResult FlutterView::SetAppPixelRatio(
+    const int64_t view_id,
+    const std::optional<double> ratio) {
+  if (!m_flutter_engine || !m_flutter_engine->IsRunning()) {
+    return SetRatioResult::kNotRunning;
+  }
+  // The view has to exist before its ratio can be kept.
+  bool known = view_id == 0;
+#if BUILD_BACKEND_DRM_KMS_EGL
+  std::optional<DrmBackend::ViewOutputSpec> drm_view;
+  if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get());
+      drm != nullptr && view_id != 0) {
+    for (const auto& v : drm->AdditionalViews()) {
+      if (v.view_id == view_id) {
+        drm_view = v;
+        known = true;
+      }
+    }
+  }
+#endif
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  std::shared_ptr<WaylandWindow> window =
+      view_id == 0 ? m_wayland_window : nullptr;
+  for (const auto& view : m_added_views) {
+    if (view_id != 0 && view.view_id == view_id && view.window &&
+        view.window->ViewLive()) {
+      window = view.window;
+      known = true;
+    }
+  }
+#endif
+  if (!known) {
+    return SetRatioResult::kUnknownView;
+  }
+  {
+    const std::lock_guard<std::mutex> lock(m_app_pixel_ratio_mu);
+    if (ratio.has_value()) {
+      m_app_pixel_ratio[view_id] = *ratio;
+    } else {
+      m_app_pixel_ratio.erase(view_id);
+    }
+  }
+  ihs::log::info("[FlutterView] view {} pixel ratio {} by the app", view_id,
+                 ratio.has_value() ? fmt::format("{:.2f}", *ratio)
+                                   : std::string("handed back to the config"));
+  // The window metrics first, which Flutter lays out with; then the display
+  // metadata, which also tells the app (outputChanged).
+#if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
+  if (window) {
+    // A Wayland window multiplies in its output's scale itself.
+    window->SetBasePixelRatio(
+        view_id == 0 ? PixelRatio() : ratio.value_or(ConfiguredPixelRatio()));
+    UpdateDisplayMetadata();
+    return SetRatioResult::kDone;
+  }
+#endif
+#if BUILD_BACKEND_DRM_KMS_EGL
+  if (drm_view.has_value()) {
+    m_flutter_engine->SetViewSize(
+        view_id, drm_view->width, drm_view->height,
+        OutputPixelRatio(view_id, DensityOf(drm_view->physical)),
+        homescreen::DisplayIdForView(view_id));
+    UpdateDisplayMetadata();
+    return SetRatioResult::kDone;
+  }
+#endif
+  if (view_id != 0) {
+    return SetRatioResult::kNotSupported;
+  }
+  m_flutter_engine->SetPixelRatio(PixelRatio());
+  UpdateDisplayMetadata();
+  return SetRatioResult::kDone;
+}
+
+double FlutterView::ConfiguredPixelRatio() const {
   if (m_config.view.pixel_ratio.has_value()) {
     return *m_config.view.pixel_ratio;
   }
@@ -1152,7 +1258,8 @@ bool FlutterView::Initialize() {
   // output's pixel ratio.
   if (auto* drm = dynamic_cast<DrmBackend*>(m_backend.get())) {
     for (const auto& v : drm->AdditionalViews()) {
-      const double pixel_ratio = OutputPixelRatio(DensityOf(v.physical));
+      const double pixel_ratio =
+          OutputPixelRatio(v.view_id, DensityOf(v.physical));
       const auto r =
           m_flutter_engine->AddView(v.view_id, v.width, v.height, pixel_ratio,
                                     homescreen::DisplayIdForView(v.view_id));
@@ -1234,10 +1341,11 @@ std::optional<double> FlutterView::ReResolvePixelRatio() {
       !m_config.view.reference_dpi.has_value()) {
     return std::nullopt;
   }
-  const double before = PixelRatio();
+  const double before = ConfiguredPixelRatio();
   ResolveAutoPixelRatio();
-  const double after = PixelRatio();
-  if (after == before) {
+  const double after = ConfiguredPixelRatio();
+  // A ratio the app set stays until the app resets it.
+  if (after == before || AppPixelRatio(0).has_value()) {
     return std::nullopt;
   }
   ihs::log::info("[FlutterView] pixel ratio {:.2f} -> {:.2f}", before, after);
@@ -1291,7 +1399,7 @@ void FlutterView::OnAdditionalOutputChanged(
   UpdateDisplayMetadata();
   const auto r = m_flutter_engine->SetViewSize(
       spec->view_id, spec->width, spec->height,
-      OutputPixelRatio(DensityOf(spec->physical)),
+      OutputPixelRatio(spec->view_id, DensityOf(spec->physical)),
       homescreen::DisplayIdForView(spec->view_id));
   ihs::log::info(
       "[FlutterView] view {} on '{}': SendWindowMetrics {}x{} "

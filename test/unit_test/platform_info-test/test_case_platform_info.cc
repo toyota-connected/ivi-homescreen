@@ -17,6 +17,7 @@
 // The ihs/platform channel's parsers and readers (#991).
 
 #include <unistd.h>
+#include <limits>
 
 #include <filesystem>
 #include <fstream>
@@ -243,4 +244,20 @@ TEST(PlatformInfo, OutputMapWithAPanel) {
   EXPECT_EQ(std::get<double>(m.at(EncodableValue("densityDpi"))), 131.0);
   EXPECT_EQ(std::get<std::string>(m.at(EncodableValue("pixelRatioSource"))),
             "reference_dpi");
+}
+
+TEST(PlatformInfo, PixelRatioBounds) {
+  EXPECT_TRUE(IhsPlatformHandler::ValidPixelRatio(1.0));
+  EXPECT_TRUE(
+      IhsPlatformHandler::ValidPixelRatio(IhsPlatformHandler::kMinPixelRatio));
+  EXPECT_TRUE(
+      IhsPlatformHandler::ValidPixelRatio(IhsPlatformHandler::kMaxPixelRatio));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(0.0));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(-1.0));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(0.2));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(8.5));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(
+      std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(IhsPlatformHandler::ValidPixelRatio(
+      std::numeric_limits<double>::infinity()));
 }

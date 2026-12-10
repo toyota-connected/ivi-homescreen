@@ -331,13 +331,22 @@ class FlutterView {
   // start-up did (#760).
   [[nodiscard]] homescreen::ViewExtent ResolveViewExtent() const;
 
-  // The pixel ratio this view runs at: [view] pixel_ratio when set, else the
-  // ratio ResolveAutoPixelRatio derived from reference_dpi, else 1.0.
+  // View 0's pixel ratio: one the app set (SetAppPixelRatio), else
+  // ConfiguredPixelRatio().
   [[nodiscard]] double PixelRatio() const;
 
-  // An additional output's pixel ratio: PixelRatio()'s rules applied to that
-  // output's own density (OutputDensityDpi), nullopt when it has none.
+  // [view] pixel_ratio when set, else the ratio ResolveAutoPixelRatio derived
+  // from reference_dpi, else 1.0.
+  [[nodiscard]] double ConfiguredPixelRatio() const;
+
+  // The ratio the app set for @p view_id, if it set one.
+  [[nodiscard]] std::optional<double> AppPixelRatio(int64_t view_id) const;
+
+  // An additional output's pixel ratio: one the app set for @p view_id, else
+  // ConfiguredPixelRatio()'s rules applied to that output's own density
+  // (OutputDensityDpi).
   [[nodiscard]] double OutputPixelRatio(
+      int64_t view_id,
       std::optional<double> density_dpi) const;
 
   // Tells the engine about every display it draws to: @p primary, view 0's,
@@ -349,6 +358,7 @@ class FlutterView {
   // Where a view's pixel ratio comes from, for getOutput: "pixel_ratio",
   // "reference_dpi" or "default". @p density_dpi is the view's output's.
   [[nodiscard]] std::string PixelRatioSource(
+      int64_t view_id,
       std::optional<double> density_dpi) const;
 
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
@@ -379,6 +389,15 @@ class FlutterView {
   /// Each view's output as last reported to the engine, view 0 first, for
   /// ihs/platform getOutput (#953). Empty before the engine runs. Any thread.
   [[nodiscard]] std::vector<OutputReport> OutputReports() const;
+
+  /// What ihs/platform setPixelRatio and resetPixelRatio did (#953).
+  enum class SetRatioResult { kDone, kUnknownView, kNotSupported, kNotRunning };
+
+  /// Set the pixel ratio of one of this engine's views, or with nullopt hand
+  /// it back to the config. An app's ratio wins over [view] pixel_ratio and
+  /// reference_dpi, and survives a reconfigure, until reset. Sent to the
+  /// engine at once. Platform thread.
+  SetRatioResult SetAppPixelRatio(int64_t view_id, std::optional<double> ratio);
 
   /// This view's platform task runner, or nullptr before Initialize(). Exposed
   /// for the OSGi host, which pins a critical bundle's engine thread to the
@@ -541,6 +560,11 @@ class FlutterView {
   // thread.
   mutable std::mutex m_output_reports_mu;
   mutable std::vector<OutputReport> m_output_reports;
+
+  // Ratios the app set per view (SetAppPixelRatio). Written on the platform
+  // thread, read wherever a ratio is resolved.
+  mutable std::mutex m_app_pixel_ratio_mu;
+  std::map<int64_t, double> m_app_pixel_ratio;
   std::shared_ptr<PlatformChannel> m_platform_channel;
   size_t m_index;
   // Assigned by App; see the constructor.
