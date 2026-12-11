@@ -2583,11 +2583,47 @@ struct VkmsDual {
   std::array<uint32_t, 2> mode_h{};
 };
 
+// A connector's name as the kernel prints it, for the types a dual test
+// meets: vkms's, and a board's.
+std::string ConnectorName(const drmModeConnector& conn) {
+  const char* type = "Unknown";
+  switch (conn.connector_type) {
+    case DRM_MODE_CONNECTOR_VIRTUAL:
+      type = "Virtual";
+      break;
+    case DRM_MODE_CONNECTOR_HDMIA:
+      type = "HDMI-A";
+      break;
+    case DRM_MODE_CONNECTOR_DisplayPort:
+      type = "DP";
+      break;
+    case DRM_MODE_CONNECTOR_eDP:
+      type = "eDP";
+      break;
+    case DRM_MODE_CONNECTOR_DSI:
+      type = "DSI";
+      break;
+    default:
+      break;
+  }
+  return std::string(type) + "-" + std::to_string(conn.connector_type_id);
+}
+
+// A card with two connected outputs: a vkms card with two Virtual ones, or
+// the card IHS_TEST_DRM_DUAL_CARD names, with its first two connected ones
+// (a Raspberry Pi 5's vc4 with both HDMI ports, whose overlay planes either
+// CRTC can take).
 VkmsDual FindVkmsDual() {
+  const char* forced = std::getenv("IHS_TEST_DRM_DUAL_CARD");
   for (int i = 0; i < 8; ++i) {
-    const std::string path = "/dev/dri/card" + std::to_string(i);
+    const std::string path = forced != nullptr
+                                 ? std::string(forced)
+                                 : "/dev/dri/card" + std::to_string(i);
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) {
+      if (forced != nullptr) {
+        return {};
+      }
       continue;
     }
     drmVersionPtr v = drmGetVersion(fd);
@@ -2598,7 +2634,7 @@ VkmsDual FindVkmsDual() {
     }
     VkmsDual out;
     int found = 0;
-    if (is_vkms) {
+    if (is_vkms || forced != nullptr) {
       if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
         for (int c = 0; c < res->count_connectors && found < 2; ++c) {
           drmModeConnector* conn = drmModeGetConnector(fd, res->connectors[c]);
@@ -2606,9 +2642,9 @@ VkmsDual FindVkmsDual() {
             continue;
           }
           if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0 &&
-              conn->connector_type == DRM_MODE_CONNECTOR_VIRTUAL) {
-            out.connectors[found] =
-                "Virtual-" + std::to_string(conn->connector_type_id);
+              (forced != nullptr ||
+               conn->connector_type == DRM_MODE_CONNECTOR_VIRTUAL)) {
+            out.connectors[found] = ConnectorName(*conn);
             out.mode_w[found] = conn->modes[0].hdisplay;
             out.mode_h[found] = conn->modes[0].vdisplay;
             ++found;
@@ -2622,6 +2658,9 @@ VkmsDual FindVkmsDual() {
     if (found == 2) {
       out.path = path;
       return out;
+    }
+    if (forced != nullptr) {
+      return {};
     }
   }
   return {};
@@ -2661,32 +2700,44 @@ class VulkanDrmVkmsDual : public ::testing::Test {
   }
 
   // One frame of view @p view_id, through the callbacks the engine calls.
+  // With @p stores > 1, that many full-size backing-store layers: each is a
+  // plane on the plane path, so a view takes overlays as well as its primary.
   [[nodiscard]] bool PresentView(const int64_t view_id,
                                  const uint32_t w,
-                                 const uint32_t h) const {
+                                 const uint32_t h,
+                                 const size_t stores = 1) const {
     FlutterBackingStoreConfig cfg{};
     cfg.struct_size = sizeof(FlutterBackingStoreConfig);
     cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
     cfg.view_id = view_id;
-    FlutterBackingStore bs{};
-    if (!compositor_.create_backing_store_callback(&cfg, &bs,
-                                                   compositor_.user_data)) {
-      return false;
+    std::vector<FlutterBackingStore> bs(stores);
+    std::vector<FlutterLayer> layer(stores);
+    std::vector<const FlutterLayer*> layers;
+    size_t made = 0;
+    for (; made < stores; ++made) {
+      if (!compositor_.create_backing_store_callback(&cfg, &bs[made],
+                                                     compositor_.user_data)) {
+        break;
+      }
+      layer[made].struct_size = sizeof(FlutterLayer);
+      layer[made].type = kFlutterLayerContentTypeBackingStore;
+      layer[made].backing_store = &bs[made];
+      layer[made].size = cfg.size;
+      layers.push_back(&layer[made]);
     }
-    FlutterLayer layer{};
-    layer.struct_size = sizeof(FlutterLayer);
-    layer.type = kFlutterLayerContentTypeBackingStore;
-    layer.backing_store = &bs;
-    layer.size = cfg.size;
-    const FlutterLayer* layers[] = {&layer};
-    FlutterPresentViewInfo info{};
-    info.struct_size = sizeof(FlutterPresentViewInfo);
-    info.view_id = view_id;
-    info.layers = layers;
-    info.layers_count = 1;
-    info.user_data = compositor_.user_data;
-    const bool ok = compositor_.present_view_callback(&info);
-    compositor_.collect_backing_store_callback(&bs, compositor_.user_data);
+    bool ok = made == stores;
+    if (ok) {
+      FlutterPresentViewInfo info{};
+      info.struct_size = sizeof(FlutterPresentViewInfo);
+      info.view_id = view_id;
+      info.layers = layers.data();
+      info.layers_count = layers.size();
+      info.user_data = compositor_.user_data;
+      ok = compositor_.present_view_callback(&info);
+    }
+    for (size_t i = 0; i < made; ++i) {
+      compositor_.collect_backing_store_callback(&bs[i], compositor_.user_data);
+    }
     return ok;
   }
 
@@ -2756,6 +2807,92 @@ TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {
   const uint64_t before = second->PresentedFramesForTest();
   EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
   EXPECT_GT(second->PresentedFramesForTest(), before);
+}
+
+// #1005: the planes each output of a card holds.
+TEST(PlaneClaims, EachOutputSeesWhatTheOthersHold) {
+  drm_kms_vulkan::PlaneClaims claims;
+  int a = 0;
+  int b = 0;
+  int c = 0;
+  EXPECT_TRUE(claims.HeldByOthers(&a).empty());
+  claims.Set(&a, {31, 40});
+  claims.Set(&b, {35, 40});
+  EXPECT_EQ(claims.HeldByOthers(&a), (std::vector<uint32_t>{35, 40}));
+  EXPECT_EQ(claims.HeldByOthers(&b), (std::vector<uint32_t>{31, 40}));
+  EXPECT_EQ(claims.HeldByOthers(&c), (std::vector<uint32_t>{31, 35, 40}))
+      << "sorted, each once";
+  // A later commit replaces what an output holds.
+  claims.Set(&a, {31});
+  EXPECT_EQ(claims.HeldByOthers(&b), (std::vector<uint32_t>{31}));
+  claims.Release(&a);
+  EXPECT_TRUE(claims.HeldByOthers(&b).empty());
+}
+
+// Plane layers on both outputs of one card (#1005). Each holds the planes it
+// armed and no other's, and neither commit fails for a plane the other holds.
+// On vkms each CRTC has planes of its own; IHS_TEST_DRM_DUAL_CARD on a card
+// whose overlays both CRTCs can take (a Raspberry Pi 5's vc4) is where two
+// scenes would otherwise pick the same one.
+class VulkanDrmVkmsDualPlanes : public VulkanDrmVkmsDual {
+ protected:
+  void SetUp() override {
+    if (const char* prev = std::getenv(kPlaneLayersEnv); prev != nullptr) {
+      saved_planes_ = prev;
+    }
+    ::setenv(kPlaneLayersEnv, "1", 1);
+    VulkanDrmVkmsDual::SetUp();
+  }
+  void TearDown() override {
+    VulkanDrmVkmsDual::TearDown();
+    if (saved_planes_) {
+      ::setenv(kPlaneLayersEnv, saved_planes_->c_str(), 1);
+    } else {
+      ::unsetenv(kPlaneLayersEnv);
+    }
+  }
+  static constexpr const char* kPlaneLayersEnv = "IVI_DRMVK_PLANE_LAYERS";
+
+ private:
+  std::optional<std::string> saved_planes_;
+};
+
+TEST_F(VulkanDrmVkmsDualPlanes, EachOutputHoldsOnlyItsOwnPlanes) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  const drm_kms_vulkan::PlaneClaims* claims = backend_->PlaneClaimsForTest();
+  ASSERT_NE(claims, nullptr);
+  EXPECT_EQ(second->PlaneClaimsForTest(), claims) << "one per card";
+  // More layers than a CRTC has planes of its own: on a Pi 5 each has two,
+  // and the rest come from the overlays the CRTCs share. Two frames each:
+  // what an output holds is settled by its first commit, and a 4K output's
+  // three full-size layers per frame fill a Pi 5's 256 MB of CMA soon after.
+  constexpr size_t kStores = 3;
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0], kStores)) << i;
+    ASSERT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1], kStores)) << i;
+  }
+  // With two outputs, what the one holds is what the other sees as held.
+  const std::vector<uint32_t> first_holds = claims->HeldByOthers(second);
+  const std::vector<uint32_t> second_holds =
+      claims->HeldByOthers(backend_.get());
+  EXPECT_FALSE(first_holds.empty());
+  EXPECT_FALSE(second_holds.empty());
+  for (const uint32_t p : first_holds) {
+    EXPECT_EQ(std::count(second_holds.begin(), second_holds.end(), p), 0)
+        << "plane " << p << " held by both";
+  }
+  // A card named for this test has overlays both CRTCs can take, and enough
+  // of them: each output gets one for every layer. Without the claims the
+  // second picks an overlay the first holds, the kernel turns the frame down,
+  // and that output blends.
+  if (std::getenv("IHS_TEST_DRM_DUAL_CARD") != nullptr) {
+    EXPECT_EQ(first_holds.size(), kStores);
+    EXPECT_EQ(second_holds.size(), kStores);
+  }
+  std::printf("[ planes  ] view 0 holds %zu plane(s), view 1 %zu\n",
+              first_holds.size(), second_holds.size());
 }
 
 // A connected Virtual connector on a vkms card other than @p not_path, with
@@ -2890,6 +3027,16 @@ TEST_F(VulkanDrmVkmsCrossCard, AResumeReachesOnlyTheOutputsOnItsCard) {
 // Connector names repeat across cards, so a reconfigure is matched by card
 // too: the other card's connector named without its card is not this
 // backend's.
+// Planes are a card's own: an output on another card claims from its own set
+// (#1005).
+TEST_F(VulkanDrmVkmsCrossCard, EachCardHasItsOwnPlaneClaims) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other->PlaneClaimsForTest(), nullptr);
+  EXPECT_NE(other->PlaneClaimsForTest(), backend_->PlaneClaimsForTest());
+}
+
 TEST_F(VulkanDrmVkmsCrossCard, AReconfigureIsMatchedByCard) {
   ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
   EXPECT_FALSE(backend_->OnAdditionalOutputReconfigured(other_.connector, ""));

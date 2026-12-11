@@ -32,6 +32,7 @@
 #include <vulkan/vulkan.h>
 
 #include "backend/backend.h"
+#include "backend/drm_kms_vulkan/plane_claims.h"
 // drm_config::TriState — the yes/no/auto knobs both DRM backends share. The
 // EGL backend's header is where they are declared; only the enum is used here.
 #include "backend/drm_kms_egl/drm_backend.h"
@@ -58,6 +59,10 @@
 #endif
 #include "profiling/frame_profile.h"
 #include "vsync/ivsync_provider.h"
+
+namespace drm::scene {
+struct CommitReport;
+}  // namespace drm::scene
 
 namespace homescreen {
 class DrmSession;
@@ -515,6 +520,10 @@ class VulkanDrmBackend final : public Backend {
   /// rather than passing on a return value alone. Defined out of line:
   /// CompositorState is only complete inside the implementation.
   [[nodiscard]] uint64_t PresentedFramesForTest() const;
+  // The plane claims this output shares with the others on its card (#1005).
+  [[nodiscard]] const drm_kms_vulkan::PlaneClaims* PlaneClaimsForTest() const {
+    return plane_claims_.get();
+  }
   /// Whether a rotated backend's first committed frame landed on a plane that
   /// rotates by the requested angle. False before that frame, or when it did
   /// not. Defined out of line for the same reason.
@@ -716,6 +725,11 @@ class VulkanDrmBackend final : public Backend {
   // into the bottom one (IVI_DRMVK_PLANE_LAYERS). Resolved once at compositor
   // setup because it decides the scanout format.
   bool plane_layers_ = false;
+  // The planes each output of this card holds, shared by them all (#1005):
+  // the primary and the additional outputs on its card share one, those on
+  // another card one of their own. Null with a single output.
+  std::shared_ptr<drm_kms_vulkan::PlaneClaims> plane_claims_;
+
   // Latched off after a commit failure the plane path cannot be blamed out of,
   // so a bad frame does not become a bad session of retry churn.
   bool plane_layers_latched_off_ = false;
@@ -990,6 +1004,10 @@ class VulkanDrmBackend final : public Backend {
 
   // Remove every scene layer ReconcilePlaneLayers added and forget them.
   static void DropPlaneLayers(CompositorState& c);
+  // Before a frame: leave the planes the other outputs hold out of the scene.
+  void ApplyPlaneClaims(CompositorState& c);
+  // After a commit: the planes it armed are this output's.
+  void NoteArmedPlanes(const drm::scene::CommitReport& report);
 
   // Hand back every platform-view buffer the previous present displaced, with
   // its release fence where the CRTC produced one. Deliberately one present
