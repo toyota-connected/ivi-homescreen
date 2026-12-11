@@ -3581,6 +3581,11 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   if (paused_.load(std::memory_order_acquire)) {
     return true;
   }
+  // A revoked lease takes every output it held (#1008). Acked the same way:
+  // no flip comes, so the vsync baton stays parked until it is reacquired.
+  if (backend_->LeaseRevoked()) {
+    return true;
+  }
 
   // One-shot post-resume probe.
   if (!resume_pending_logged_ && !plane_mode_set_) {

@@ -62,6 +62,13 @@ in `$DLM_RUNTIME_PATH`, else its built-in directory (usually
 With no `connector`, the first connected connector in the lease is used, else
 the first.
 
+A lease that holds several connectors can drive each of them (#1008).  The
+`[[view.output]]` entries after the first name the others by `drm_connector`;
+each becomes view 1, 2, ... on its own leased CRTC, as on an unleased card.  One
+the lease does not hold is refused at startup with a log line, and the rest
+run.  A revoke stops them all.  drm-kms-vulkan needs `--drm-compositor planes`
+for more than one view, as it does unleased.
+
 ## Startup failures
 
 A lease that cannot be had stops startup with a non-zero exit and says why:

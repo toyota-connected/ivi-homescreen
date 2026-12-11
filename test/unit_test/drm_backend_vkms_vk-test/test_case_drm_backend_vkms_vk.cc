@@ -2809,6 +2809,173 @@ TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {
   EXPECT_GT(second->PresentedFramesForTest(), before);
 }
 
+// #1008: a lease of the dual card's connectors and their CRTCs, one engine on
+// it with a view on each. Made from this process's own master fd, so it needs
+// root, as the other vkms tests do.
+class VulkanDrmVkmsDualLease : public VulkanDrmVkmsDual {
+ protected:
+  void SetUp() override {
+    card_ = FindVkmsDual();
+    if (card_.path.empty()) {
+      GTEST_SKIP() << "no vkms card with two connected outputs "
+                      "(sudo third_party/drm-cxx/scripts/vkms_dual.sh up)";
+    }
+    if (const char* prev = std::getenv(kAllowSoftware); prev != nullptr) {
+      saved_allow_lease_ = prev;
+    }
+    ::setenv(kAllowSoftware, "1", 1);
+    card_fd_ = ::open(card_.path.c_str(), O_RDWR | O_CLOEXEC);
+    if (card_fd_ < 0 || drmIsMaster(card_fd_) == 0) {
+      GTEST_SKIP() << "not DRM master on " << card_.path;
+    }
+    ResolveOutputs();
+    if (crtc_[0] == 0 || crtc_[1] == 0) {
+      GTEST_SKIP() << "no CRTC apiece for the two connectors";
+    }
+  }
+
+  void TearDown() override {
+    backend_.reset();
+    if (lease_fd_ >= 0) {
+      ::close(lease_fd_);
+    }
+    if (card_fd_ >= 0) {
+      ::close(card_fd_);
+    }
+    if (saved_allow_lease_) {
+      ::setenv(kAllowSoftware, saved_allow_lease_->c_str(), 1);
+    } else {
+      ::unsetenv(kAllowSoftware);
+    }
+  }
+
+  // Leases the first @p outputs connectors with their CRTCs and starts a
+  // backend on the lease for the first of them.
+  [[nodiscard]] bool Lease(const size_t outputs) {
+    std::vector<uint32_t> objects;
+    for (size_t i = 0; i < outputs; ++i) {
+      objects.push_back(connector_[i]);
+      objects.push_back(crtc_[i]);
+    }
+    lease_fd_ = drmModeCreateLease(card_fd_, objects.data(),
+                                   static_cast<int>(objects.size()), O_CLOEXEC,
+                                   &lessee_);
+    if (lease_fd_ < 0) {
+      return false;
+    }
+    backend_ = VulkanDrmBackend::Create(
+        lease_fd_, /*fd_owner=*/nullptr, card_.path,
+        /*enable_validation=*/false, "", /*rotation=*/0, connector_[0],
+        [this] { return revoked_.load(std::memory_order_acquire); },
+        drm_config::TriState::kAuto);
+    if (backend_ == nullptr) {
+      return false;
+    }
+    compositor_ = backend_->GetCompositorConfig();
+    return compositor_.present_view_callback != nullptr;
+  }
+
+  void Revoke() {
+    ASSERT_EQ(drmModeRevokeLease(card_fd_, lessee_), 0);
+    revoked_.store(true, std::memory_order_release);
+  }
+
+  std::array<uint32_t, 2> connector_{};
+  std::array<uint32_t, 2> crtc_{};
+
+ private:
+  // Each connector's id, and a CRTC apiece it can drive.
+  void ResolveOutputs() {
+    drmModeRes* res = drmModeGetResources(card_fd_);
+    if (res == nullptr) {
+      return;
+    }
+    std::vector<uint32_t> used;
+    for (int c = 0; c < res->count_connectors; ++c) {
+      drmModeConnector* conn =
+          drmModeGetConnector(card_fd_, res->connectors[c]);
+      if (conn == nullptr) {
+        continue;
+      }
+      const std::string name = ConnectorName(*conn);
+      for (size_t i = 0; i < 2; ++i) {
+        if (name != card_.connectors[i]) {
+          continue;
+        }
+        connector_[i] = conn->connector_id;
+        for (int e = 0; e < conn->count_encoders && crtc_[i] == 0; ++e) {
+          drmModeEncoder* enc = drmModeGetEncoder(card_fd_, conn->encoders[e]);
+          if (enc == nullptr) {
+            continue;
+          }
+          for (int k = 0; k < res->count_crtcs; ++k) {
+            const uint32_t id = res->crtcs[k];
+            if ((enc->possible_crtcs & (1U << k)) != 0 &&
+                std::find(used.begin(), used.end(), id) == used.end()) {
+              crtc_[i] = id;
+              used.push_back(id);
+              break;
+            }
+          }
+          drmModeFreeEncoder(enc);
+        }
+      }
+      drmModeFreeConnector(conn);
+    }
+    drmModeFreeResources(res);
+  }
+
+  int card_fd_ = -1;
+  int lease_fd_ = -1;
+  uint32_t lessee_ = 0;
+  std::atomic<bool> revoked_{false};
+  std::optional<std::string> saved_allow_lease_;
+};
+
+TEST_F(VulkanDrmVkmsDualLease, BothLeasedOutputsPresentUntilTheLeaseIsRevoked) {
+  ASSERT_TRUE(Lease(2));
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(backend_->ScanoutCrtcForTest(), crtc_[0]);
+  EXPECT_EQ(second->ScanoutCrtcForTest(), crtc_[1]);
+  EXPECT_EQ(second->DrmFdForTest(), backend_->DrmFdForTest())
+      << "the second output commits on the lease fd";
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+    ASSERT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1])) << i;
+  }
+  EXPECT_GE(backend_->PresentedFramesForTest(), 5u);
+  EXPECT_GE(second->PresentedFramesForTest(), 5u);
+  for (int i = 0; i < 100 && second->LastFlipNsForTest() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_NE(second->LastFlipNsForTest(), 0u)
+      << "no flip event reached the second output";
+
+  Revoke();
+  const uint64_t first_before = backend_->PresentedFramesForTest();
+  const uint64_t second_before = second->PresentedFramesForTest();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+    EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1])) << i;
+  }
+  EXPECT_EQ(backend_->PresentedFramesForTest(), first_before);
+  EXPECT_EQ(second->PresentedFramesForTest(), second_before)
+      << "the second output kept committing on a revoked lease";
+}
+
+TEST_F(VulkanDrmVkmsDualLease, AConnectorOutsideTheLeaseIsRefused) {
+  ASSERT_TRUE(Lease(1));
+  EXPECT_FALSE(backend_->AddOutput(card_.connectors[1], 1));
+  EXPECT_EQ(backend_->OutputForViewForTest(1), nullptr);
+}
+
+TEST_F(VulkanDrmVkmsDualLease, AnotherCardIsRefused) {
+  ASSERT_TRUE(Lease(2));
+  EXPECT_FALSE(backend_->AddOutput(card_.connectors[1], 1, 0, "/dev/null"));
+}
+
 // #1005: the planes each output of a card holds.
 TEST(PlaneClaims, EachOutputSeesWhatTheOthersHold) {
   drm_kms_vulkan::PlaneClaims claims;

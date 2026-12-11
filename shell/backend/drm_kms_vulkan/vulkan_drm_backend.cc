@@ -1109,13 +1109,14 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // the connector we hold, where re-opening the card by path would enumerate
   // the whole card and could pick one the compositor is still driving -- and
   // may not be permitted at all.
-  const bool discovered = injected_fd_ >= 0
-                              ? drm_kms_vulkan::DiscoverScanoutTarget(
-                                    injected_fd_, scanout_fourcc, mode_spec_,
-                                    lease_connector_id_, target, err)
-                              : drm_kms_vulkan::DiscoverScanoutTarget(
-                                    drm_device_, scanout_fourcc, mode_spec_,
-                                    connector_name_, target, err, taken_crtcs_);
+  const bool discovered =
+      injected_fd_ >= 0
+          ? drm_kms_vulkan::DiscoverScanoutTarget(
+                injected_fd_, scanout_fourcc, mode_spec_, lease_connector_id_,
+                target, err, connector_name_, taken_crtcs_)
+          : drm_kms_vulkan::DiscoverScanoutTarget(drm_device_, scanout_fourcc,
+                                                  mode_spec_, connector_name_,
+                                                  target, err, taken_crtcs_);
   if (!discovered) {
     return false;
   }
@@ -5445,11 +5446,14 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
         connector_name);
     return false;
   }
-  if (injected_fd_ >= 0) {
+  // A lease can hold several connectors and their CRTCs (#1008); the
+  // outputs it holds are driven on its fd. Another card is not in it.
+  if (injected_fd_ >= 0 && !device.empty() &&
+      !homescreen::DrmSession::SameDevice(device, drm_device_)) {
     ihs::log::warn(
-        "[VulkanDrmBackend] output '{}' not added: a lease holds one "
-        "connector",
-        connector_name);
+        "[VulkanDrmBackend] output '{}' on {} not added: a lease holds the "
+        "outputs of one card",
+        connector_name, device);
     return false;
   }
   if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) {
@@ -5471,6 +5475,11 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   output->primary_ = this;
   output->view_id_ = view_id;
   output->other_card_ = other_card;
+  // Inside a lease: its fd, scoped to the leased objects, and its revocation
+  // gate, so a revoke stops every output it holds.
+  output->injected_fd_ = injected_fd_;
+  output->fd_owner_ = fd_owner_;
+  output->lease_revoked_ = lease_revoked_;
   output->shared_device_ = other_card ? nullptr : shared_device_;
   output->explicit_sync_pref_ = explicit_sync_pref_;
   output->compositor_mode_ = compositor_mode_;

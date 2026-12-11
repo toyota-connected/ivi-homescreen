@@ -75,6 +75,13 @@ struct LeaseConfig {
   // unset + several offers is a hard error that lists what was offered.
   std::optional<std::string> connector;
 
+  // Connectors to ask for alongside `connector`, by name: the outputs the
+  // config lists after the first (#1008), driven inside the same lease. One
+  // the device does not offer is left out with a warning; its output is then
+  // refused as any connector outside the lease is. The compositor picks the
+  // final set either way.
+  std::vector<std::string> additional_connectors;
+
   // Wall-clock bound on the whole negotiation. Load-bearing: the spec lets a
   // compositor defer `drm_fd` until it regains DRM master, so without a
   // deadline a VT-switched-away compositor would hang startup indefinitely.

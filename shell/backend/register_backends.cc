@@ -227,6 +227,12 @@ homescreen::LeaseConfig MakeLeaseConfig(const Configuration::Config& config) {
   homescreen::LeaseConfig lc;
   lc.device = config.view.lease_device;
   lc.connector = config.view.lease_connector;
+  // The outputs after the first are driven inside the same lease (#1008).
+  for (const auto& extra : config.view.additional_outputs) {
+    if (extra.drm_connector.has_value() && !extra.drm_connector->empty()) {
+      lc.additional_connectors.push_back(*extra.drm_connector);
+    }
+  }
   if (config.view.lease_timeout_ms.has_value()) {
     lc.timeout_ms = *config.view.lease_timeout_ms;
   }
