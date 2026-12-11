@@ -49,6 +49,7 @@
 #include "backend/drm_kms_egl/driver_probe.h"
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
+#include "backend/drm_kms_egl/drm_other_card.h"
 #include "backend/drm_kms_egl/scene_layer_source_gl.h"
 #include "backend/wayland_egl/egl_backing_store.h"
 #include "display/drm_display.h"
@@ -371,8 +372,11 @@ struct DrmCompositor::FrameProfileState {
   FrameProfile p;
 };
 
-DrmCompositor::DrmCompositor(DrmBackend* backend, DrmOutputContext out)
+DrmCompositor::DrmCompositor(DrmBackend* backend,
+                             DrmOutputContext out,
+                             DrmOtherCard* card)
     : backend_(backend),
+      card_(card),
       out_(out),
       profile_(ProfileEnabled() ? std::make_unique<FrameProfileState>()
                                 : nullptr) {
@@ -393,6 +397,31 @@ DrmCompositor::DrmCompositor(DrmBackend* backend, DrmOutputContext out)
                            : static_cast<uint32_t>(std::min<uint64_t>(
                                  repaint_window_base_ns_, UINT32_MAX)),
                        std::memory_order_release);
+}
+
+const drm::Device& DrmCompositor::card_device() const {
+  return card_ != nullptr ? card_->device() : backend_->device();
+}
+
+int DrmCompositor::card_fd() const {
+  return card_ != nullptr ? card_->fd() : backend_->drm_fd();
+}
+
+std::vector<uint32_t> DrmCompositor::ReservedPlanesOnCard() const {
+  if (card_ != nullptr) {
+    return card_->ReservedPlanes();
+  }
+  return backend_->display() != nullptr ? backend_->display()->ReservedPlanes()
+                                        : std::vector<uint32_t>{};
+}
+
+void DrmCompositor::ReservePlanesOnCard(
+    const std::vector<uint32_t>& planes) const {
+  if (card_ != nullptr) {
+    card_->ReservePlanes(planes);
+  } else if (backend_->display() != nullptr) {
+    backend_->display()->ReservePlanes(planes);
+  }
 }
 
 DrmCompositor::~DrmCompositor() {
@@ -879,14 +908,13 @@ bool DrmCompositor::EnsurePlaneFormats() {
   // waits for a current context, so it lands on the first present. A platform
   // view negotiates before that, and a grant has to know what the planes take
   // (#642), so this half is split out and called from both.
-  auto reg = drm::planes::PlaneRegistry::enumerate(backend_->device());
+  auto reg = drm::planes::PlaneRegistry::enumerate(card_device());
   if (!reg) {
     ihs::log::warn("[DrmCompositor] PlaneRegistry: {}", reg.error().message());
     return false;
   }
   plane_registry_.emplace(std::move(*reg));
-  plane_formats_ =
-      PlaneFormats(*plane_registry_, out_.crtc_index(), backend_->drm_fd());
+  plane_formats_ = PlaneFormats(*plane_registry_, out_.crtc_index(), card_fd());
   return true;
 }
 
@@ -931,8 +959,8 @@ bool DrmCompositor::InitPlaneAllocator() {
       // advertise it but reject it at commit (EINVAL). The non-framed
       // branch below confirms it with a TEST_ONLY commit
       // (ProbePrimaryReflectY) before deciding direct-overlay vs scene.
-      primary_supports_reflect_y_ = PlaneSupportsReflectY(
-          backend_->drm_fd(), static_cast<uint32_t>(p->id));
+      primary_supports_reflect_y_ =
+          PlaneSupportsReflectY(card_fd(), static_cast<uint32_t>(p->id));
     }
     // Per-plane probe for REFLECT_Y. Direct-scanout in PresentLayers
     // sets rotation=REFLECT_Y so GL-rendered (bottom-up) bits flip to
@@ -944,8 +972,7 @@ bool DrmCompositor::InitPlaneAllocator() {
     // whole direct-scanout attempt. Without that gate, on hardware
     // where NO plane supports REFLECT_Y, we'd burn a TEST_ONLY per
     // plane per frame before giving up.
-    if (PlaneSupportsReflectY(backend_->drm_fd(),
-                              static_cast<uint32_t>(p->id))) {
+    if (PlaneSupportsReflectY(card_fd(), static_cast<uint32_t>(p->id))) {
       any_plane_supports_reflect_y_ = true;
       ihs::log::debug("[DrmCompositor]   plane {} supports REFLECT_Y", p->id);
     }
@@ -986,7 +1013,7 @@ bool DrmCompositor::InitPlaneAllocator() {
   // color encoding, etc.) that we don't overwrite. Dumping once at init
   // lets the next failed-TEST diff against a known starting point.
   if (AllocDebug()) {
-    const int fd = backend_->drm_fd();
+    const int fd = card_fd();
     DumpObjectProps(fd, out_.crtc_id(), DRM_MODE_OBJECT_CRTC, "CRTC");
     DumpObjectProps(fd, out_.connector_id(), DRM_MODE_OBJECT_CONNECTOR,
                     "Connector");
@@ -997,7 +1024,7 @@ bool DrmCompositor::InitPlaneAllocator() {
     }
   }
 
-  auto ms = drm::modeset::Modeset::create(backend_->device(), out_.crtc_id(),
+  auto ms = drm::modeset::Modeset::create(card_device(), out_.crtc_id(),
                                           out_.connector_id(), out_.mode());
   if (!ms) {
     ihs::log::error("[DrmCompositor] Modeset::create: {}",
@@ -1006,8 +1033,8 @@ bool DrmCompositor::InitPlaneAllocator() {
   }
   modeset_.emplace(std::move(*ms));
 
-  allocator_ = std::make_unique<drm::planes::Allocator>(backend_->device(),
-                                                        *plane_registry_);
+  allocator_ =
+      std::make_unique<drm::planes::Allocator>(card_device(), *plane_registry_);
 
   // Per-TEST decorator. On the very first atomic commit the CRTC is
   // still inactive; a plane-only TEST fails with EINVAL because you
@@ -1065,7 +1092,7 @@ bool DrmCompositor::InitPlaneAllocator() {
       scene_cfg.connector_id = out_.connector_id();
       scene_cfg.mode = out_.mode();
       auto scene = drm::scene::LayerScene::create(
-          const_cast<drm::Device&>(backend_->device()), scene_cfg);
+          const_cast<drm::Device&>(card_device()), scene_cfg);
       if (!scene) {
         ihs::log::error("[DrmCompositor] LayerScene::create: {}",
                         scene.error().message());
@@ -1105,9 +1132,7 @@ bool DrmCompositor::InitFramedMode() {
   // Overlay planes on a card can be valid for several CRTCs, so a co-tenant
   // view may already own the first one. Skip planes the device-context reports
   // reserved so two views on one card don't collide on a shared overlay.
-  const std::vector<uint32_t> reserved =
-      backend_->display() != nullptr ? backend_->display()->ReservedPlanes()
-                                     : std::vector<uint32_t>{};
+  const std::vector<uint32_t> reserved = ReservedPlanesOnCard();
   const auto is_reserved = [&reserved](uint32_t id) {
     return std::find(reserved.begin(), reserved.end(), id) != reserved.end();
   };
@@ -1147,14 +1172,11 @@ bool DrmCompositor::InitFramedMode() {
   }
 
   // Claim these planes so the next view on this card excludes them.
-  if (backend_->display() != nullptr) {
-    backend_->display()->ReservePlanes(
-        {framed_primary_id_, framed_overlay_id_});
-  }
+  ReservePlanesOnCard({framed_primary_id_, framed_overlay_id_});
 
   // Cache property IDs for both planes so PresentFramed can build the
   // atomic request without repeated kernel round-trips.
-  const int fd = backend_->drm_fd();
+  const int fd = card_fd();
   if (auto r = framed_props_.cache_properties(fd, framed_primary_id_,
                                               DRM_MODE_OBJECT_PLANE);
       !r) {
@@ -1340,9 +1362,14 @@ bool DrmCompositor::CreateGbmStore(GbmBackingStore& store,
   store.height = h;
   store.format = format;
   store.pool_size = pool_size;
-  const uint32_t usage = (planes_available_ || force_scanout)
-                             ? (GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT)
-                             : GBM_BO_USE_RENDERING;
+  uint32_t usage = (planes_available_ || force_scanout)
+                       ? (GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT)
+                       : GBM_BO_USE_RENDERING;
+  // On another card (#1004) the buffer is drawn here and scanned out there:
+  // LINEAR is the layout two devices agree on without asking each other.
+  if (card_ != nullptr) {
+    usage |= GBM_BO_USE_LINEAR;
+  }
 
   // Allocate N (= pool_size) gbm_bos + EGLImages + color textures, one
   // per pool slot. Shared FBO + depth/stencil RB are created once at the
@@ -1508,19 +1535,55 @@ uint32_t DrmCompositor::ImportBoAsFb(gbm_bo* bo) const {
     offsets[i] = gbm_bo_get_offset(bo, i);
     modifiers[i] = modifier;
   }
+  // The bo's handles are the render card's. On another card (#1004) it is
+  // imported there through its dma-buf -- one for the whole bo, which every
+  // plane's offset is into (gbm_bo_get_fd_for_plane is newer than Debian
+  // bullseye's GBM). The framebuffer keeps the buffer alive, so the handle is
+  // closed once it is made: DRM_IOCTL_GEM_CLOSE, as drmCloseBufferHandle is
+  // newer than bullseye's libdrm.
+  uint32_t imported = 0;
+  const auto close_imported = [&imported, this] {
+    if (imported != 0) {
+      drm_gem_close req{};
+      req.handle = imported;
+      (void)drmIoctl(card_fd(), DRM_IOCTL_GEM_CLOSE, &req);
+    }
+  };
+  if (card_ != nullptr) {
+    const int dmabuf = gbm_bo_get_fd(bo);
+    const int rc =
+        dmabuf < 0 ? -1 : drmPrimeFDToHandle(card_fd(), dmabuf, &imported);
+    const int import_errno = errno;
+    if (dmabuf >= 0) {
+      close(dmabuf);
+    }
+    if (rc != 0) {
+      ihs::log::error(
+          "[DrmCompositor] {} cannot import a {}x{} {} buffer from the render "
+          "card: {}",
+          card_->path(), w, h, drm::format_name(format),
+          std::strerror(dmabuf < 0 ? EBADF : import_errno));
+      imported = 0;
+      return 0;
+    }
+    for (int i = 0; i < plane_count && i < 4; ++i) {
+      handles[i] = imported;
+    }
+  }
 
   uint32_t fb_id = 0;
   const bool use_modifiers = (modifier != DRM_FORMAT_MOD_INVALID) &&
                              (modifier != DRM_FORMAT_MOD_LINEAR);
 
   if (use_modifiers) {
-    if (drmModeAddFB2WithModifiers(backend_->drm_fd(), w, h, format, handles,
-                                   pitches, offsets, modifiers, &fb_id,
+    if (drmModeAddFB2WithModifiers(card_fd(), w, h, format, handles, pitches,
+                                   offsets, modifiers, &fb_id,
                                    DRM_MODE_FB_MODIFIERS) != 0) {
       ihs::log::error(
           "[DrmCompositor] drmModeAddFB2WithModifiers({}x{}, fmt=0x{:08x}, "
           "mod=0x{:016x}, planes={}): {}",
           w, h, format, modifier, plane_count, std::strerror(errno));
+      close_imported();
       return 0;
     }
     if (backend_->cfg_.debug_backend) {
@@ -1530,11 +1593,12 @@ uint32_t DrmCompositor::ImportBoAsFb(gbm_bo* bo) const {
           fb_id, w, h, format, modifier, plane_count);
     }
   } else {
-    if (drmModeAddFB2(backend_->drm_fd(), w, h, format, handles, pitches,
-                      offsets, &fb_id, 0) != 0) {
+    if (drmModeAddFB2(card_fd(), w, h, format, handles, pitches, offsets,
+                      &fb_id, 0) != 0) {
       ihs::log::error(
           "[DrmCompositor] drmModeAddFB2({}x{}, fmt=0x{:08x}, linear): {}", w,
           h, format, std::strerror(errno));
+      close_imported();
       return 0;
     }
     if (backend_->cfg_.debug_backend) {
@@ -1543,6 +1607,7 @@ uint32_t DrmCompositor::ImportBoAsFb(gbm_bo* bo) const {
           h, format);
     }
   }
+  close_imported();
   return fb_id;
 }
 
@@ -1718,7 +1783,7 @@ void DrmCompositor::DestroyGbmStore(GbmBackingStore& store) const {
       slot.egl_image = EGL_NO_IMAGE_KHR;
     }
     if (slot.drm_fb_id != 0) {
-      drmModeRmFB(backend_->drm_fd(), slot.drm_fb_id);
+      drmModeRmFB(card_fd(), slot.drm_fb_id);
       slot.drm_fb_id = 0;
     }
     if (slot.bo) {
@@ -2541,7 +2606,7 @@ bool DrmCompositor::EnsureOwnComposite() {
     return false;
   }
   if (!modeset_) {
-    auto ms = drm::modeset::Modeset::create(backend_->device(), out_.crtc_id(),
+    auto ms = drm::modeset::Modeset::create(card_device(), out_.crtc_id(),
                                             out_.connector_id(), out_.mode());
     if (!ms) {
       ihs::log::error("[DrmCompositor] crtc={}: Modeset::create: {}",
@@ -2551,10 +2616,8 @@ bool DrmCompositor::EnsureOwnComposite() {
     modeset_.emplace(std::move(*ms));
   }
 
-  const std::vector<uint32_t> reserved =
-      backend_->display() != nullptr ? backend_->display()->ReservedPlanes()
-                                     : std::vector<uint32_t>{};
-  const int fd = backend_->drm_fd();
+  const std::vector<uint32_t> reserved = ReservedPlanesOnCard();
+  const int fd = card_fd();
   for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
     if (p->type == drm::planes::DRMPlaneType::CURSOR) {
       continue;
@@ -2572,9 +2635,7 @@ bool DrmCompositor::EnsureOwnComposite() {
         out_.crtc_id());
     return false;
   }
-  if (backend_->display() != nullptr) {
-    backend_->display()->ReservePlanes({own_primary_id_});
-  }
+  ReservePlanesOnCard({own_primary_id_});
 
   if (!CreateOwnCompositeBuffers()) {
     return false;
@@ -2649,7 +2710,7 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
   glFinish();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  drm::AtomicRequest req(backend_->device());
+  drm::AtomicRequest req(card_device());
   if (!req.valid()) {
     ihs::log::warn("[DrmCompositor] crtc={}: AtomicRequest alloc failed",
                    out_.crtc_id());
@@ -2691,9 +2752,7 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
 
   // Every other plane on this CRTC off, as PresentFramed does, but for those
   // another view on this card owns.
-  const std::vector<uint32_t> reserved =
-      backend_->display() != nullptr ? backend_->display()->ReservedPlanes()
-                                     : std::vector<uint32_t>{};
+  const std::vector<uint32_t> reserved = ReservedPlanesOnCard();
   for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
     if (p->type == drm::planes::DRMPlaneType::CURSOR || p->id == prim ||
         std::find(reserved.begin(), reserved.end(), p->id) != reserved.end()) {
@@ -2834,7 +2893,7 @@ DrmCompositor::CommitCursorMove() {
     return in(started + 2 * period - now);
   }
 
-  drm::AtomicRequest req(backend_->device());
+  drm::AtomicRequest req(card_device());
   bool needs_modeset = false;
   if (!req.valid() || !cursor_->Stage(req, &needs_modeset)) {
     return std::nullopt;
@@ -3144,7 +3203,7 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
 
   // ── Build the atomic request ──
 
-  drm::AtomicRequest req(backend_->device());
+  drm::AtomicRequest req(card_device());
   if (!req.valid()) {
     ihs::log::warn("[DrmCompositor] framed: AtomicRequest alloc failed");
     return PresentViaGlFallback(layers, count);
@@ -3273,9 +3332,7 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
   // for our CRTC too, so disabling one would blank the co-tenant view. Checked
   // at commit (both views have reserved by steady state; a co-tenant that has
   // not reserved yet is not scanning out, so disabling it is harmless).
-  const std::vector<uint32_t> reserved =
-      backend_->display() != nullptr ? backend_->display()->ReservedPlanes()
-                                     : std::vector<uint32_t>{};
+  const std::vector<uint32_t> reserved = ReservedPlanesOnCard();
   for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
     if (p->type == drm::planes::DRMPlaneType::CURSOR) {
       continue;
@@ -3413,7 +3470,7 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
 // ─── Post-modeset pipe verification ──────────────────────────────────────
 
 void DrmCompositor::VerifyPipeRunning() const {
-  const int fd = backend_->drm_fd();
+  const int fd = card_fd();
   const uint32_t crtc_id = out_.crtc_id();
 
   // ── CRTC.ACTIVE readback ──
@@ -3802,7 +3859,7 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
       DRM_MODE_ATOMIC_TEST_ONLY |
       (plane_mode_set_ ? 0u : DRM_MODE_ATOMIC_ALLOW_MODESET);
 
-  drm::AtomicRequest req(backend_->device());
+  drm::AtomicRequest req(card_device());
 
   // First commit only: attach MODE_ID / ACTIVE / Connector.CRTC_ID so
   // the kernel actually activates the pipe. Plane-property writes alone
@@ -4758,14 +4815,14 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
       // cfg.explicit_sync=no means the user asked for implicit sync, so honor
       // that by discarding it here -- nothing else reads that knob today.
       drm::sync::SyncFence fence;
-      if (release_fence.has_value() && backend_->resolved().explicit_sync) {
+      if (release_fence.has_value() && out_.resolved().explicit_sync) {
         fence = std::move(*release_fence);
       }
       const std::scoped_lock lock(deferred_releases_mu_);
       deferred_releases_.push_back(
           {surface, key, std::move(fence), /*from_plane=*/true});
     };
-    return drm::scene::ExternalDmaBufPool::create(backend_->device(), db.width,
+    return drm::scene::ExternalDmaBufPool::create(card_device(), db.width,
                                                   db.height, fourcc,
                                                   db.modifier, std::move(opts));
   };
@@ -5372,7 +5429,7 @@ bool DrmCompositor::ProbePrimaryReflectY(const uint32_t primary_id,
   // Cache the primary + other non-cursor planes' property IDs locally;
   // the probe disables the others so residual fbcon state can't taint
   // the TEST result.
-  const int fd = backend_->drm_fd();
+  const int fd = card_fd();
   drm::PropertyStore pp;
   if (auto r = pp.cache_properties(fd, primary_id, DRM_MODE_OBJECT_PLANE); !r) {
     ihs::log::warn("[DrmCompositor] REFLECT_Y probe: cache primary props: {}",
@@ -5415,7 +5472,7 @@ bool DrmCompositor::ProbePrimaryReflectY(const uint32_t primary_id,
   // these drivers and writing it would EINVAL, masking the REFLECT_Y
   // result we're actually probing for.
   auto try_rotation = [&](const uint64_t rotation) -> bool {
-    drm::AtomicRequest req(backend_->device());
+    drm::AtomicRequest req(card_device());
     if (!req.valid()) {
       return false;
     }
@@ -5485,7 +5542,7 @@ bool DrmCompositor::InitDirectOverlay() {
   const uint32_t bg_format = out_.resolved().primary_format;
   const uint32_t bs_format = out_.resolved().bs_format;
   const uint64_t want_overlay_zpos = primary_zpos_ + 1;
-  const int fd = backend_->drm_fd();
+  const int fd = card_fd();
 
   for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
     if (p->type == drm::planes::DRMPlaneType::PRIMARY &&
@@ -5636,7 +5693,7 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
   glFinish();
 
   // ── Build the atomic request ──
-  drm::AtomicRequest req(backend_->device());
+  drm::AtomicRequest req(card_device());
   if (!req.valid()) {
     ihs::log::warn(
         "[DrmCompositor] direct-overlay: AtomicRequest alloc failed");
@@ -6255,12 +6312,12 @@ void DrmCompositor::OnResume() {
 
   // Rebuild the scene's per-fd kernel state (plane registry, property
   // caches, GEM/FB handles). DrmSession::TakeDevice opts in to
-  // preserve_fd_across_resume, so backend_->device() wraps the same
+  // preserve_fd_across_resume, so card_device() wraps the same
   // fd that the seat originally handed us — the LayerScene's
   // implementation skips fd-substitution and just re-enumerates.
   if (scene_) {
     const std::lock_guard<std::mutex> lock(scene_mu_);
-    auto& dev = const_cast<drm::Device&>(backend_->device());
+    auto& dev = const_cast<drm::Device&>(card_device());
     if (auto r = scene_->on_session_resumed(dev); !r) {
       ihs::log::error("[DrmCompositor] LayerScene::on_session_resumed: {}",
                       r.error().message());

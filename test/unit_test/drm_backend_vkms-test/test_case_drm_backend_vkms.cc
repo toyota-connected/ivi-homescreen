@@ -36,6 +36,7 @@
 #include "backend/backend_registry.h"
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_compositor.h"
+#include "backend/drm_kms_egl/drm_other_card.h"
 #include "backend/register_backends.h"
 #include "config/common.h"
 #include "configuration/configuration.h"
@@ -1568,11 +1569,19 @@ struct VkmsDualCard {
   uint32_t mode_h[2]{};
 };
 
+// A vkms card with two connected outputs, or the card IHS_TEST_DRM_DUAL_CARD
+// names, with its first two connected ones (a board's, for a hardware run).
 VkmsDualCard FindVkmsDual() {
+  const char* forced = std::getenv("IHS_TEST_DRM_DUAL_CARD");
   for (int i = 0; i < 8; ++i) {
-    const std::string path = "/dev/dri/card" + std::to_string(i);
+    const std::string path = forced != nullptr
+                                 ? std::string(forced)
+                                 : "/dev/dri/card" + std::to_string(i);
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) {
+      if (forced != nullptr) {
+        return {};
+      }
       continue;
     }
     drmVersionPtr v = drmGetVersion(fd);
@@ -1583,7 +1592,7 @@ VkmsDualCard FindVkmsDual() {
     }
     VkmsDualCard out;
     int found = 0;
-    if (is_vkms) {
+    if (is_vkms || forced != nullptr) {
       if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
         for (int c = 0; c < res->count_connectors && found < 2; ++c) {
           drmModeConnector* conn = drmModeGetConnector(fd, res->connectors[c]);
@@ -1607,6 +1616,9 @@ VkmsDualCard FindVkmsDual() {
     if (found == 2) {
       out.path = path;
       return out;
+    }
+    if (forced != nullptr) {
+      return {};
     }
   }
   return {};
@@ -1845,6 +1857,260 @@ TEST_P(DrmBackendVkmsDual, TheViewRendersAtItsTurnedExtent) {
   EXPECT_EQ(views[0].view_id, 1);
   EXPECT_EQ(views[0].width, render_w_);
   EXPECT_EQ(views[0].height, render_h_);
+}
+
+// A vkms card other than @p not_path with a connected output, or the card
+// IHS_TEST_DRM_OTHER_CARD names (a board's second card, for a hardware run).
+struct VkmsOtherCard {
+  std::string path;
+  std::string connector;
+  uint32_t mode_w = 0;
+  uint32_t mode_h = 0;
+};
+
+VkmsOtherCard FindOtherVkms(const std::string& not_path) {
+  const char* forced = std::getenv("IHS_TEST_DRM_OTHER_CARD");
+  for (int i = 0; i < 8; ++i) {
+    const std::string path = forced != nullptr
+                                 ? std::string(forced)
+                                 : "/dev/dri/card" + std::to_string(i);
+    if (path == not_path) {
+      continue;
+    }
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+      if (forced != nullptr) {
+        return {};
+      }
+      continue;
+    }
+    drmVersionPtr v = drmGetVersion(fd);
+    const bool is_vkms =
+        v != nullptr && v->name != nullptr && std::string(v->name) == "vkms";
+    if (v != nullptr) {
+      drmFreeVersion(v);
+    }
+    VkmsOtherCard out;
+    if (is_vkms || forced != nullptr) {
+      if (drmModeRes* res = drmModeGetResources(fd); res != nullptr) {
+        for (int c = 0; c < res->count_connectors && out.path.empty(); ++c) {
+          drmModeConnector* conn = drmModeGetConnector(fd, res->connectors[c]);
+          if (conn == nullptr) {
+            continue;
+          }
+          if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0) {
+            out.path = path;
+            out.connector =
+                std::string(ConnectorTypeName(conn->connector_type)) + "-" +
+                std::to_string(conn->connector_type_id);
+            out.mode_w = conn->modes[0].hdisplay;
+            out.mode_h = conn->modes[0].vdisplay;
+          }
+          drmModeFreeConnector(conn);
+        }
+        drmModeFreeResources(res);
+      }
+    }
+    ::close(fd);
+    if (!out.path.empty() || forced != nullptr) {
+      return out;
+    }
+  }
+  return {};
+}
+
+// One engine across two cards on drm-kms-egl (#1004): the primary on the dual
+// vkms card, an additional output on another vkms card. Its frames are drawn
+// on the primary card's GPU and imported there.
+class DrmBackendVkmsCrossCard : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    card_ = FindVkmsDual();
+    if (card_.path.empty()) {
+      GTEST_SKIP() << "no vkms card with two connected outputs";
+    }
+    other_ = FindOtherVkms(card_.path);
+    if (other_.path.empty()) {
+      GTEST_SKIP() << "no second vkms card with a connected output "
+                      "(modprobe vkms gives one; vkms_dual.sh up the other)";
+    }
+    display_ = std::make_unique<DrmDisplay>(0, 0, 0.0, card_.path,
+                                            /*no_seat=*/true);
+    drm::Device* dev = display_->SharedDevice();
+    if (dev == nullptr) {
+      GTEST_SKIP() << "no DRM master on " << card_.path;
+    }
+    DrmConfig cfg{card_.path, std::nullopt, std::nullopt, false};
+    cfg.no_seat = true;
+    cfg.disable_cursor = true;
+    cfg.connector_name = card_.connectors[0];
+    backend_ =
+        DrmBackend::Create(cfg, display_->session(), dev, display_.get());
+    ASSERT_NE(backend_, nullptr) << "DrmBackend::Create failed on vkms";
+    display_->SetFlipHandler(&DrmBackend::UnifiedPageFlipHandler);
+    display_->StartFlipReader();
+  }
+
+  void TearDown() override {
+    backend_.reset();
+    display_.reset();
+  }
+
+  // One cleared frame through @p comp, the way the engine presents a view.
+  [[nodiscard]] bool Present(DrmCompositor* comp,
+                             const uint32_t w,
+                             const uint32_t h) const {
+    FlutterBackingStoreConfig cfg{};
+    cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+    cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
+    FlutterBackingStore bs{};
+    if (!backend_->MakeCurrent() || !comp->CreateBackingStore(&cfg, &bs)) {
+      return false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, bs.open_gl.framebuffer.name);
+    glClearColor(1.0F, 0.5F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    FlutterLayer layer{};
+    layer.struct_size = sizeof(FlutterLayer);
+    layer.type = kFlutterLayerContentTypeBackingStore;
+    layer.backing_store = &bs;
+    layer.size = cfg.size;
+    const FlutterLayer* layers[] = {&layer};
+    const bool ok = comp->PresentLayers(layers, 1);
+    comp->CollectBackingStore(&bs);
+    return ok;
+  }
+
+  // The framebuffers the planes on @p crtc of the card at @p fd scan out: the
+  // plane path may put a full-screen layer on an overlay as well as on the
+  // primary.
+  static std::vector<uint32_t> ScannedOut(const int fd, const uint32_t crtc) {
+    std::vector<uint32_t> fbs;
+    drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
+    drmModePlaneRes* res = drmModeGetPlaneResources(fd);
+    if (res == nullptr) {
+      return fbs;
+    }
+    for (uint32_t i = 0; i < res->count_planes; ++i) {
+      drmModePlane* p = drmModeGetPlane(fd, res->planes[i]);
+      if (p != nullptr && p->crtc_id == crtc && p->fb_id != 0) {
+        fbs.push_back(p->fb_id);
+      }
+      if (p != nullptr) {
+        drmModeFreePlane(p);
+      }
+    }
+    drmModeFreePlaneResources(res);
+    return fbs;
+  }
+
+  VkmsDualCard card_;
+  VkmsOtherCard other_;
+  std::unique_ptr<DrmDisplay> display_;
+  std::unique_ptr<DrmBackend> backend_;
+};
+
+TEST_F(DrmBackendVkmsCrossCard, AnOutputOnAnotherCardIsDrivenThere) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].view_id, 1);
+  EXPECT_EQ(views[0].width, other_.mode_w);
+  EXPECT_EQ(views[0].height, other_.mode_h);
+  EXPECT_EQ(views[0].output_name, other_.connector);
+  DrmCompositor* other = backend_->CompositorForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other->card(), nullptr);
+  EXPECT_EQ(other->card()->path(), other_.path);
+  EXPECT_NE(other->card()->fd(), backend_->drm_fd());
+  EXPECT_EQ(backend_->OtherCards(), std::vector<std::string>{other_.path});
+  // The other card's output took none of this card's CRTCs.
+  EXPECT_TRUE(backend_->AddOutput(card_.connectors[1], 2, 0));
+  EXPECT_EQ(backend_->CompositorForViewForTest(2)->card(), nullptr);
+  EXPECT_EQ(backend_->OtherCards().size(), 1u);
+}
+
+TEST_F(DrmBackendVkmsCrossCard, EachCardScansOutItsViewAndReadsItsFlips) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  DrmCompositor* first = backend_->compositor();
+  DrmCompositor* other = backend_->CompositorForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other->card(), nullptr);
+  const int other_fd = other->card()->fd();
+  const uint32_t other_crtc = other->OutputForTest().crtc_id();
+  std::vector<std::vector<uint32_t>> fbs;
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(Present(first, card_.mode_w[0], card_.mode_h[0])) << i;
+    ASSERT_TRUE(Present(other, other_.mode_w, other_.mode_h)) << i;
+    fbs.push_back(ScannedOut(other_fd, other_crtc));
+  }
+  EXPECT_FALSE(fbs.back().empty()) << "nothing reached the other card's CRTC";
+  // Each frame is a new framebuffer, or the other of a GL composite's two.
+  std::vector<std::vector<uint32_t>> distinct = fbs;
+  std::sort(distinct.begin(), distinct.end());
+  distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+  EXPECT_GT(distinct.size(), 1u) << "the other card's CRTC kept one frame";
+  // Its flips arrive on its own card's fd, which the primary's reader does
+  // not read.
+  for (int i = 0; i < 100 && other->IsFlipPending(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(other->IsFlipPending())
+      << "no flip event reached the output on the other card";
+}
+
+#if IHS_TEST_HAVE_CAPTURE
+// What the other card scans out is the frame drawn on this card's GPU: the
+// import carried the pixels, not just a framebuffer.
+TEST_F(DrmBackendVkmsCrossCard, TheOtherCardShowsTheFrameDrawnHere) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  DrmCompositor* other = backend_->CompositorForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other->card(), nullptr);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(Present(other, other_.mode_w, other_.mode_h)) << i;
+  }
+  for (int i = 0; i < 100 && other->IsFlipPending(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  auto shot = drm::capture::snapshot(other->card()->device(),
+                                     other->OutputForTest().crtc_id());
+  ASSERT_TRUE(shot) << "snapshot failed: " << shot.error().message();
+  const drm::capture::Image& image = shot.value();
+  ASSERT_GT(image.width(), 0u);
+  const uint32_t center =
+      image.pixels()[static_cast<size_t>(image.height() / 2) * image.width() +
+                     image.width() / 2] &
+      0x00FFFFFFu;
+  // Present clears to (1.0, 0.5, 0.0): orange, green rounded either way.
+  EXPECT_EQ(center & 0xFF0000u, 0xFF0000u) << std::hex << center;
+  EXPECT_NEAR(static_cast<int>((center >> 8U) & 0xFFU), 0x80, 1)
+      << std::hex << center;
+  EXPECT_EQ(center & 0xFFu, 0u) << std::hex << center;
+}
+#endif
+
+// A resume names its card: the other card's output comes back on that card's
+// alone, and the primary's card's on its own.
+TEST_F(DrmBackendVkmsCrossCard, AResumeReachesOnlyTheOutputsOnItsCard) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 2, 0));
+  DrmCompositor* other = backend_->CompositorForViewForTest(1);
+  DrmCompositor* same = backend_->CompositorForViewForTest(2);
+  backend_->OnSessionPaused();
+  EXPECT_TRUE(other->paused());
+  EXPECT_TRUE(same->paused());
+  backend_->ResumeOtherCard(other_.path);
+  EXPECT_FALSE(other->paused());
+  EXPECT_TRUE(same->paused()) << "another card's resume reached this card's";
+  EXPECT_TRUE(backend_->compositor()->paused());
+  backend_->OnSessionPaused();
+  backend_->OnSessionResumed(backend_->drm_fd());
+  EXPECT_FALSE(same->paused());
+  EXPECT_FALSE(backend_->compositor()->paused());
+  EXPECT_TRUE(other->paused()) << "this card's resume reached another card's";
 }
 
 TEST(DrmBackendVkmsDualRefusal, AnAngleThatIsNotAQuarterTurnIsRefused) {

@@ -59,6 +59,7 @@
 #include "backend/drm_kms_egl/drm_capture.h"
 #include "backend/drm_kms_egl/drm_compositor.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
+#include "backend/drm_kms_egl/drm_other_card.h"
 #include "backend/drm_kms_egl/drm_session.h"
 #include "backend/drm_kms_egl/gl_cursor.h"
 #if !BUILD_COMPOSITOR
@@ -362,6 +363,9 @@ std::unique_ptr<DrmBackend> DrmBackend::Create(const DrmConfig& cfg,
                                      const int new_fd) {
           if (homescreen::DrmSession::SameDevice(device, path)) {
             raw->OnSessionResumed(new_fd);
+          } else {
+            // An output on another card comes back with that card (#1004).
+            raw->ResumeOtherCard(device);
           }
         }));
   }
@@ -493,11 +497,17 @@ DrmBackend::~DrmBackend() {
   if (egl_display_ != EGL_NO_DISPLAY && egl_context_ != EGL_NO_CONTEXT) {
     eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
   }
+  // Another card's reader first: an event it is dispatching names one of the
+  // compositors cleared below.
+  for (const auto& card : other_cards_) {
+    card->StopFlipReader();
+  }
   for (const auto& extra : extra_outputs_) {
     view_outputs_.erase(extra.view_id);
   }
   extra_outputs_.clear();
   compositor_.reset();
+  other_cards_.clear();
 #endif
 
   // Platform-view frees no present ran, while the context is current.
@@ -1872,7 +1882,10 @@ void DrmBackend::OnSessionResumed(const int new_fd) {
   // each re-modesets on its next commit. The frame scheduled below is every
   // view's.
   for (const auto& extra : extra_outputs_) {
-    extra.compositor->OnResume();
+    // Another card's resume brings its outputs back (ResumeOtherCard).
+    if (extra.compositor->card() == nullptr) {
+      extra.compositor->OnResume();
+    }
   }
 #endif
   mode_set_ = false;
@@ -2928,8 +2941,12 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
                                       const int rotation,
                                       DrmOutputContext& out,
                                       uint32_t& width_mm,
-                                      uint32_t& height_mm) {
-  drmModeRes* res = drmModeGetResources(drm_dev_->fd());
+                                      uint32_t& height_mm,
+                                      DrmOtherCard* card) {
+  const int fd = card != nullptr ? card->fd() : drm_dev_->fd();
+  std::vector<uint32_t>& used_crtcs =
+      card != nullptr ? card->used_crtcs() : used_crtcs_;
+  drmModeRes* res = drmModeGetResources(fd);
   if (res == nullptr) {
     ihs::log::error("[DrmBackend] drmModeGetResources failed: {}",
                     std::strerror(errno));
@@ -2942,8 +2959,7 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
 
   drmModeConnector* connector = nullptr;
   for (int i = 0; i < res->count_connectors; ++i) {
-    drmModeConnector* c =
-        drmModeGetConnector(drm_dev_->fd(), res->connectors[i]);
+    drmModeConnector* c = drmModeGetConnector(fd, res->connectors[i]);
     if (c != nullptr && c->connection == DRM_MODE_CONNECTED &&
         c->count_modes > 0 && name_of(c) == connector_name) {
       connector = c;
@@ -2968,15 +2984,14 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
   uint32_t crtc_id = 0;
   uint32_t crtc_index = 0;
   for (int e = 0; e < connector->count_encoders && crtc_id == 0; ++e) {
-    drmModeEncoder* enc =
-        drmModeGetEncoder(drm_dev_->fd(), connector->encoders[e]);
+    drmModeEncoder* enc = drmModeGetEncoder(fd, connector->encoders[e]);
     if (enc == nullptr) {
       continue;
     }
     for (int c = 0; c < res->count_crtcs; ++c) {
       if ((enc->possible_crtcs & (1u << c)) != 0 &&
-          std::find(used_crtcs_.begin(), used_crtcs_.end(), res->crtcs[c]) ==
-              used_crtcs_.end()) {
+          std::find(used_crtcs.begin(), used_crtcs.end(), res->crtcs[c]) ==
+              used_crtcs.end()) {
         crtc_id = res->crtcs[c];
         crtc_index = static_cast<uint32_t>(c);
         break;
@@ -2996,14 +3011,22 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
                     connector_name);
     return false;
   }
-  used_crtcs_.push_back(crtc_id);
+  used_crtcs.push_back(crtc_id);
   // The whole mode, turned when rotated, as the primary renders when it is
   // not given a size.
   const Extents ext =
       ExtentsForMode(std::nullopt, std::nullopt, rotation, mode);
+  // Another card is probed for its first output, as this one was for the
+  // primary: its formats and fences are its own.
+  if (card != nullptr && card->resolved() == nullptr) {
+    card->SetResolved(std::make_unique<homescreen::driver_probe::Resolved>(
+        homescreen::driver_probe::Resolve(fd, connector_id, crtc_id, cfg_)));
+    homescreen::driver_probe::LogResolved(*card->resolved());
+  }
   out = DrmOutputContext(crtc_id, crtc_index, connector_id, mode, ext.fb_w,
-                         ext.fb_h, &resolved(), rotation, ext.render_w,
-                         ext.render_h);
+                         ext.fb_h,
+                         card != nullptr ? card->resolved() : &resolved(),
+                         rotation, ext.render_w, ext.render_h);
   ihs::log::info(
       "[DrmBackend] additional output '{}': connector={} crtc={} mode={}x{}@{} "
       "rotation={}",
@@ -3014,7 +3037,8 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
 
 bool DrmBackend::AddOutput(const std::string& connector_name,
                            const int64_t view_id,
-                           const int rotation) {
+                           const int rotation,
+                           const std::string& device) {
   if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) {
     ihs::log::error(
         "[DrmBackend] output {} not added: rotation {} is not 0, 90, 180 or "
@@ -3022,14 +3046,30 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
         connector_name, rotation);
     return false;
   }
+  DrmOtherCard* card = nullptr;
+  if (!device.empty() &&
+      !homescreen::DrmSession::SameDevice(device, cfg_.drm_device)) {
+    // A lease is master over its objects on one card; another is not in it.
+    if (cfg_.lease_revoked) {
+      ihs::log::warn(
+          "[DrmBackend] output {} on {} not added: a lease holds the outputs "
+          "of one card",
+          connector_name, device);
+      return false;
+    }
+    card = OtherCardFor(device);
+    if (card == nullptr) {
+      return false;
+    }
+  }
   DrmOutputContext ctx;
   uint32_t width_mm = 0;
   uint32_t height_mm = 0;
-  if (!ResolveOutputContext(connector_name, rotation, ctx, width_mm,
-                            height_mm)) {
+  if (!ResolveOutputContext(connector_name, rotation, ctx, width_mm, height_mm,
+                            card)) {
     return false;
   }
-  auto compositor = std::make_unique<DrmCompositor>(this, ctx);
+  auto compositor = std::make_unique<DrmCompositor>(this, ctx, card);
   // Additional outputs do not drive the engine's single vsync (view 0 does).
   compositor->SetDrivesVsync(false);
   compositor->SetClockViewId(view_id);
@@ -3043,26 +3083,88 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
                   rotation, ctx.mode(), width_mm, height_mm});
   view_outputs_[view_id] = raw;
 #if HAVE_DRM_CAPTURE
-  capture_extra_.push_back({view_id, ctx.crtc_id()});
+  // The capture reads this card's CRTCs.
+  if (card == nullptr) {
+    capture_extra_.push_back({view_id, ctx.crtc_id()});
+  }
 #endif
+  if (card != nullptr) {
+    // Its flips arrive on its own fd; each names the compositor that
+    // committed, as on this card.
+    card->StartFlipReader(&DrmBackend::UnifiedPageFlipHandler);
+    ihs::log::info("[DrmBackend] output {} (view {}) is on {}", connector_name,
+                   view_id, card->path());
+  }
   return true;
+}
+
+DrmOtherCard* DrmBackend::OtherCardFor(const std::string& device) {
+  for (const auto& c : other_cards_) {
+    if (homescreen::DrmSession::SameDevice(c->path(), device)) {
+      return c.get();
+    }
+  }
+  std::string err;
+  auto card = DrmOtherCard::Open(device, session_, err);
+  if (card == nullptr) {
+    ihs::log::error("[DrmBackend] {}", err);
+    return nullptr;
+  }
+  other_cards_.push_back(std::move(card));
+  return other_cards_.back().get();
+}
+
+std::vector<std::string> DrmBackend::OtherCards() const {
+  std::vector<std::string> paths;
+  paths.reserve(other_cards_.size());
+  for (const auto& c : other_cards_) {
+    paths.push_back(c->path());
+  }
+  return paths;
+}
+
+void DrmBackend::ResumeOtherCard(const std::string_view device) {
+  bool resumed = false;
+  for (const auto& extra : extra_outputs_) {
+    const DrmOtherCard* card = extra.compositor->card();
+    if (card != nullptr &&
+        homescreen::DrmSession::SameDevice(card->path(), device)) {
+      extra.compositor->OnResume();
+      resumed = true;
+    }
+  }
+  if (resumed) {
+    ihs::log::info("[DrmBackend] session resumed on {}", device);
+    // The primary's resume may have drawn its frame before this card came
+    // back; its views need one of their own.
+    KickFrameForModeChange();
+  }
 }
 
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::OnAdditionalOutputReconfigured(
     const std::string_view connector_name,
     const std::string_view device) {
-  if (!device.empty()) {
-    return std::nullopt;  // every output here is on this backend's card
-  }
+  // Connector names repeat across cards: match the card as well (#1004).
+  const bool this_card = device.empty() || homescreen::DrmSession::SameDevice(
+                                               device, cfg_.drm_device);
   const auto it = std::find_if(
-      extra_outputs_.begin(), extra_outputs_.end(),
-      [&](const ExtraOutput& o) { return o.connector_name == connector_name; });
+      extra_outputs_.begin(), extra_outputs_.end(), [&](const ExtraOutput& o) {
+        const DrmOtherCard* card = o.compositor->card();
+        if (o.connector_name != connector_name) {
+          return false;
+        }
+        return card == nullptr
+                   ? this_card
+                   : !this_card && homescreen::DrmSession::SameDevice(
+                                       card->path(), device);
+      });
   if (it == extra_outputs_.end() || drm_dev_ == nullptr) {
     return std::nullopt;
   }
-  drmModeConnector* connector =
-      drmModeGetConnector(drm_dev_->fd(), it->connector_id);
+  const DrmOtherCard* card = it->compositor->card();
+  drmModeConnector* connector = drmModeGetConnector(
+      card != nullptr ? card->fd() : drm_dev_->fd(), it->connector_id);
   if (connector == nullptr || connector->connection != DRM_MODE_CONNECTED ||
       connector->count_modes == 0) {
     // Gone or empty: keep driving what we have, as the primary does.
@@ -3129,9 +3231,16 @@ std::vector<DrmBackend::ViewOutputSpec> DrmBackend::AdditionalViews() const {
 #else
 bool DrmBackend::AddOutput(const std::string& /*connector_name*/,
                            int64_t /*view_id*/,
-                           int /*rotation*/) {
+                           int /*rotation*/,
+                           const std::string& /*device*/) {
   return false;
 }
+
+std::vector<std::string> DrmBackend::OtherCards() const {
+  return {};
+}
+
+void DrmBackend::ResumeOtherCard(std::string_view /*device*/) {}
 
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::OnAdditionalOutputReconfigured(std::string_view /*connector_name*/,

@@ -52,6 +52,7 @@
 
 class DrmCompositor;
 class DrmDisplay;
+class DrmOtherCard;
 class TaskRunner;
 namespace ihs::hud {
 class GlHud;
@@ -292,9 +293,22 @@ class DrmBackend : public Backend, public IFlipSink {
   // @p rotation turns this output's picture on the GPU, counter-clockwise in
   // degrees, as --drm-rotation turns the primary's (#848): the view is laid
   // out at the turned extent. Anything but 0/90/180/270 is refused.
+  //
+  // @p device names the card the connector is on when it is not this one
+  // (#1004). That card is opened (through the session when there is one), its
+  // outputs commit there, and their buffers are drawn here, LINEAR, and
+  // imported. Empty, or this card's path, is this card.
   bool AddOutput(const std::string& connector_name,
                  int64_t view_id,
-                 int rotation = 0);
+                 int rotation = 0,
+                 const std::string& device = {});
+
+  // The other cards AddOutput opened, by path, for the display to watch.
+  [[nodiscard]] std::vector<std::string> OtherCards() const;
+  // Resumes the outputs on the other card at @p device: the session's
+  // resume for that card. No-op for a card no output is on, and when
+  // BUILD_COMPOSITOR is off.
+  void ResumeOtherCard(std::string_view device);
 
   [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const override;
 
@@ -953,6 +967,9 @@ class DrmBackend : public Backend, public IFlipSink {
   // Additional outputs this backend drives for one engine: each owns a
   // compositor bound to its own CRTC, sharing this backend's EGL/GBM. Built by
   // AddOutput; destroyed with the backend.
+  // Cards other than this one that additional outputs are on (#1004).
+  // Declared before extra_outputs_ so they outlive the compositors on them.
+  std::vector<std::unique_ptr<DrmOtherCard>> other_cards_;
   struct ExtraOutput {
     int64_t view_id;
     std::unique_ptr<DrmCompositor> compositor;
@@ -974,11 +991,17 @@ class DrmBackend : public Backend, public IFlipSink {
   // CRTCs already claimed (primary + each AddOutput) so additional outputs pick
   // a distinct one. Seeded with the primary CRTC after InitDrm.
   std::vector<uint32_t> used_crtcs_;
+  // @p card is the output's card, null for this one.
   bool ResolveOutputContext(const std::string& connector_name,
                             int rotation,
                             DrmOutputContext& out,
                             uint32_t& width_mm,
-                            uint32_t& height_mm);
+                            uint32_t& height_mm,
+                            DrmOtherCard* card = nullptr);
+  // The open card at @p device, opening it the first time. Null when it
+  // cannot be had.
+  DrmOtherCard* OtherCardFor(const std::string& device);
+
 #endif
 #if HAVE_DRM_CURSOR
   std::unique_ptr<homescreen::DrmCursor> cursor_{};
