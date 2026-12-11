@@ -194,3 +194,22 @@ TEST(HomescreenConfigurationMsaa, CliZeroOverridesNonZeroTomlValue) {
   ASSERT_TRUE(from_toml.msaa_samples.has_value());
   EXPECT_EQ(*from_toml.msaa_samples, 0u);
 }
+
+// [global] memory_pressure* (#992): read as given; validated where used.
+TEST(ConfigurationMemoryPressure, ReadsTheGlobalKeys) {
+  const auto c = ParseGlobal(R"(
+[global]
+memory_pressure = "meminfo"
+memory_pressure_stall_ms = 300
+memory_pressure_window_ms = 4000
+memory_pressure_available_percent = 8
+)");
+  EXPECT_EQ(c.memory_pressure.mode, std::optional<std::string>("meminfo"));
+  EXPECT_EQ(c.memory_pressure.stall_ms, std::optional<int64_t>(300));
+  EXPECT_EQ(c.memory_pressure.window_ms, std::optional<int64_t>(4000));
+  EXPECT_EQ(c.memory_pressure.available_percent, std::optional<int64_t>(8));
+
+  const auto unset = ParseGlobal("[global]\n");
+  EXPECT_FALSE(unset.memory_pressure.mode.has_value());
+  EXPECT_FALSE(unset.memory_pressure.window_ms.has_value());
+}

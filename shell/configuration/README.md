@@ -325,6 +325,10 @@ file see
 | `[global]` | `disable_cursor` | `bool` | `false` | `true\|false` | all |
 | `[global]` | `enable_mcp` | `bool` | `false` | `true\|false` | all |
 | `[global]` | `mcp_allowed_tools` | `array<string>` | `all tools` | `array of tool names` | all |
+| `[global]` | `memory_pressure` | `string` | `off` | `off\|auto\|psi\|meminfo` | all |
+| `[global]` | `memory_pressure_available_percent` | `int` | `5` | `1..50` | all |
+| `[global]` | `memory_pressure_stall_ms` | `int` | `150` | `1..window` | all |
+| `[global]` | `memory_pressure_window_ms` | `int` | `2000` | `500..10000` | all |
 | `[global]` | `msaa_samples` | `int` | `wayland-egl: 4 with BUILD_EGL_ENABLE_MULTISAMPLE, else 0; drm-kms-egl: 0` | `0\|2\|4\|8` | wayland-egl, drm-kms-egl |
 | `[global]` | `wayland_event_mask` | `string` | `—` | `comma/space list` | wayland |
 | `[sentry]` | `attachments` | `string` | `[]` | `array<path>` | all |

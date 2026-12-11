@@ -1057,6 +1057,10 @@ bool FlutterView::PostToPlatformThread(std::function<void()> fn) const {
   return true;
 }
 
+bool FlutterView::NotifyLowMemory() const {
+  return m_flutter_engine && m_flutter_engine->NotifyLowMemoryWarning();
+}
+
 PlatformViewRegistry* FlutterView::GetPlatformViewRegistry() const {
   if (!m_flutter_engine) {
     return nullptr;  // before Initialize(); no plugin can be registered yet

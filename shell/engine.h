@@ -284,6 +284,14 @@ class Engine {
       size_t data_length) const;
 
   /**
+   * @brief Tell the engine the system is low on memory (#992): it purges its
+   * caches and sends memoryPressure on flutter/system for the app.
+   * Posted to the platform thread, where the engine requires it.
+   * @return true when queued: the engine is running
+   */
+  bool NotifyLowMemoryWarning();
+
+  /**
    * @brief Send platform message
    * @param[in] channel Destination channel
    * @param[in] message Message to send

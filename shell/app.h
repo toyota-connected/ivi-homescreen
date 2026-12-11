@@ -29,6 +29,7 @@
 #include "configuration/configuration.h"
 #include "display/output.h"
 #include "logging/logger.hpp"
+#include "memory_pressure.h"
 #include "view/flutter_view.h"
 
 #include "asio/executor_work_guard.hpp"
@@ -185,6 +186,13 @@ class App final {
   std::vector<std::unique_ptr<FlutterView>> m_views;
   // One per display that reports hotplug; cleared before the displays go.
   std::vector<std::unique_ptr<OutputWatch>> m_output_watches;
+
+  // #992: from [global] memory_pressure*, and the monitor Run() drives on the
+  // shared reactor. Declared after primary_ioc_, so it goes before it.
+  homescreen::MemoryPressureConfig memory_pressure_config_;
+  std::unique_ptr<homescreen::MemoryPressureMonitor> memory_pressure_;
+  // Every view's engine, once per pressure episode. Platform thread.
+  void NotifyLowMemory(const std::string& why) const;
 #if BUILD_WATCHDOG
   mutable std::chrono::steady_clock::time_point next_pet_;
 #endif

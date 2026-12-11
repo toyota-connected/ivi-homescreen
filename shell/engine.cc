@@ -938,6 +938,20 @@ FlutterEngineResult Engine::SendPlatformMessageResponse(
                                                        data, data_length);
 }
 
+bool Engine::NotifyLowMemoryWarning() {
+  if (m_flutter_engine == nullptr || !m_platform_task_runner) {
+    return false;
+  }
+  // The engine checks it is called on its platform thread.
+  m_platform_task_runner->Post([this] {
+    if (m_flutter_engine != nullptr && LibFlutterEngine->NotifyLowMemoryWarning(
+                                           m_flutter_engine) != kSuccess) {
+      ihs::log::warn("[memory] the engine refused the low-memory warning");
+    }
+  });
+  return true;
+}
+
 bool Engine::SendPlatformMessage(
     const char* channel,
     std::unique_ptr<std::vector<uint8_t>> message,

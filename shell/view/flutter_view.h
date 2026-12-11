@@ -231,6 +231,12 @@ class FlutterView {
   [[nodiscard]] PlatformViewRegistry* GetPlatformViewRegistry() const;
 
   /**
+   * @brief Tell this view's engine the system is low on memory (#992).
+   * @return false before Initialize() or once the engine is gone
+   */
+  bool NotifyLowMemory() const;
+
+  /**
    * @brief Which platform views each presented frame composites; the engine
    * feeds it every frame, and it suspends the views that leave the scene.
    * @relation

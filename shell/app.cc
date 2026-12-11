@@ -393,6 +393,16 @@ bool App::RemoveView(FlutterView* view) {
 
 App::App(const std::vector<Configuration::Config>& configs) {
   IHS_DEBUG("+App::App");
+  if (!configs.empty()) {
+    // Process-wide, so the first config's [global] decides.
+    const auto& mp = configs.front().memory_pressure;
+    std::vector<std::string> errors;
+    memory_pressure_config_ = homescreen::MemoryPressureConfigFrom(
+        mp.mode, mp.stall_ms, mp.window_ms, mp.available_percent, &errors);
+    for (const auto& e : errors) {
+      ihs::log::error("[memory] {}", e);
+    }
+  }
   // One display per device-context; view_display[i] is the display config i
   // runs on (views sharing a context share a display).
   const std::vector<std::shared_ptr<IDisplay>> view_display =
@@ -760,6 +770,17 @@ int App::Loop() const {
   return 0;
 }
 
+void App::NotifyLowMemory(const std::string& why) const {
+  size_t told = 0;
+  for (auto const& view : m_views) {
+    if (view->NotifyLowMemory()) {
+      ++told;
+    }
+  }
+  ihs::log::warn("[memory] low on memory ({}): told {} of {} engine(s)", why,
+                 told, m_views.size());
+}
+
 int App::Run() {
   // The shared reactor is owned by App and drives every backend. Reactor
   // backends (Wayland) armed their display fds onto it in the ctor
@@ -892,7 +913,17 @@ int App::Run() {
   });
   arm_wake();
 
+  // Off by default: no monitor, so nothing opened, armed or logged.
+  if (memory_pressure_config_.mode != homescreen::MemoryPressureMode::kOff) {
+    memory_pressure_ = std::make_unique<homescreen::MemoryPressureMonitor>(
+        ioc, memory_pressure_config_,
+        [this](const std::string& why) { NotifyLowMemory(why); });
+    memory_pressure_->Start();
+  }
+
   primary_ioc_.run();
+
+  memory_pressure_.reset();
 
   // Detach from the shared eventfd so asio does not close it.
   std::error_code ec;

@@ -30,6 +30,22 @@
   # type=array<string> default=all tools values=array of tool names applies=all
   mcp_allowed_tools =
 
+  # When to tell the engines the system is low on memory, so apps drop their image caches and the engine its GPU caches (FlutterEngineNotifyLowMemoryWarning, which also sends memoryPressure on flutter/system). psi: a pressure stall trigger on /proc/pressure/memory. meminfo: MemAvailable read every 2 s. auto: psi where the kernel takes the trigger, else meminfo. One notice per episode. Off by default; the tuning keys below need a source set here.
+  # type=string default=off values=off|auto|psi|meminfo applies=all
+  memory_pressure =
+
+  # meminfo: MemAvailable below this percentage of MemTotal is pressure; it re-arms 2 points above.
+  # type=int default=5 values=1..50 applies=all
+  memory_pressure_available_percent =
+
+  # psi: the memory stall within the window that counts as pressure.
+  # type=int default=150 values=1..window applies=all
+  memory_pressure_stall_ms =
+
+  # psi: the window. An unprivileged process may only use a multiple of 2000; otherwise the trigger is refused and auto falls back to meminfo.
+  # type=int default=2000 values=500..10000 applies=all
+  memory_pressure_window_ms =
+
   # MSAA sample count; 0 disables it. wayland-egl: with the compositor it sizes the root backing store under Impeller only (clamped to GL_MAX_SAMPLES; Skia anti-aliases on its own, so its backing store stays single sample) and the window surface stays single sample; without, the window surface gets it, stepping down to what the driver has. Impeller treats 2 and 8 as 4. drm-kms-egl (and wayland-leased-drm-egl), on a BUILD_COMPOSITOR build: off unless set; when set, under Impeller only, every Flutter backing store is multisampled (clamped to GL_MAX_SAMPLES) and resolved into the scanout buffer each present; see the backend README for the per-store cost. Unset under Impeller, the startup log says Impeller will not anti-alias. Other backends, and DRM EGL without the compositor, ignore it, with a warning. An invalid value is fatal on the command line and ignored, with an error, in TOML.
   # type=int default=wayland-egl: 4 with BUILD_EGL_ENABLE_MULTISAMPLE, else 0; drm-kms-egl: 0 values=0|2|4|8 applies=wayland-egl, drm-kms-egl
   msaa_samples =
