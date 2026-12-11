@@ -2484,6 +2484,13 @@ TEST_F(PvHostVkmsVk, AFrameSubmittedJustAfterTheFlipMakesTheNextVblank) {
     }
     const uint64_t first = seq + 1;
     std::atomic<bool> producer_ok{true};
+    // At once, the producer goes only once Flutter's present for that flip
+    // has returned, as the case means it to. Timing alone does not hold it:
+    // under load, a present starting at +1 ms can still be compositing at
+    // +2 ms and take the producer's frame with it (#1010). With the window,
+    // the present waits for the window, so there is nothing to order.
+    const bool after_present = window_ns == 0;
+    std::atomic<uint64_t> presented_flip{0};
     std::thread producer([&] {
       uint64_t flip = backend_->LastFlipNsForTest();
       for (int i = 0; i < kFrames; ++i) {
@@ -2491,6 +2498,13 @@ TEST_F(PvHostVkmsVk, AFrameSubmittedJustAfterTheFlipMakesTheNextVblank) {
         if (flip == 0) {
           producer_ok = false;
           return;
+        }
+        if (after_present) {
+          const uint64_t give_up = NowNs() + 1'000'000'000ULL;
+          while (presented_flip.load(std::memory_order_acquire) < flip &&
+                 NowNs() < give_up) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+          }
         }
         SleepUntil(flip + kProducerAt);
         const uint64_t s = first + static_cast<uint64_t>(i);
@@ -2511,7 +2525,10 @@ TEST_F(PvHostVkmsVk, AFrameSubmittedJustAfterTheFlipMakesTheNextVblank) {
       }
       SleepUntil(flip + kFlutterAt);
       EXPECT_TRUE(Present()) << "present " << i;
+      presented_flip.store(flip, std::memory_order_release);
     }
+    // A producer still waiting on a present that will not come.
+    presented_flip.store(UINT64_MAX, std::memory_order_release);
     producer.join();
     seq = first + kFrames;
     // The last presents' flips report the last frames.
