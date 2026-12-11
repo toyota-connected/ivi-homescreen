@@ -367,16 +367,20 @@ bool DiscoverScanoutTarget(int drm_fd,
                            const std::string& mode_spec,
                            uint32_t want_connector_id,
                            ScanoutTarget& out,
-                           std::string& err) {
+                           std::string& err,
+                           const std::string& connector_name,
+                           const std::vector<uint32_t>& taken_crtcs) {
   if (drm_fd < 0) {
     err = "DiscoverScanoutTarget: invalid fd";
     return false;
   }
   // A lease pins by id: the compositor already chose, and its choice outranks
-  // any name the operator asked for.
-  return DiscoverScanoutTargetOnFd(drm_fd, fourcc, mode_spec, want_connector_id,
-                                   /*want_connector_name=*/std::string(), out,
-                                   err, /*taken_crtcs=*/{});
+  // any name the operator asked for. An id of 0 is an additional output in
+  // the lease, which goes by name.
+  return DiscoverScanoutTargetOnFd(
+      drm_fd, fourcc, mode_spec, want_connector_id,
+      want_connector_id != 0 ? std::string() : connector_name, out, err,
+      taken_crtcs);
 }
 
 }  // namespace drm_kms_vulkan

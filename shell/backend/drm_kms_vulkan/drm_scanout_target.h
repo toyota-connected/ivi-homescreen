@@ -87,11 +87,17 @@ bool DiscoverScanoutTarget(const std::string& drm_device,
 // the requested set is only a suggestion and the compositor picks the final set
 // -- so without it the probe can modeset the wrong panel and leave the
 // requested one dark, silently.
+//
+// An additional output inside the lease (#1008) passes 0 and pins by
+// @p connector_name instead, with the CRTCs the lease's other outputs drive
+// as @p taken_crtcs.
 bool DiscoverScanoutTarget(int drm_fd,
                            uint32_t fourcc,
                            const std::string& mode_spec,
                            uint32_t want_connector_id,
                            ScanoutTarget& out,
-                           std::string& err);
+                           std::string& err,
+                           const std::string& connector_name = {},
+                           const std::vector<uint32_t>& taken_crtcs = {});
 
 }  // namespace drm_kms_vulkan

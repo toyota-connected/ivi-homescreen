@@ -18,6 +18,7 @@
 
 #include "logging/logging.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -940,6 +941,25 @@ LeaseClient::Result LeaseClient::Acquire(const LeaseConfig& cfg) {
   // this read without this copy). Nothing below may dereference `conn` except
   // GetProxy() before submit, which happens before any dispatch.
   const LeaseOffer requested = conn->offer;
+  // The other connectors asked for, found the same way and read only before
+  // submit, as `conn` is.
+  std::vector<Connector*> additional;
+  for (const auto& name : cfg.additional_connectors) {
+    Connector* found = nullptr;
+    for (const auto& c : dev->connectors) {
+      if (!c->withdrawn && c->offer.name == name) {
+        found = c.get();
+        break;
+      }
+    }
+    if (found == nullptr) {
+      ihs::log::warn("[leased-drm] connector '{}' is not offered; leasing {}",
+                     name, requested.name);
+    } else if (found != conn && std::find(additional.begin(), additional.end(),
+                                          found) == additional.end()) {
+      additional.push_back(found);
+    }
+  }
 
   ihs::log::info("[leased-drm] requesting connector '{}' (id {}) on {}",
                  requested.name, requested.connector_id,
@@ -962,6 +982,11 @@ LeaseClient::Result LeaseClient::Acquire(const LeaseConfig& cfg) {
     // generated class has no _Dispatch to install a dispatcher for.
     request.Attach(req_proxy);
     request.RequestConnector(conn->GetProxy());
+    for (Connector* c : additional) {
+      ihs::log::info("[leased-drm] also requesting connector '{}' (id {})",
+                     c->offer.name, c->offer.connector_id);
+      request.RequestConnector(c->GetProxy());
+    }
 
     auto* lease_proxy =
         wl::construct<lease_proto::wp_drm_lease_v1_traits,

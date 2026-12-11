@@ -332,6 +332,11 @@ class DrmBackend : public Backend, public IFlipSink {
   // Runs what ScheduleDeferredDestroy queued. Raster thread, context current.
   void RunDeferredDestroys();
 
+  // True once the lease this backend runs on is revoked, logged the first
+  // time. Every output's compositor checks it before it commits: the leased
+  // objects are gone from the fd's view, so no commit naming them succeeds.
+  [[nodiscard]] bool LeaseRevoked();
+
   bool MakeCurrent() const;
   bool ClearCurrent() const;
   bool MakeResourceCurrent() const;

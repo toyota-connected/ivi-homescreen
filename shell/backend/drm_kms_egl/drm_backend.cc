@@ -2354,6 +2354,18 @@ void DrmBackend::RunDeferredDestroys() {
   }
 }
 
+bool DrmBackend::LeaseRevoked() {
+  if (!cfg_.lease_revoked || !cfg_.lease_revoked()) {
+    return false;
+  }
+  if (!lease_revoked_logged_.exchange(true, std::memory_order_relaxed)) {
+    ihs::log::warn(
+        "[DrmBackend] lease revoked — gating presents; the panel stops "
+        "updating until the lease is reacquired");
+  }
+  return true;
+}
+
 bool DrmBackend::Present() {
   // Before the gates below: the frees need only the context, which a present
   // has current whether or not it reaches the display.
@@ -2378,12 +2390,7 @@ bool DrmBackend::Present() {
   // join it. Unlike a VT pause this never resolves on its own: OnSessionResumed
   // has no counterpart until reacquire, so the exit policy is the way out.
   // Ack the frame without touching GL/KMS.
-  if (cfg_.lease_revoked && cfg_.lease_revoked()) {
-    if (!lease_revoked_logged_.exchange(true, std::memory_order_relaxed)) {
-      ihs::log::warn(
-          "[DrmBackend] lease revoked — gating presents; the panel stops "
-          "updating until the lease is reacquired");
-    }
+  if (LeaseRevoked()) {
     return true;
   }
   // Reclaim a buffer orphaned by a flip dropped during a VT-switch pause:

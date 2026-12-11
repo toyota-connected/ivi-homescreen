@@ -44,12 +44,14 @@ extern "C" {
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -189,6 +191,12 @@ class MockCompositor {
 
   // Tolerates a half-constructed mock: the constructor bails out early if
   // mkdtemp or wl_display_create fails, leaving these null/empty.
+  // The connectors request_connector named, in order.
+  std::vector<std::string> Requested() {
+    const std::lock_guard<std::mutex> lock(requested_mu_);
+    return requested_;
+  }
+
   ~MockCompositor() {
     if (display_ != nullptr) {
       wl_display_terminate(display_);
@@ -311,9 +319,23 @@ class MockCompositor {
   } kConnectorImpl{&MockCompositor::ConnectorDestroy};
 
   // wp_drm_lease_request_v1
+  // Records which offered connector each request_connector named (single
+  // device configs only: the index is into connector_res_).
   static void RequestConnector(wl_client* /*client*/,
-                               wl_resource* /*req*/,
-                               wl_resource* /*connector*/) {}
+                               wl_resource* req,
+                               wl_resource* connector) {
+    auto* self = static_cast<MockCompositor*>(wl_resource_get_user_data(req));
+    const auto it = std::find(self->connector_res_.begin(),
+                              self->connector_res_.end(), connector);
+    const auto index =
+        static_cast<size_t>(std::distance(self->connector_res_.begin(), it));
+    if (it == self->connector_res_.end() || self->cfg_.devices.empty() ||
+        index >= self->cfg_.devices[0].connectors.size()) {
+      return;
+    }
+    const std::lock_guard<std::mutex> lock(self->requested_mu_);
+    self->requested_.push_back(self->cfg_.devices[0].connectors[index].name);
+  }
 
   // wl_display_destroy does not reap a still-armed timer source, so the source
   // owns itself: it fires once, removes itself, and frees its context.
@@ -391,6 +413,8 @@ class MockCompositor {
   } kLeaseImpl{&MockCompositor::LeaseDestroy};
 
   MockConfig cfg_;
+  std::mutex requested_mu_;
+  std::vector<std::string> requested_;
 
   // Connector/device resources from the most recent bind, so a grant policy can
   // withdraw a connector after leasing it out. Non-owning: libwayland destroys
@@ -666,6 +690,24 @@ TEST(LeaseClient, SelectsTheNamedConnector) {
   ASSERT_NE(res.hold, nullptr) << homescreen::ToString(res.error);
   EXPECT_EQ(res.hold->connector_name(), "DP-1");
   EXPECT_EQ(res.hold->connector_id(), 43u);
+}
+
+// #1008: the outputs after the first are asked for in the same request; one
+// not offered is left out rather than failing the lease.
+TEST(LeaseClient, RequestsTheAdditionalConnectorsInTheSameLease) {
+  MockConfig cfg;
+  cfg.devices = {DeviceSpec{
+      {{"HDMI-A-1", "a", 42}, {"DP-1", "b", 43}, {"DP-2", "c", 44}}}};
+  MockCompositor mock{cfg};
+
+  LeaseConfig c = Cfg();
+  c.connector = "HDMI-A-1";
+  c.additional_connectors = {"DP-2", "HDMI-A-1", "Virtual-9"};
+  auto res = LeaseClient::Acquire(c);
+
+  ASSERT_NE(res.hold, nullptr) << homescreen::ToString(res.error);
+  EXPECT_EQ(res.hold->connector_name(), "HDMI-A-1");
+  EXPECT_EQ(mock.Requested(), (std::vector<std::string>{"HDMI-A-1", "DP-2"}));
 }
 
 TEST(LeaseClient, UnknownConnectorNameIsReported) {

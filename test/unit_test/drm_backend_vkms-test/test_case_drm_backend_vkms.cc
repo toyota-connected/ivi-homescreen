@@ -90,6 +90,7 @@ extern "C" {
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -1866,6 +1867,199 @@ TEST(DrmBackendVkmsDualRefusal, AnAngleThatIsNotAQuarterTurnIsRefused) {
   ASSERT_NE(backend, nullptr);
   EXPECT_FALSE(backend->AddOutput(card.connectors[1], 1, 45));
   EXPECT_TRUE(backend->AdditionalViews().empty());
+}
+
+// #1008: a lease of the dual card's two connectors and their CRTCs, one
+// backend on it with a view on each, until the lease is revoked. The lease is
+// made from this process's own master fd.
+class DrmBackendVkmsDualLease : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    card_ = FindVkmsDual();
+    if (card_.path.empty()) {
+      GTEST_SKIP() << "no vkms card with two connected outputs";
+    }
+    card_fd_ = ::open(card_.path.c_str(), O_RDWR | O_CLOEXEC);
+    if (card_fd_ < 0 || drmIsMaster(card_fd_) == 0) {
+      GTEST_SKIP() << "not DRM master on " << card_.path;
+    }
+    ResolveOutputs();
+    if (crtc_[0] == 0 || crtc_[1] == 0) {
+      GTEST_SKIP() << "no CRTC apiece for the two connectors";
+    }
+  }
+
+  void TearDown() override {
+    backend_.reset();
+    display_.reset();
+    if (lease_fd_ >= 0) {
+      ::close(lease_fd_);
+    }
+    if (card_fd_ >= 0) {
+      ::close(card_fd_);
+    }
+  }
+
+  // Leases the first @p outputs connectors with their CRTCs and starts a
+  // backend on the lease for the first of them.
+  void Lease(const size_t outputs) {
+    std::vector<uint32_t> objects;
+    for (size_t i = 0; i < outputs; ++i) {
+      objects.push_back(connector_[i]);
+      objects.push_back(crtc_[i]);
+    }
+    lease_fd_ = drmModeCreateLease(card_fd_, objects.data(),
+                                   static_cast<int>(objects.size()), O_CLOEXEC,
+                                   &lessee_);
+    ASSERT_GE(lease_fd_, 0) << "drmModeCreateLease: " << std::strerror(errno);
+    auto revoked = [this] { return revoked_.load(std::memory_order_acquire); };
+    display_ = std::make_unique<DrmDisplay>(
+        DrmDisplay::AdoptFd{}, 0, 0, 0.0, lease_fd_, card_.path,
+        /*fd_owner=*/nullptr, connector_[0], revoked);
+    drm::Device* dev = display_->SharedDevice();
+    ASSERT_NE(dev, nullptr);
+    DrmConfig cfg{card_.path, std::nullopt, std::nullopt, false};
+    cfg.no_seat = true;
+    cfg.disable_cursor = true;
+    cfg.lease_connector_id = connector_[0];
+    cfg.lease_revoked = revoked;
+    backend_ =
+        DrmBackend::Create(cfg, display_->session(), dev, display_.get());
+    ASSERT_NE(backend_, nullptr) << "DrmBackend::Create failed on the lease";
+    display_->SetFlipHandler(&DrmBackend::UnifiedPageFlipHandler);
+    display_->StartFlipReader();
+  }
+
+  // One cleared frame through @p comp, the way the engine presents a view.
+  [[nodiscard]] bool Present(DrmCompositor* comp,
+                             const uint32_t w,
+                             const uint32_t h) const {
+    FlutterBackingStoreConfig cfg{};
+    cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+    cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
+    FlutterBackingStore bs{};
+    if (!backend_->MakeCurrent() || !comp->CreateBackingStore(&cfg, &bs)) {
+      return false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, bs.open_gl.framebuffer.name);
+    glClearColor(0.0F, 0.5F, 1.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    FlutterLayer layer{};
+    layer.struct_size = sizeof(FlutterLayer);
+    layer.type = kFlutterLayerContentTypeBackingStore;
+    layer.backing_store = &bs;
+    layer.size = cfg.size;
+    const FlutterLayer* layers[] = {&layer};
+    const bool ok = comp->PresentLayers(layers, 1);
+    comp->CollectBackingStore(&bs);
+    return ok;
+  }
+
+  // The framebuffer @p crtc scans out, as the lessor sees it.
+  [[nodiscard]] uint32_t ScannedOut(const uint32_t crtc) const {
+    drmModeCrtc* c = drmModeGetCrtc(card_fd_, crtc);
+    const uint32_t fb = c != nullptr ? c->buffer_id : 0;
+    if (c != nullptr) {
+      drmModeFreeCrtc(c);
+    }
+    return fb;
+  }
+
+  void Revoke() {
+    ASSERT_EQ(drmModeRevokeLease(card_fd_, lessee_), 0);
+    revoked_.store(true, std::memory_order_release);
+  }
+
+  VkmsDualCard card_;
+  std::array<uint32_t, 2> connector_{};
+  std::array<uint32_t, 2> crtc_{};
+  std::unique_ptr<DrmDisplay> display_;
+  std::unique_ptr<DrmBackend> backend_;
+
+ private:
+  void ResolveOutputs() {
+    drmModeRes* res = drmModeGetResources(card_fd_);
+    if (res == nullptr) {
+      return;
+    }
+    std::vector<uint32_t> used;
+    for (int c = 0; c < res->count_connectors; ++c) {
+      drmModeConnector* conn =
+          drmModeGetConnector(card_fd_, res->connectors[c]);
+      if (conn == nullptr) {
+        continue;
+      }
+      const std::string name =
+          std::string(ConnectorTypeName(conn->connector_type)) + "-" +
+          std::to_string(conn->connector_type_id);
+      for (size_t i = 0; i < 2; ++i) {
+        if (name != card_.connectors[i]) {
+          continue;
+        }
+        connector_[i] = conn->connector_id;
+        for (int e = 0; e < conn->count_encoders && crtc_[i] == 0; ++e) {
+          drmModeEncoder* enc = drmModeGetEncoder(card_fd_, conn->encoders[e]);
+          if (enc == nullptr) {
+            continue;
+          }
+          for (int k = 0; k < res->count_crtcs; ++k) {
+            const uint32_t id = res->crtcs[k];
+            if ((enc->possible_crtcs & (1U << k)) != 0 &&
+                std::find(used.begin(), used.end(), id) == used.end()) {
+              crtc_[i] = id;
+              used.push_back(id);
+              break;
+            }
+          }
+          drmModeFreeEncoder(enc);
+        }
+      }
+      drmModeFreeConnector(conn);
+    }
+    drmModeFreeResources(res);
+  }
+
+  int card_fd_ = -1;
+  int lease_fd_ = -1;
+  uint32_t lessee_ = 0;
+  std::atomic<bool> revoked_{false};
+};
+
+TEST_F(DrmBackendVkmsDualLease,
+       BothLeasedOutputsPresentUntilTheLeaseIsRevoked) {
+  Lease(2);
+  ASSERT_NE(backend_, nullptr);
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1, 0));
+  DrmCompositor* first = backend_->compositor();
+  DrmCompositor* second = backend_->CompositorForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(second, first);
+  EXPECT_EQ(second->OutputForTest().crtc_id(), crtc_[1]);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(Present(first, card_.mode_w[0], card_.mode_h[0])) << i;
+    ASSERT_TRUE(Present(second, card_.mode_w[1], card_.mode_h[1])) << i;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const uint32_t fb0 = ScannedOut(crtc_[0]);
+  const uint32_t fb1 = ScannedOut(crtc_[1]);
+  EXPECT_NE(fb0, 0u);
+  EXPECT_NE(fb1, 0u) << "nothing reached the second leased CRTC";
+
+  Revoke();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_TRUE(Present(first, card_.mode_w[0], card_.mode_h[0])) << i;
+    EXPECT_TRUE(Present(second, card_.mode_w[1], card_.mode_h[1])) << i;
+  }
+  EXPECT_TRUE(backend_->LeaseRevoked());
+  EXPECT_EQ(ScannedOut(crtc_[1]), fb1) << "the second output kept committing";
+}
+
+TEST_F(DrmBackendVkmsDualLease, AConnectorOutsideTheLeaseIsRefused) {
+  Lease(1);
+  ASSERT_NE(backend_, nullptr);
+  EXPECT_FALSE(backend_->AddOutput(card_.connectors[1], 1, 0));
 }
 
 #if IHS_TEST_HAVE_CAPTURE

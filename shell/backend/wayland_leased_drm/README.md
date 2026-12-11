@@ -211,8 +211,12 @@ the difference between driving a connector a compositor handed you and grabbing 
 card outright, so falling back to an unleased backend would do the opposite of
 what was configured, on hardware you may not own.
 
-Scope today: one connector per lease, one lease per process. Multi-connector
-leases and lease-per-view are deferred; the protocol supports both.
+Scope today: one lease per process.  The `[[view.output]]` entries after the
+first are asked for in the same lease request and driven inside it, each as
+view 1, 2, ... on its own leased CRTC (#1008).  The compositor picks the final
+set: a connector it leaves out, or does not offer, is refused with a log line
+and the other views run.  A revoke stops them all.  Lease-per-view is
+deferred.
 
 ---
 
