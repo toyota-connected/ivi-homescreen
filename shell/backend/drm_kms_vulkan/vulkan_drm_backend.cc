@@ -528,6 +528,9 @@ VulkanDrmBackend::VulkanDrmBackend(std::string drm_device,
 }
 
 VulkanDrmBackend::~VulkanDrmBackend() {
+  if (plane_claims_) {
+    plane_claims_->Release(this);
+  }
   // First: the session can outlive this backend, and its handlers call in.
   if (session_ != nullptr) {
     for (const auto id : session_handlers_) {
@@ -1091,11 +1094,9 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // Give every layer its own KMS plane rather than blending them into one.
   // Off by default while it proves out; the blend path stays the fallback and
   // is what runs whenever a frame's layers do not all get planes.
-  // An additional output blends its layers into its primary plane: overlay
-  // planes can be shared between CRTCs, and two scenes picking them apart is
-  // not done yet.
-  plane_layers_ =
-      primary_ == nullptr && std::getenv("IVI_DRMVK_PLANE_LAYERS") != nullptr;
+  // On every output: the outputs of a card share a PlaneClaims, so no two
+  // scenes put a layer on the same shared overlay plane (#1005).
+  plane_layers_ = std::getenv("IVI_DRMVK_PLANE_LAYERS") != nullptr;
   // An overlay layer needs an alpha channel or it paints opaque black over
   // whatever plane is below it -- Flutter draws transparent pixels where a
   // platform view shows through. The blend path does not care, because it
@@ -2903,6 +2904,27 @@ void VulkanDrmBackend::CollectAcquireWait(CompositorState& c,
   c.pending_acquire_waits.push_back(sem);
 }
 
+void VulkanDrmBackend::ApplyPlaneClaims(CompositorState& c) {
+  if (plane_claims_ && c.scene) {
+    const std::vector<uint32_t> others = plane_claims_->HeldByOthers(this);
+    c.scene->set_planes_claimed_elsewhere(
+        drm::span<const uint32_t>(others.data(), others.size()));
+  }
+}
+
+void VulkanDrmBackend::NoteArmedPlanes(const drm::scene::CommitReport& report) {
+  if (!plane_claims_) {
+    return;
+  }
+  std::vector<uint32_t> armed;
+  for (const auto& p : report.placements) {
+    if (p.plane_id != 0) {
+      armed.push_back(p.plane_id);
+    }
+  }
+  plane_claims_->Set(this, std::move(armed));
+}
+
 size_t VulkanDrmBackend::PlaneBudget() const {
   // Every plane on the CRTC can take a layer -- the scene puts one small
   // enough on a cursor plane -- except the cursor plane the pointer holds.
@@ -4194,6 +4216,7 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   CompositorState& c = *compositor_;
   PublishLatchLead();  // the window may have moved since the last present
 #if BUILD_COMPOSITOR
+  ApplyPlaneClaims(c);
   // Before anything records: no frame of this present binds what is freed.
   ReapDeferredDestroys();
 #endif
@@ -4435,7 +4458,8 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   ScopedPresentation pres(c, modeset);
   // The plane path waits for no window: its flips are not judged.
   c.commit_target_ns.store(0, std::memory_order_release);
-  if (auto report = c.scene->commit(flags, this); !report) {
+  auto report = c.scene->commit(flags, this);
+  if (!report) {
     SettleModeChange(false, IsMasterRevoked(report.error()));
     // Same EACCES reasoning as the ring path below.
     if (IsMasterRevoked(report.error())) {
@@ -4466,6 +4490,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
         "[VulkanDrmBackend] presenting on KMS planes: {} layers, no blend",
         assigned);
   }
+  NoteArmedPlanes(*report);
   c.plane_topology_changed = false;
   SettleModeChange(true, false);
 #if defined(UNIT_TEST)
@@ -4705,6 +4730,9 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
     pres.Abort();
     return false;
   }
+#if BUILD_COMPOSITOR
+  NoteArmedPlanes(*report);
+#endif
 #if defined(UNIT_TEST)
   // The commit is in flight; on the pre-fix ordering the serial still names the
   // previous frame at this point, which is exactly what the flip event would
@@ -5460,6 +5488,24 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   output->hud_checked_ = true;
   output->hud_enabled_ = false;
 #endif
+  // One set of plane claims per card, shared by every output on it (#1005).
+  if (!other_card) {
+    if (!plane_claims_) {
+      plane_claims_ = std::make_shared<drm_kms_vulkan::PlaneClaims>();
+    }
+    output->plane_claims_ = plane_claims_;
+  } else {
+    for (const auto& o : extra_outputs_) {
+      if (o->other_card_ &&
+          homescreen::DrmSession::SameDevice(o->drm_device_, device)) {
+        output->plane_claims_ = o->plane_claims_;
+        break;
+      }
+    }
+    if (!output->plane_claims_) {
+      output->plane_claims_ = std::make_shared<drm_kms_vulkan::PlaneClaims>();
+    }
+  }
   // The CRTCs already driven on the card it is on.
   if (!other_card) {
     output->taken_crtcs_.push_back(scanout_crtc_id_);
