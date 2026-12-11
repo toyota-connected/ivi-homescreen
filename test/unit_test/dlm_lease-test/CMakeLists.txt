@@ -38,3 +38,7 @@ add_test(
         NAME ${TESTCASE_NAME}
         COMMAND ${TESTCASE_NAME}
 )
+
+# The vkms cards are shared by every test that drives them; one at a time
+# under ctest -j (#1010).
+set_tests_properties(${TESTCASE_NAME} PROPERTIES RESOURCE_LOCK vkms)
