@@ -210,6 +210,14 @@ the view it is for.
   keyboard focus; otherwise the IME gets an empty one. Key events are not
   per view in the embedder API; the framework sends them to the focused
   view.
+- **Seats.** Every seat's pointer, keyboard and touch are bound, so two
+  seats (weston adds one per RDP or VNC client) drive the views at once.
+  Seat n's pointer is device `n << 16` and its contacts `n << 16 | id`;
+  seat 0 keeps device 0 and the bare contact ids. Each pointer has its own
+  cursor surface and the shape last asked for its device; a custom cursor
+  shows on every pointer. The keyboards are merged into one for the engine:
+  a key held on two goes down and up once, and only the first to press it
+  repeats it. A view has focus while any seat's keyboard is on it.
 - **Closing.** The compositor closing an added view's window removes the view
   from the engine; closing view 0's ends the shell, as before.
 - **Hotplug.** Each output event matches the entries against the live

@@ -58,6 +58,7 @@
 #include <wl/ime/backend.hpp>
 #include <wl/ime/text_input_receiver.hpp>
 
+#include <memory>
 #include <unordered_map>
 #include <utility>
 
@@ -73,7 +74,8 @@
 #include "profiling/motion_to_photon.h"
 #include "vsync/wayland_vsync_provider.h"
 #include "wayland/input_timestamps.h"
-#include "wayland/seat_offering.h"
+#include "wayland/key_merge.h"
+#include "wayland/seat_devices.h"
 #include "wayland/shell/wayland_shell.h"
 #include "wayland/text_input_seats.h"
 #include "wayland/touch_frame.h"
@@ -98,8 +100,8 @@ class Display : public IDisplay,
 
   const Display& operator=(const Display&) = delete;
 
-  // Key repeat is event-driven: wl::KeyboardHandler owns a CLOCK_MONOTONIC
-  // timerfd that is registered on the display reactor (repeat_fd_), so the
+  // Key repeat is event-driven: each seat's wl::KeyboardHandler owns a
+  // CLOCK_MONOTONIC timerfd registered on the display reactor, so the
   // main loop never has to pace it. Always false; the interface keeps the
   // method for the non-Wayland backends whose loop still consults it.
   [[nodiscard]] bool HasRepeatTimer() const override { return false; }
@@ -123,34 +125,6 @@ class Display : public IDisplay,
    * connection's xkb_state stays single-threaded with no per-connection strand.
    */
   void SetEventLoop(asio::io_context& ioc) { ioc_ = &ioc; }
-
-  /**
-   * @brief Key-event sink for wl::KeyboardHandler. Runs on the reactor thread;
-   * forwards to KeyCallback (which posts to the engine strand).
-   */
-  void OnKey(const wl::KeyEvent& ev);
-
-  /**
-   * @brief Keymap sink for wl::KeyboardHandler. Posts KeymapChangedCallback
-   * onto the engine platform strand with the keymap ref'd.
-   */
-  void OnKeymap(xkb_keymap* keymap);
-
-  /**
-   * @brief Keyboard-focus-leave sink for wl::KeyboardHandler. Posts
-   * FocusLostCallback onto the engine platform strand so TextInputPlugin
-   * preedit state resets in order with the key-event callbacks. (The handler
-   * stops key-repeat internally; this does not touch repeat.)
-   */
-  void OnKeyboardLeave();
-
-  /**
-   * @brief Keyboard focus entered @p surface, or with nullptr left the
-   * shell's surfaces. The view behind the surface gets a focus event, the one
-   * before it loses focus, and the IME's cursor rectangle follows. Reactor
-   * thread.
-   */
-  void OnKeyboardFocus(wl_surface* surface);
 
   // ── wl::ime::TextInputListener — events from the compositor's IME ──────────
   // These fire on the reactor thread (Wayland dispatch). Each posts onto the
@@ -543,7 +517,6 @@ class Display : public IDisplay,
   // reactor is a single io_context run on the thread that also tears the
   // display down.
   bool read_armed_{false};
-  std::optional<asio::posix::stream_descriptor> repeat_fd_;
 
   std::shared_ptr<Engine> m_flutter_engine;
 
@@ -561,70 +534,152 @@ class Display : public IDisplay,
     int64_t view_id{0};
   };
   [[nodiscard]] SurfaceTarget TargetFor(wl_surface* surface) const;
-  SurfaceTarget m_kb_target{};
   std::map<wl_surface*, SurfaceTarget> m_surface_engine_map;
-  wl_surface* m_active_surface{};
-  Engine* m_active_engine{};
-  int64_t m_active_view_id{0};
-  Engine* m_touch_engine{};
-  int64_t m_touch_view_id{0};
 
   struct FlutterDesktopViewControllerState* m_view_controller_state{};
 
-  // All bound seats; weston's RDP/VNC backends add one per remote client.
-  struct seat_info {
-    uint32_t global_id;
-    uint32_t version;
-    struct wl_seat* seat;
-    // WL_SEAT_CAPABILITY_* from its last capabilities event.
-    uint32_t caps{0};
+  struct pointer_event {
+    uint32_t event_mask;
+    double surface_x, surface_y;
+    uint32_t button, state;
+    uint32_t time;
+    uint32_t serial;
+    struct {
+      bool valid;
+      double value;
+      int32_t discrete;
+    } axes[2];
+    uint32_t axis_source;
   };
-  std::vector<seat_info> m_all_seats;
 
-  // The seat each input object came from; a capabilities event may only
-  // release objects of its own seat.
-  struct wl_seat* m_pointer_seat{};
-  struct wl_seat* m_keyboard_seat{};
-  struct wl_seat* m_touch_seat{};
+  struct pointer {
+    struct wl_pointer* wl_pointer;
+    struct pointer_event event;
+    uint32_t serial;
 
-  /**
-   * @brief Release the pointer/keyboard/touch obtained from a seat that is
-   * going away. Leaves objects owned by other seats untouched.
-   */
-  void ReleaseSeatInputs(struct wl_seat* seat);
+    // Flutter button bits pressed since the pointer entered. A button
+    // pressed before it entered is not in here, and its release is dropped.
+    uint32_t buttons;
+    uint32_t state;
+    // Between enter and leave. A pointer released in between gets no leave,
+    // so the engine is told it went (ReleasePointer).
+    bool inside;
+    // The engine has been sent a down and no up since. It checks that every
+    // move and up follows a down, and that a hover does not.
+    bool down;
+  };
 
-  // One pointer, keyboard and touch at a time, each from one seat. Bind takes
-  // it from @p seat; Release drops the one held.
-  void BindPointer(struct wl_seat* seat);
-  void ReleasePointer();
-  void BindKeyboard(struct wl_seat* seat);
-  void ReleaseKeyboard();
-  void BindTouch(struct wl_seat* seat);
-  void ReleaseTouch();
+  class Seat;
 
-  /**
-   * @brief Take each of pointer, keyboard and touch that nothing holds from
-   * the first seat that offers it (SeatOffering). Run after a seat drops a
-   * device or is removed, so another seat that still has one takes over.
-   */
-  void AdoptSeatInputs();
-
-  // wl_keyboard wrapped in the scanner's CRTP handler: owns its own xkb
-  // context/keymap/state and the repeat timerfd. Bound off the seat that
-  // announced the capability in seat_handle_capabilities (pointer + touch stay
-  // raw).
-  // The handler, told which surface keyboard focus entered and left; the
-  // scanner's handler drops the surface.
-  class FocusKeyboard : public wl::KeyboardHandler<Display> {
+  // A seat's keyboard handler, told which surface keyboard focus entered and
+  // left; the scanner's handler drops the surface.
+  class SeatKeyboard : public wl::KeyboardHandler<Seat> {
    public:
     void OnEnter(uint32_t serial, wl_proxy* surface, wl_array* keys) override;
     void OnLeave(uint32_t serial, wl_proxy* surface) override;
   };
-  wl::WlPtr<FocusKeyboard> keyboard_;
 
-  // The surface with keyboard focus and the view behind it. Reactor thread,
-  // but for ForgetSurface, which drops a surface going away.
-  wl_surface* m_kb_surface{};
+  // One wl_seat and the pointer, keyboard and touch it offers. Each seat's
+  // devices are bound and followed on their own, so several seats -- weston
+  // adds one per RDP or VNC client -- drive the views at the same time; the
+  // engine tells their pointers and contacts apart by device id
+  // (seat_devices.h). Reactor thread only. Held by shared_ptr: the repeat
+  // timer's wait holds a weak_ptr, as its handler can be queued when the seat
+  // goes.
+  class Seat {
+   public:
+    Seat(Display* display,
+         uint32_t global_id,
+         uint32_t version,
+         wl_seat* seat,
+         int32_t ordinal);
+    ~Seat();
+
+    Seat(const Seat&) = delete;
+    Seat& operator=(const Seat&) = delete;
+
+    // wl::KeyboardHandler's app: forwarded to the display with this seat.
+    void OnKey(const wl::KeyEvent& ev);
+    void OnKeymap(xkb_keymap* keymap);
+    void OnKeyboardLeave();
+
+    Display* const display;
+    const uint32_t global_id;
+    const uint32_t version;
+    wl_seat* const seat;
+    // Seat n's devices are numbered from SeatPointerDevice(n).
+    const int32_t ordinal;
+    // WL_SEAT_CAPABILITY_* from its last capabilities event.
+    uint32_t caps{0};
+
+    struct pointer pointer{};
+    // The view the pointer is over, from its last enter.
+    wl_surface* pointer_surface{};
+    SurfaceTarget pointer_target{};
+    // Each pointer draws its own cursor: one surface cannot follow two.
+    wl_surface* cursor_surface{};
+    // The shape last asked for this pointer's device, restored on enter.
+    std::string cursor_kind{"basic"};
+
+    wl::WlPtr<SeatKeyboard> keyboard;
+    std::optional<asio::posix::stream_descriptor> repeat_fd;
+    // The surface with this keyboard's focus and the view behind it.
+    wl_surface* kb_surface{};
+    SurfaceTarget kb_target{};
+    // The keymap of this keyboard, ref'd; sent to the engine before its keys
+    // when another keyboard's keymap was the last one sent.
+    xkb_keymap* keymap{};
+
+    wl_touch* touch{};
+    // The view this seat's touch sequence is for, from its last down.
+    SurfaceTarget touch_target{};
+    // The per-scan touch accumulator. Split into ihs::TouchFrame so the
+    // batching has a unit test -- Display needs a live compositor to
+    // construct, which is how #714 shipped a single-contact state machine
+    // that multi-touch defeated. See shell/wayland/touch_frame.h.
+    ihs::TouchFrame touch_frame;
+    // The scan with this seat's device ids, handed to the engine.
+    std::vector<ihs::TouchEvent> touch_scan;
+  };
+  std::vector<std::shared_ptr<Seat>> m_all_seats;
+
+  // The keys of every seat's keyboard, as one keyboard (key_merge.h).
+  KeyMerge m_keys;
+  // The keyboard whose keymap the engine was last sent.
+  const Seat* m_keymap_seat{};
+
+  // Bind or release a seat's pointer, keyboard and touch to match its caps.
+  void BindPointer(Seat& seat);
+  void ReleasePointer(Seat& seat);
+  void BindKeyboard(Seat& seat);
+  void ReleaseKeyboard(Seat& seat);
+  void BindTouch(Seat& seat);
+  void ReleaseTouch(Seat& seat);
+  void UpdateSeatInputs(Seat& seat);
+
+  // Keyboard events from @p seat (reactor thread). Keys go through m_keys.
+  void OnKey(Seat& seat, const wl::KeyEvent& ev);
+  void OnKeymap(Seat& seat, xkb_keymap* keymap);
+  void OnKeyboardLeave(Seat& seat);
+  void SendKeymap(xkb_keymap* keymap);
+
+  /**
+   * @brief @p seat's keyboard focus entered @p surface, or with nullptr left
+   * the shell's surfaces. A view has focus while any seat's keyboard is on
+   * it; it gets a focus event when the first arrives and an unfocus when the
+   * last leaves. The IME's cursor rectangle follows the latest. Reactor
+   * thread.
+   */
+  void OnKeyboardFocus(Seat& seat, wl_surface* surface);
+
+  // Whether any seat's keyboard focus is on @p target.
+  [[nodiscard]] bool KeyboardOn(const SurfaceTarget& target) const;
+
+  // Hand one complete touch scan of @p seat to the engine.
+  void DeliverTouchFrame(Seat& seat,
+                         const ihs::TouchEvent* events,
+                         std::size_t count,
+                         uint64_t frame_time_us);
 
   // Text input (backend selected at build time), one per seat: each owns its
   // zwp_text_input_v3 and a manager proxy. Bound for every seat after the
@@ -652,21 +707,21 @@ class Display : public IDisplay,
   void ArmWaylandRead();
 
   /**
-   * @brief Register the keyboard handler's repeat timerfd on the reactor (after
+   * @brief Register @p seat's keyboard repeat timerfd on the reactor (after
    * the keyboard is set up). No-op if the timerfd is unavailable.
    */
-  void ArmRepeatFd();
+  void ArmRepeatFd(Seat& seat);
 
   /**
-   * @brief (Re-)arm the wait on the repeat timerfd; on fire, drains it and
-   * dispatches one repeat KeyEvent on the reactor thread.
+   * @brief (Re-)arm the wait on @p seat's repeat timerfd; on fire, drains it
+   * and dispatches one repeat KeyEvent on the reactor thread.
    */
-  void ArmRepeatWait();
+  static void ArmRepeatWait(const std::shared_ptr<Seat>& seat);
 
   /**
-   * @brief Cancel + release (never close) the repeat timerfd descriptor.
+   * @brief Cancel + release (never close) @p seat's repeat timerfd descriptor.
    */
-  void ReleaseRepeatFd();
+  static void ReleaseRepeatFd(Seat& seat);
 
   /**
    * @brief Cancel + release (never close) the Wayland display fd descriptor.
@@ -701,13 +756,7 @@ class Display : public IDisplay,
   // historical behavior.
   ivi::InputTimestamps input_timestamps_;
 
-  /**
-   * @brief Hide the pointer. Needs m_pointer.wl_pointer.
-   */
-  void HideCursor() const;
-
   bool m_enable_cursor;
-  struct wl_surface* m_cursor_surface{};
   std::string m_cursor_theme_name;
 
   struct wayland_event_mask {
@@ -741,73 +790,6 @@ class Display : public IDisplay,
     class Display* display;
   } output_info_t;
 
-  struct pointer_event {
-    uint32_t event_mask;
-    double surface_x, surface_y;
-    uint32_t button;
-    uint32_t state;
-    uint32_t time;
-    uint32_t serial;
-    struct {
-      bool valid;
-      double value;
-      int32_t discrete;
-    } axes[2];
-    uint32_t axis_source;
-  };
-
-  struct pointer {
-    struct wl_pointer* wl_pointer;
-    struct pointer_event event;
-    uint32_t serial;
-
-    // Flutter button bits pressed since the pointer entered. A button
-    // pressed before it entered is not in here, and its release is dropped.
-    uint32_t buttons;
-    uint32_t state;
-    // Between enter and leave. A pointer released in between gets no leave,
-    // so the engine is told it went (ReleasePointer).
-    bool inside;
-    // The engine has been sent a down and no up since. It checks that every
-    // move and up follows a down, and that a hover does not.
-    bool down;
-  } m_pointer{};
-
-  struct touch_point {
-    bool valid;
-    int32_t id;
-    uint32_t event_mask;
-    wl_fixed_t surface_x;
-    wl_fixed_t surface_y;
-    wl_fixed_t major, minor;
-    wl_fixed_t orientation;
-  };
-
-  struct touch_event {
-    uint32_t event_mask;
-    uint32_t time;
-    uint32_t serial;
-  };
-
-  struct touch_ {
-    struct wl_touch* touch;
-    struct touch_event event;
-    uint32_t state;
-    FlutterPointerPhase phase;
-  } m_touch{};
-
-  // The per-scan touch accumulator. Split into ihs::TouchFrame so the batching
-  // has a unit test -- Display needs a live compositor to construct, which is
-  // how #714 shipped a single-contact state machine that multi-touch defeated.
-  // See shell/wayland/touch_frame.h for what replaced it.
-  ihs::TouchFrame m_touch_frame{[this](const ihs::TouchEvent* events,
-                                       const std::size_t count,
-                                       const uint64_t frame_time_us) {
-                                  DeliverTouchFrame(events, count,
-                                                    frame_time_us);
-                                },
-                                static_cast<std::size_t>(kMaxPointerEvent)};
-
   // for cursor
   struct wl_cursor_theme* m_cursor_theme{};
 
@@ -829,26 +811,37 @@ class Display : public IDisplay,
   int32_t m_custom_cursor_hotspot_x{};
   int32_t m_custom_cursor_hotspot_y{};
 
-  // The last shape asked for through ActivateSystemCursor, so a pointer enter
-  // can restore it. "basic" is where the pointer starts.
-  mutable std::string m_cursor_kind{"basic"};
-
   /// Frees whatever [SetCustomCursor] last allocated.
   void ReleaseCustomCursor();
 
-  /// Points the cursor surface at the current custom buffer.
+  // The cursor calls arrive on the platform thread; the seats are the
+  // reactor's. Each runs there, or here when there is no reactor yet.
+  void OnReactor(std::function<void()> fn) const;
+
+  /// Hide @p seat's pointer.
+  void HideCursor(Seat& seat) const;
+
+  /// Show @p kind on @p seat's pointer, or the custom cursor when one is set.
+  bool ShowCursor(Seat& seat, const std::string& kind) const;
+
+  /// Points @p seat's cursor surface at the current custom buffer.
   ///
   /// Separate from [SetCustomCursor] because the surface has to be re-pointed
   /// on every wl_pointer.enter, with that enter's serial, and no new buffer is
   /// involved when it does.
-  void ApplyCustomCursor() const;
+  void ApplyCustomCursor(Seat& seat) const;
 
-  /// Re-asserts the cursor after a wl_pointer.enter.
+  /// Re-asserts @p seat's cursor after a wl_pointer.enter.
   ///
   /// The protocol leaves the cursor image undefined on enter until the client
   /// calls wl_pointer.set_cursor with that enter's serial, so a shape set once
   /// lasts only until the pointer leaves the surface.
-  void RestoreCursor() const;
+  void RestoreCursor(Seat& seat) const;
+
+  // The seats whose pointer is @p device's: the one whose ordinal it carries,
+  // or every seat when none does.
+  template <typename Fn>
+  void ForDeviceSeats(int32_t device, Fn&& fn) const;
 
   std::vector<std::shared_ptr<output_info_t>> m_all_outputs;
 
@@ -1331,13 +1324,6 @@ class Display : public IDisplay,
    * @note Do nothing
    */
   static void touch_handle_frame(void* data, struct wl_touch* wl_touch);
-
-  /// Hand one complete touch scan to the engine. The ihs::TouchFrame sink; a
-  /// named method rather than a lambda body so it reads as code and not as an
-  /// initializer.
-  void DeliverTouchFrame(const ihs::TouchEvent* events,
-                         std::size_t count,
-                         uint64_t frame_time_us);
 
   /**
    * @brief Hand the touch updates accumulated since the last wl_touch.frame

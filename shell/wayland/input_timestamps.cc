@@ -72,66 +72,76 @@ bool InputTimestamps::TryBindGlobal(wl_registry* registry,
   ihs::log::debug("[InputTimestamps] bound zwp_input_timestamps_manager_v1 v{}",
                   bind_ver);
   // Registry global order vs. wl_seat.capabilities order is not guaranteed;
-  // subscribe anything the seat already announced.
-  if (pointer_ != nullptr) {
-    AttachPointer(pointer_);
-  }
-  if (touch_ != nullptr) {
-    AttachTouch(touch_);
+  // subscribe anything the seats already announced.
+  for (const auto& device : devices_) {
+    Subscribe(*device);
   }
   return true;
 }
 
 void InputTimestamps::AttachPointer(wl_pointer* pointer) {
-  pointer_ = pointer;
-  Subscribe(pointer_sub_, reinterpret_cast<wl_proxy*>(pointer),
-            &pending_pointer_, Kind::kPointer);
+  Attach(reinterpret_cast<wl_proxy*>(pointer), Kind::kPointer);
 }
 
 void InputTimestamps::AttachTouch(wl_touch* touch) {
-  touch_ = touch;
-  Subscribe(touch_sub_, reinterpret_cast<wl_proxy*>(touch), &pending_touch_,
-            Kind::kTouch);
+  Attach(reinterpret_cast<wl_proxy*>(touch), Kind::kTouch);
 }
 
-void InputTimestamps::Subscribe(wl::WlPtr<Subscription>& sub,
-                                wl_proxy* device,
-                                Pending* slot,
-                                const Kind kind) {
-  // Drop any previous subscription first — on device re-create (capability
-  // bounce) the old zwp_input_timestamps_v1 became inert when its input
-  // device was destroyed; on detach this is the whole job.
-  sub.Reset();
-  slot->valid = false;
-  if (device == nullptr || manager_.IsNull()) {
+void InputTimestamps::Attach(wl_proxy* device, const Kind kind) {
+  if (device == nullptr) {
+    return;
+  }
+  Detach(device);
+  auto entry = std::make_unique<Device>();
+  entry->proxy = device;
+  entry->kind = kind;
+  Subscribe(*entry);
+  devices_.push_back(std::move(entry));
+}
+
+void InputTimestamps::Detach(const void* device) {
+  devices_.erase(std::remove_if(devices_.begin(), devices_.end(),
+                                [device](const std::unique_ptr<Device>& d) {
+                                  return d->proxy == device;
+                                }),
+                 devices_.end());
+}
+
+void InputTimestamps::Subscribe(Device& device) {
+  device.sub.Reset();
+  device.pending.valid = false;
+  if (manager_.IsNull()) {
     return;
   }
   // get_*_timestamps(id: new_id, device) — new_id leads ("no"), so plain
   // wl::construct (the opcode is a compile-time template argument, hence one
   // call per Kind).
   wl_proxy* raw =
-      kind == Kind::kPointer
+      device.kind == Kind::kPointer
           ? wl::construct<itc::zwp_input_timestamps_v1_traits,
                           itc::zwp_input_timestamps_manager_v1_traits::Op::
-                              GetPointerTimestamps>(*manager_.Get(), device)
+                              GetPointerTimestamps>(*manager_.Get(),
+                                                    device.proxy)
           : wl::construct<itc::zwp_input_timestamps_v1_traits,
                           itc::zwp_input_timestamps_manager_v1_traits::Op::
-                              GetTouchTimestamps>(*manager_.Get(), device);
-  const char* what = kind == Kind::kPointer ? "pointer" : "touch";
-  if (!wl::SetupHandler(sub, raw)) {
+                              GetTouchTimestamps>(*manager_.Get(),
+                                                  device.proxy);
+  const char* what = device.kind == Kind::kPointer ? "pointer" : "touch";
+  if (!wl::SetupHandler(device.sub, raw)) {
     ihs::log::warn("[InputTimestamps] {} subscription failed", what);
     return;
   }
-  sub.Get()->slot_ = slot;
+  device.sub.Get()->slot_ = &device.pending;
   ihs::log::debug("[InputTimestamps] subscribed {} timestamps", what);
 }
 
-uint64_t InputTimestamps::TakePointerTimeUs() {
-  return Take(pending_pointer_);
-}
-
-uint64_t InputTimestamps::TakeTouchTimeUs() {
-  return Take(pending_touch_);
+uint64_t InputTimestamps::TakeTimeUs(const void* device) {
+  for (const auto& d : devices_) {
+    if (d->proxy == device) {
+      return Take(d->pending);
+    }
+  }
+  return 0;
 }
 
 uint64_t InputTimestamps::Take(Pending& pending) {
@@ -162,13 +172,8 @@ uint64_t InputTimestamps::Take(Pending& pending) {
 }
 
 void InputTimestamps::Reset() {
-  pointer_sub_.Reset();
-  touch_sub_.Reset();
+  devices_.clear();
   manager_.Reset();
-  pointer_ = nullptr;
-  touch_ = nullptr;
-  pending_pointer_.valid = false;
-  pending_touch_.valid = false;
 }
 
 }  // namespace ivi

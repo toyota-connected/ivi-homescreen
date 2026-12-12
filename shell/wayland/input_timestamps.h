@@ -18,13 +18,16 @@
 #define SHELL_WAYLAND_INPUT_TIMESTAMPS_H_
 
 #include <cstdint>
+#include <memory>
 #include <string_view>
+#include <vector>
 
 #include "input_timestamps_client.hpp"  // generated (input_timestamps_unstable_v1::client)
 
 #include <wl/wl_ptr.hpp>
 
 struct wl_pointer;
+struct wl_proxy;
 struct wl_registry;
 struct wl_touch;
 
@@ -43,20 +46,23 @@ namespace ivi {
  * consume it via the take-and-clear accessors below and hand it to
  * Engine::CoalesceMouseEvent / CoalesceTouchFrame.
  *
+ * One subscription per device: each seat's pointer and touch is attached
+ * on its own, and a stamp is held for the device it came from, so one
+ * seat's stamp is never taken by another seat's event.
+ *
  * Threading: every entry point — TryBindGlobal (registry enumeration),
- * AttachPointer/AttachTouch (wl_seat.capabilities), the OnTimestamp events,
- * and the Take*() accessors (wl_pointer/wl_touch handlers) — runs on the
- * Wayland event thread, so the pending slots need no locking (same contract
- * as Display::m_touch).
+ * AttachPointer/AttachTouch/Detach (wl_seat.capabilities), the OnTimestamp
+ * events, and TakeTimeUs (wl_pointer/wl_touch handlers) — runs on the
+ * Wayland event thread, so the pending slots need no locking.
  *
  * Runtime-optional: when the compositor never advertises the manager,
- * everything no-ops and Take*() returns 0, which the engine treats as
+ * everything no-ops and TakeTimeUs returns 0, which the engine treats as
  * "stamp with arrival time" — the historical behavior.
  *
  * Clock domain: the protocol guarantees only "the same clock domain as the
  * associated input event timestamp", which the core protocol leaves
  * unspecified (every mainstream compositor uses CLOCK_MONOTONIC — the engine
- * clock). Rather than trust that convention blindly, Take*() sanity-checks
+ * clock). Rather than trust that convention blindly, TakeTimeUs checks
  * each value against CLOCK_MONOTONIC now and falls back to 0 (arrival-time
  * stamping) when the value can't be from that domain, logging once.
  */
@@ -77,24 +83,23 @@ class InputTimestamps {
                                    std::string_view interface,
                                    uint32_t version);
 
-  /// Track the seat's wl_pointer. nullptr detaches (capability lost). If the
-  /// manager is bound, (re)creates the pointer subscription.
+  /// Track a seat's wl_pointer. If the manager is bound, subscribes it.
   void AttachPointer(wl_pointer* pointer);
 
-  /// Track the seat's wl_touch. nullptr detaches (capability lost). If the
-  /// manager is bound, (re)creates the touch subscription.
+  /// Track a seat's wl_touch. If the manager is bound, subscribes it.
   void AttachTouch(wl_touch* touch);
 
-  /// Take-and-clear the pending pointer timestamp: microseconds in the
-  /// engine clock domain (CLOCK_MONOTONIC), or 0 when there is none / the
-  /// clock domain is unusable. The wl_pointer handlers must call this for
-  /// EVERY timestamp-carrying event (motion/button/axis) — even ones they
-  /// drop — so a stale stamp is never applied to a later event.
-  [[nodiscard]] uint64_t TakePointerTimeUs();
+  /// Stop tracking @p device and destroy its subscription. Must run before
+  /// the device is released, as the subscription refers to it.
+  void Detach(const void* device);
 
-  /// Take-and-clear the pending touch timestamp; semantics as above, for the
-  /// wl_touch handlers (down/up/motion).
-  [[nodiscard]] uint64_t TakeTouchTimeUs();
+  /// Take-and-clear @p device's pending timestamp: microseconds in the
+  /// engine clock domain (CLOCK_MONOTONIC), or 0 when there is none / the
+  /// clock domain is unusable. The wl_pointer and wl_touch handlers must call
+  /// this for EVERY timestamp-carrying event (motion/button/axis, down/up/
+  /// motion) -- even ones they drop -- so a stale stamp is never applied to a
+  /// later event.
+  [[nodiscard]] uint64_t TakeTimeUs(const void* device);
 
   /// Destroy the subscriptions + manager. Must run before
   /// wl_display_disconnect (proxy destruction touches the display).
@@ -131,29 +136,32 @@ class InputTimestamps {
   class Manager final : public input_timestamps_unstable_v1::client::
                             CZwpInputTimestampsManagerV1<Manager> {};
 
-  // (Re)create / destroy the subscription for one device slot.
   enum class Kind : uint8_t { kPointer, kTouch };
-  void Subscribe(wl::WlPtr<Subscription>& sub,
-                 wl_proxy* device,
-                 Pending* slot,
-                 Kind kind);
+
+  // One attached device. Held by pointer, as the subscription keeps the
+  // address of its pending slot.
+  struct Device {
+    wl_proxy* proxy = nullptr;
+    Kind kind = Kind::kPointer;
+    wl::WlPtr<Subscription> sub;
+    Pending pending;
+  };
+
+  void Attach(wl_proxy* device, Kind kind);
+
+  // Create the subscription for @p device. No-op without the manager.
+  void Subscribe(Device& device);
 
   // Validate + convert a pending value; clears it. 0 when absent or the
   // clock domain check fails.
   [[nodiscard]] uint64_t Take(Pending& pending);
 
   wl::WlPtr<Manager> manager_;
-  wl::WlPtr<Subscription> pointer_sub_;
-  wl::WlPtr<Subscription> touch_sub_;
 
-  // Raw devices as last announced by wl_seat.capabilities; not owned (the
-  // Display owns/releases them). Kept so a manager bound after the
-  // capabilities event can still subscribe.
-  wl_pointer* pointer_ = nullptr;
-  wl_touch* touch_ = nullptr;
-
-  Pending pending_pointer_;
-  Pending pending_touch_;
+  // Devices as wl_seat.capabilities announced them; not owned (the Display
+  // owns and releases them). Kept so a manager bound after the capabilities
+  // event can still subscribe them.
+  std::vector<std::unique_ptr<Device>> devices_;
 
   // Log the clock-domain fallback once, not per event.
   bool clock_warned_ = false;
