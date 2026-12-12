@@ -63,6 +63,48 @@ void main() {
     print('multi_view_test platform view in view $pv');
   }
   runWidget(const MultiViewTestApp());
+  if ((Platform.environment['MULTI_VIEW_INPUT_LOG'] ?? '').isNotEmpty) {
+    _logInput();
+  }
+}
+
+// Every pointer event and key event the app is sent, one line each, for the
+// seats test (#897): which device, which view, and what happened.
+void _logInput() {
+  GestureBinding.instance.pointerRouter.addGlobalRoute((PointerEvent e) {
+    if (e is PointerHoverEvent) {
+      return;
+    }
+    // Named here: a release build minifies runtimeType.
+    final String what = switch (e) {
+      PointerAddedEvent() => 'added',
+      PointerRemovedEvent() => 'removed',
+      PointerDownEvent() => 'down',
+      PointerMoveEvent() => 'move',
+      PointerUpEvent() => 'up',
+      PointerCancelEvent() => 'cancel',
+      _ => 'other',
+    };
+    // ignore: avoid_print
+    print(
+      'multi_view_test input view ${e.viewId} ${e.kind.name} '
+      'device ${e.device} $what',
+    );
+  });
+  HardwareKeyboard.instance.addHandler((KeyEvent e) {
+    final String what = switch (e) {
+      KeyDownEvent() => 'down',
+      KeyRepeatEvent() => 'repeat',
+      KeyUpEvent() => 'up',
+      _ => 'other',
+    };
+    // ignore: avoid_print
+    print(
+      'multi_view_test key $what '
+      '0x${e.physicalKey.usbHidUsage.toRadixString(16)}',
+    );
+    return false;
+  });
 }
 
 /// Renders one widget tree per live FlutterView and rebuilds when the set of

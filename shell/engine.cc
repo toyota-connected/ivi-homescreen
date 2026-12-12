@@ -1102,7 +1102,8 @@ void Engine::CoalesceMouseEvent(const FlutterPointerSignalKind signal,
                                 const double scroll_delta_y,
                                 const int64_t buttons,
                                 const uint64_t timestamp_us,
-                                const int64_t view_id) {
+                                const int64_t view_id,
+                                const int32_t device) {
   // 0 = no high-resolution source; stamp with the arrival time (the engine
   // clock is CLOCK_MONOTONIC, so a caller-supplied kernel input timestamp in
   // the same domain slots in directly and predates this by the input path's
@@ -1130,7 +1131,7 @@ void Engine::CoalesceMouseEvent(const FlutterPointerSignalKind signal,
   const double pointer_scale = PointerScaleLocked(view_id);
   e.x = x * pointer_scale;
   e.y = y * pointer_scale;
-  e.device = 0;
+  e.device = device;
   e.signal_kind = signal;
   e.scroll_delta_x = scroll_delta_x * pointer_scale;
   e.scroll_delta_y = scroll_delta_y * pointer_scale;

@@ -34,6 +34,13 @@
  * desktop window in turn, then away from all of them, and round again. The
  * headless backend has no seat of its own.
  *
+ * With SECOND_OUTPUT_SEATS_MS set, it adds two seats, "seat-a" and "seat-b",
+ * each with a pointer, a keyboard and a touch, and drives both at once on
+ * the first desktop window, one step that often (#897): each pointer enters
+ * and presses, moves and releases its left button; each touch puts a contact
+ * down and lifts it; each keyboard presses and releases KEY_A; then seat-b
+ * goes away with its pointer still over the window.
+ *
  *   weston --backend=headless --modules=/path/to/second_output.so
  */
 
@@ -44,6 +51,8 @@
 #include <libweston/desktop.h>
 #include <libweston/libweston.h>
 #include <libweston/windowed-output-api.h>
+#include <linux/input-event-codes.h>
+#include <time.h>
 
 /* Exported by libweston for its backends; declared in its private
  * backend.h, which is not installed. */
@@ -54,6 +63,35 @@ void weston_seat_init(struct weston_seat* seat,
                       const char* seat_name);
 int weston_seat_init_keyboard(struct weston_seat* seat,
                               struct xkb_keymap* keymap);
+int weston_seat_init_pointer(struct weston_seat* seat);
+int weston_seat_init_touch(struct weston_seat* seat);
+void weston_seat_release(struct weston_seat* seat);
+struct weston_touch_device* weston_touch_create_touch_device(
+    struct weston_touch* touch,
+    const char* syspath,
+    void* backend_data,
+    const void* ops);
+void weston_touch_device_destroy(struct weston_touch_device* device);
+void notify_motion_absolute(struct weston_seat* seat,
+                            const struct timespec* time,
+                            struct weston_coord_global pos);
+void notify_button(struct weston_seat* seat,
+                   const struct timespec* time,
+                   int32_t button,
+                   enum wl_pointer_button_state state);
+void notify_pointer_frame(struct weston_seat* seat);
+void notify_key(struct weston_seat* seat,
+                const struct timespec* time,
+                uint32_t key,
+                enum wl_keyboard_key_state state,
+                enum weston_key_state_update update_state);
+void notify_touch_normalized(struct weston_touch_device* device,
+                             const struct timespec* time,
+                             int touch_id,
+                             const struct weston_coord_global* pos,
+                             const void* norm,
+                             int touch_type);
+void notify_touch_frame(struct weston_touch_device* device);
 
 static struct weston_compositor* g_compositor;
 static const char* g_head_name = "headless-2";
@@ -134,6 +172,134 @@ static int on_focus(void* data) {
   return 0;
 }
 
+/* Two seats driven at once (SECOND_OUTPUT_SEATS_MS). */
+struct test_seat {
+  struct weston_seat seat;
+  struct weston_touch_device* touch;
+  const char* name;
+  double dx;
+  bool released;
+};
+static struct test_seat g_seats[2] = {{.name = "seat-a", .dx = 40},
+                                      {.name = "seat-b", .dx = 120}};
+static struct wl_event_source* g_seats_timer;
+static int g_seats_ms;
+static int g_seats_step;
+
+static struct weston_coord_global seat_pos(const struct test_seat* t,
+                                           struct weston_surface* surface,
+                                           double move) {
+  struct weston_view* view;
+  struct weston_coord_global pos = {.c = weston_coord(0, 0)};
+  wl_list_for_each(view, &surface->views, surface_link) {
+    pos = weston_view_get_pos_offset_global(view);
+    break;
+  }
+  pos.c.x += t->dx + move;
+  pos.c.y += t->dx + move;
+  return pos;
+}
+
+static int on_seats(void* data) {
+  (void)data;
+  int count = 0;
+  struct weston_surface* surface = nth_window(0, &count);
+  if (surface == NULL) {
+    /* Not mapped yet; try again. */
+    wl_event_source_timer_update(g_seats_timer, g_seats_ms);
+    return 0;
+  }
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  const int step = g_seats_step++;
+  for (int i = 0; i < 2; ++i) {
+    struct test_seat* t = &g_seats[i];
+    if (t->released) {
+      continue;
+    }
+    struct weston_seat* seat = &t->seat;
+    switch (step) {
+      case 0:
+        notify_motion_absolute(seat, &now, seat_pos(t, surface, 0));
+        notify_pointer_frame(seat);
+        weston_seat_set_keyboard_focus(seat, surface);
+        break;
+      case 1:
+        notify_button(seat, &now, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+        notify_pointer_frame(seat);
+        break;
+      case 2:
+        notify_motion_absolute(seat, &now, seat_pos(t, surface, 10));
+        notify_pointer_frame(seat);
+        break;
+      case 3:
+        notify_button(seat, &now, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        notify_pointer_frame(seat);
+        break;
+      case 4: {
+        const struct weston_coord_global pos = seat_pos(t, surface, 20);
+        notify_touch_normalized(t->touch, &now, 0, &pos, NULL, WL_TOUCH_DOWN);
+        notify_touch_frame(t->touch);
+        break;
+      }
+      case 5:
+        notify_touch_normalized(t->touch, &now, 0, NULL, NULL, WL_TOUCH_UP);
+        notify_touch_frame(t->touch);
+        break;
+      case 6:
+        notify_key(seat, &now, KEY_A, WL_KEYBOARD_KEY_STATE_PRESSED,
+                   STATE_UPDATE_AUTOMATIC);
+        break;
+      case 7:
+        notify_key(seat, &now, KEY_A, WL_KEYBOARD_KEY_STATE_RELEASED,
+                   STATE_UPDATE_AUTOMATIC);
+        break;
+      case 8:
+        if (i == 1) {
+          weston_touch_device_destroy(t->touch);
+          weston_seat_release(seat);
+          t->released = true;
+          weston_log("second_output: %s released\n", t->name);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  if (step <= 8) {
+    weston_log("second_output: seats step %d\n", step);
+    wl_event_source_timer_update(g_seats_timer, g_seats_ms);
+  }
+  return 0;
+}
+
+static int init_seats(struct weston_compositor* compositor, int ms) {
+  g_compositor = compositor;
+  g_seats_ms = ms;
+  for (int i = 0; i < 2; ++i) {
+    struct test_seat* t = &g_seats[i];
+    weston_seat_init(&t->seat, compositor, t->name);
+    if (weston_seat_init_pointer(&t->seat) < 0 ||
+        weston_seat_init_keyboard(&t->seat, NULL) < 0 ||
+        weston_seat_init_touch(&t->seat) < 0) {
+      weston_log("second_output: no devices for %s\n", t->name);
+      return -1;
+    }
+    t->touch = weston_touch_create_touch_device(weston_seat_get_touch(&t->seat),
+                                                t->name, NULL, NULL);
+    if (t->touch == NULL) {
+      weston_log("second_output: no touch device for %s\n", t->name);
+      return -1;
+    }
+  }
+  struct wl_event_loop* loop =
+      wl_display_get_event_loop(compositor->wl_display);
+  g_seats_timer = wl_event_loop_add_timer(loop, on_seats, NULL);
+  wl_event_source_timer_update(g_seats_timer, ms);
+  weston_log("second_output: seats seat-a and seat-b step every %d ms\n", ms);
+  return 0;
+}
+
 WL_EXPORT int wet_module_init(struct weston_compositor* compositor,
                               int* argc,
                               char* argv[]) {
@@ -183,6 +349,11 @@ WL_EXPORT int wet_module_init(struct weston_compositor* compositor,
     weston_log(
         "second_output: seat focus-test moves keyboard focus every %d ms\n",
         g_focus_ms);
+  }
+
+  const char* seats = getenv("SECOND_OUTPUT_SEATS_MS");
+  if (seats != NULL && strtol(seats, NULL, 10) > 0) {
+    return init_seats(compositor, (int)strtol(seats, NULL, 10));
   }
   return 0;
 }
