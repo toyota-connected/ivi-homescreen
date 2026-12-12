@@ -592,6 +592,15 @@ a plane where one can rotate and turns on the GPU where none can.
   additional output's flips are its view's clock for
   `ihs_pv_flutter_view_frame_clock` (#966, ABI 1.30); view 0's output drives
   the engine.
+- **An output on another card** names it with `device` (#1004). That card is
+  taken through the seat session (or opened, with master, when there is no
+  seat), probed as the first card is, and read for its own flips. Frames are
+  still drawn on the first card's GPU: an output on the other card allocates
+  its buffers LINEAR and imports them there as dma-bufs, so that card has to
+  take a LINEAR buffer from the GPU. A VT switch resumes each card's outputs
+  with that card, and its connector changes are followed as the first card's
+  are. On a lease the outputs are the lease's, all on one card, and `device`
+  is refused.
 
 ```toml
 [[view.output]]
@@ -600,6 +609,10 @@ name = "HDMI-A-1"   # turned by --drm-rotation / backend.drm.rotation
 [[view.output]]
 name = "HDMI-A-2"
 rotation = 90
+
+[[view.output]]
+name = "DSI-2"
+device = "/dev/dri/card1"   # another card
 ```
 
 ### Anti-aliasing (MSAA)

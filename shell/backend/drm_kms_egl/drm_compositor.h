@@ -62,6 +62,7 @@
 #include "view/presentation.h"
 
 class DrmBackend;
+class DrmOtherCard;
 class ICompositorSurface;
 namespace homescreen {
 class DrmCursor;
@@ -149,7 +150,15 @@ class DrmCompositor : public IFlipSink {
  public:
   // `out` carries the geometry of the single output this compositor scans to
   // (its CRTC/connector/mode); the shared EGL/GBM/device come from `backend`.
-  DrmCompositor(DrmBackend* backend, DrmOutputContext out);
+  // @p card is the output's card when it is not the one `backend` renders on
+  // (#1004): commits, planes and framebuffers go there, and the buffers drawn
+  // on the backend's GPU are allocated LINEAR and imported. Not owned.
+  DrmCompositor(DrmBackend* backend,
+                DrmOutputContext out,
+                DrmOtherCard* card = nullptr);
+
+  // The card this output is on, or null for the backend's own.
+  [[nodiscard]] DrmOtherCard* card() const { return card_; }
   ~DrmCompositor() override;
 
   DrmCompositor(const DrmCompositor&) = delete;
@@ -628,6 +637,13 @@ class DrmCompositor : public IFlipSink {
   bool PresentDirectOverlay(const FlutterLayer** layers, size_t count);
 
   DrmBackend* backend_;
+  // Another card's, for an output that is not on the backend's (#1004). The
+  // helpers below read it in place of backend_'s device and plane list.
+  DrmOtherCard* card_ = nullptr;
+  [[nodiscard]] const drm::Device& card_device() const;
+  [[nodiscard]] int card_fd() const;
+  [[nodiscard]] std::vector<uint32_t> ReservedPlanesOnCard() const;
+  void ReservePlanesOnCard(const std::vector<uint32_t>& planes) const;
 
   // Geometry of the output this compositor scans out to (CRTC/connector/mode).
   // Read for every per-output value instead of backend_ (which knows only one

@@ -723,19 +723,17 @@ std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
 
     // This one engine also drives the outputs [[view.output]] lists after the
     // first, each on its own CRTC as view 1..N.
+    // An output on another card is driven there, drawn on this card's GPU
+    // (#1004).
     AddAdditionalOutputs(
         config, [&](const std::string& connector, const int64_t view_id,
                     const int rotation, const std::string& device) {
-          if (!device.empty() && !homescreen::DrmSession::SameDevice(
-                                     device, drm_display->device_path())) {
-            ihs::log::warn(
-                "[backend] output '{}' on {} not added: drm-kms-egl drives "
-                "the outputs of one card; drm-kms-vulkan drives others",
-                connector, device);
-            return false;
-          }
-          return drm_backend->AddOutput(connector, view_id, rotation);
+          return drm_backend->AddOutput(connector, view_id, rotation, device);
         });
+    // Their connectors' changes reach the view as this card's do.
+    for (const auto& card : drm_backend->OtherCards()) {
+      drm_display->WatchOtherCard(card);
+    }
   }
   return m_backend;
 }

@@ -236,7 +236,7 @@
   timeout_ms =
 
 [view.output]
-  # Card of an additional [[view.output]] (entries 2..N) on a card other than the view's. drm-kms-vulkan only; drm-kms-egl refuses it.
+  # Card of an additional [[view.output]] (entries 2..N) on a card other than the view's. drm-kms-egl draws its frames on the view's card and imports them LINEAR; refused on a lease.
   # type=string default=(the view's card) values=/dev/dri/cardN or /dev/dri/by-path/<path>-card applies=drm
   device =
 
