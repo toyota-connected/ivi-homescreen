@@ -326,16 +326,23 @@ FlutterView::FlutterView(Configuration::Config config,
   // the compositor never advertised the text-input manager.
   if (auto* wl_display = dynamic_cast<Display*>(m_display.get())) {
     auto* plugin = m_state->text_input_plugin.get();
-    plugin->SetImeActivate([wl_display](uint32_t hint, uint32_t purpose,
-                                        int32_t x, int32_t y, int32_t w,
-                                        int32_t h) {
-      wl_display->ActivateTextInput(hint, purpose, x, y, w, h);
+    // The field's rectangle is in its view's coordinates; Display holds it
+    // back while another view's surface has keyboard focus. The engine,
+    // made later in Initialize, is only compared, never called.
+    auto* state = m_state.get();
+    plugin->SetImeActivate([wl_display, plugin, state](
+                               uint32_t hint, uint32_t purpose, int32_t x,
+                               int32_t y, int32_t w, int32_t h) {
+      wl_display->ActivateTextInput(hint, purpose, x, y, w, h, state->engine,
+                                    plugin->client_view_id());
     });
     plugin->SetImeDeactivate(
         [wl_display]() { wl_display->DeactivateTextInput(); });
     plugin->SetImeUpdateCursorRect(
-        [wl_display](int32_t x, int32_t y, int32_t w, int32_t h) {
-          wl_display->UpdateTextInputCursorRect(x, y, w, h);
+        [wl_display, plugin, state](int32_t x, int32_t y, int32_t w,
+                                    int32_t h) {
+          wl_display->UpdateTextInputCursorRect(x, y, w, h, state->engine,
+                                                plugin->client_view_id());
         });
     plugin->SetImeUpdateSurrounding([wl_display](const std::string& utf8,
                                                  uint32_t cursor,

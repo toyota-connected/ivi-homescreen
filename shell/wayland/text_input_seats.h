@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,11 +38,27 @@
 // arrives while a field is focused, or one whose text input enters after the
 // request was sent, gets it too.
 //
+// A field belongs to one view, and its cursor rectangle is in that view's
+// coordinates.  The text input's surface is the one with keyboard focus, so
+// the rectangle goes out only while the field's view has it; otherwise the
+// IME would place its window against another surface, and gets an empty
+// rectangle instead.  Before any surface has had keyboard focus the
+// rectangle goes out as it is.
+//
 // @p Backend is wl::ime::SelectedTextInput, or a fake in the tests. Reactor
 // thread only, like the proxies it drives.
 template <typename Backend>
 class TextInputSeats {
  public:
+  // A view of one engine: view ids are per engine.
+  struct View {
+    const void* engine{};
+    int64_t id{0};
+    bool operator==(const View& o) const {
+      return engine == o.engine && id == o.id;
+    }
+  };
+
   // Adds @p backend, already bound, as @p seat's text input. When a field is
   // focused it is activated with the current state.
   void Add(const void* seat, std::unique_ptr<Backend> backend) {
@@ -86,12 +103,14 @@ class TextInputSeats {
                 const int32_t x,
                 const int32_t y,
                 const int32_t width,
-                const int32_t height) {
+                const int32_t height,
+                const View view = {}) {
     state_ = State{};
     state_.active = true;
     state_.hint = hint;
     state_.purpose = purpose;
     state_.rect = {x, y, width, height};
+    state_.view = view;
     for (auto& [seat, b] : seats_) {
       b->Activate();
       Send(*b);
@@ -110,11 +129,21 @@ class TextInputSeats {
   void SetCursorRectangle(const int32_t x,
                           const int32_t y,
                           const int32_t width,
-                          const int32_t height) {
+                          const int32_t height,
+                          const View view = {}) {
     state_.rect = {x, y, width, height};
-    for (auto& [seat, b] : seats_) {
-      b->SetCursorRectangle(x, y, width, height);
-      b->Commit();
+    state_.view = view;
+    SendRect();
+  }
+
+  // Keyboard focus moved to @p view's surface, or, with none, left them all.
+  // A focused field's rectangle goes again: it was placed against the old
+  // surface, or held back from it.
+  void SetFocusView(const std::optional<View> view) {
+    focus_ = view;
+    focus_known_ = true;
+    if (state_.active) {
+      SendRect();
     }
   }
 
@@ -146,6 +175,12 @@ class TextInputSeats {
 
   [[nodiscard]] bool active() const { return state_.active; }
 
+  // The rectangle the IME gets: the field's, or empty while its view does
+  // not have keyboard focus.
+  [[nodiscard]] bool RectShown() const {
+    return !focus_known_ || (focus_.has_value() && *focus_ == state_.view);
+  }
+
  private:
   struct Rect {
     int32_t x{0};
@@ -158,17 +193,30 @@ class TextInputSeats {
     wl::ime::ContentHint hint{};
     wl::ime::ContentPurpose purpose{};
     Rect rect{};
+    View view{};
     std::string surrounding;
     uint32_t cursor{0};
     uint32_t anchor{0};
     bool has_surrounding{false};
   };
 
+  [[nodiscard]] Rect ShownRect() const {
+    return RectShown() ? state_.rect : Rect{};
+  }
+
+  void SendRect() {
+    const Rect r = ShownRect();
+    for (auto& [seat, b] : seats_) {
+      b->SetCursorRectangle(r.x, r.y, r.width, r.height);
+      b->Commit();
+    }
+  }
+
   // Everything enable resets, then the commit that applies it.
   void Send(Backend& b) const {
     b.SetContentType(state_.hint, state_.purpose);
-    b.SetCursorRectangle(state_.rect.x, state_.rect.y, state_.rect.width,
-                         state_.rect.height);
+    const Rect r = ShownRect();
+    b.SetCursorRectangle(r.x, r.y, r.width, r.height);
     if (state_.has_surrounding) {
       b.SetSurroundingText(state_.surrounding, state_.cursor, state_.anchor);
     }
@@ -177,4 +225,8 @@ class TextInputSeats {
 
   std::vector<std::pair<const void*, std::unique_ptr<Backend>>> seats_;
   State state_;
+  // The view whose surface has keyboard focus; nullopt while none has.
+  std::optional<View> focus_;
+  // False until the keyboard has entered or left a surface.
+  bool focus_known_{false};
 };

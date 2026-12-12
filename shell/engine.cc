@@ -818,6 +818,29 @@ FlutterEngineResult Engine::AddView(const int64_t view_id,
   return result;
 }
 
+void Engine::SendViewFocus(const int64_t view_id, const bool focused) {
+  if (!m_running || LibFlutterEngine->SendViewFocusEvent == nullptr ||
+      !m_platform_task_runner) {
+    return;
+  }
+  asio::post(
+      *m_platform_task_runner->GetStrandContext(), [this, view_id, focused]() {
+        if (m_flutter_engine == nullptr) {
+          return;
+        }
+        const FlutterViewFocusEvent event = {
+            .struct_size = sizeof(FlutterViewFocusEvent),
+            .view_id = view_id,
+            .state = focused ? kFocused : kUnfocused,
+            .direction = kUndefined,
+        };
+        if (LibFlutterEngine->SendViewFocusEvent(m_flutter_engine, &event) !=
+            kSuccess) {
+          ihs::log::warn("({}) view {} focus event refused", m_index, view_id);
+        }
+      });
+}
+
 FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
   if (!m_running) {
     return kInternalInconsistency;

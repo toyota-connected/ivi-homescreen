@@ -746,6 +746,43 @@ void Display::OnKeymap(xkb_keymap* keymap) {
   }
 }
 
+void Display::FocusKeyboard::OnEnter(const uint32_t serial,
+                                     wl_proxy* surface,
+                                     wl_array* keys) {
+  wl::KeyboardHandler<Display>::OnEnter(serial, surface, keys);
+  if (app_ != nullptr) {
+    app_->OnKeyboardFocus(reinterpret_cast<wl_surface*>(surface));
+  }
+}
+
+void Display::FocusKeyboard::OnLeave(const uint32_t serial, wl_proxy* surface) {
+  if (app_ != nullptr) {
+    app_->OnKeyboardFocus(nullptr);
+  }
+  wl::KeyboardHandler<Display>::OnLeave(serial, surface);
+}
+
+void Display::OnKeyboardFocus(wl_surface* surface) {
+  const SurfaceTarget target =
+      surface != nullptr ? TargetFor(surface) : SurfaceTarget{};
+  const bool same = target.engine == m_kb_target.engine &&
+                    target.view_id == m_kb_target.view_id;
+  if (m_kb_target.engine != nullptr && !same) {
+    m_kb_target.engine->SendViewFocus(m_kb_target.view_id, false);
+  }
+  m_kb_surface = surface;
+  m_kb_target = target;
+  if (target.engine == nullptr) {
+    text_inputs_.SetFocusView(std::nullopt);
+    return;
+  }
+  if (!same) {
+    target.engine->SendViewFocus(target.view_id, true);
+  }
+  text_inputs_.SetFocusView(TextInputSeats<wl::ime::SelectedTextInput>::View{
+      target.engine, target.view_id});
+}
+
 void Display::OnKeyboardLeave() {
   // Keyboard focus left the surface. Post FocusLostCallback onto the platform
   // strand so the TextInputPlugin preedit reset is serialized with the
@@ -852,15 +889,19 @@ void Display::ActivateTextInput(uint32_t hint,
                                 int32_t x,
                                 int32_t y,
                                 int32_t width,
-                                int32_t height) {
+                                int32_t height,
+                                const Engine* engine,
+                                const int64_t view_id) {
   if (!ioc_) {
     return;
   }
-  asio::post(*ioc_, [this, hint, purpose, x, y, width, height]() {
-    text_inputs_.Activate(static_cast<wl::ime::ContentHint>(hint),
-                          static_cast<wl::ime::ContentPurpose>(purpose), x, y,
-                          width, height);
-  });
+  asio::post(
+      *ioc_, [this, hint, purpose, x, y, width, height, engine, view_id]() {
+        text_inputs_.Activate(
+            static_cast<wl::ime::ContentHint>(hint),
+            static_cast<wl::ime::ContentPurpose>(purpose), x, y, width, height,
+            TextInputSeats<wl::ime::SelectedTextInput>::View{engine, view_id});
+      });
 }
 
 void Display::DeactivateTextInput() {
@@ -873,12 +914,16 @@ void Display::DeactivateTextInput() {
 void Display::UpdateTextInputCursorRect(int32_t x,
                                         int32_t y,
                                         int32_t width,
-                                        int32_t height) {
+                                        int32_t height,
+                                        const Engine* engine,
+                                        const int64_t view_id) {
   if (!ioc_) {
     return;
   }
-  asio::post(*ioc_, [this, x, y, width, height]() {
-    text_inputs_.SetCursorRectangle(x, y, width, height);
+  asio::post(*ioc_, [this, x, y, width, height, engine, view_id]() {
+    text_inputs_.SetCursorRectangle(
+        x, y, width, height,
+        TextInputSeats<wl::ime::SelectedTextInput>::View{engine, view_id});
   });
 }
 
@@ -1174,6 +1219,15 @@ void Display::SetEngine(wl_surface* surface,
                         Engine* engine,
                         const int64_t view_id) {
   m_surface_engine_map[surface] = SurfaceTarget{engine, view_id};
+  // Keyboard focus may have entered the surface before it was routed here;
+  // its view hears of it now.
+  if (ioc_) {
+    asio::post(*ioc_, [this, surface]() {
+      if (m_kb_surface == surface && m_kb_target.engine == nullptr) {
+        OnKeyboardFocus(surface);
+      }
+    });
+  }
   // An added view's surface is only a route; the engine's own surface stays
   // the default target until the pointer says otherwise.
   if (view_id == 0) {
@@ -1194,6 +1248,11 @@ void Display::ForgetSurface(wl_surface* surface) {
   // names the next one: the view behind it is gone from the engine.
   if (m_active_surface == surface) {
     m_active_surface = nullptr;
+  }
+  // The view is gone from the engine; no focus event for it.
+  if (m_kb_surface == surface) {
+    m_kb_surface = nullptr;
+    m_kb_target = {};
   }
   if (view_id != 0 && m_active_view_id == view_id) {
     m_active_view_id = 0;

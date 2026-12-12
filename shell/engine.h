@@ -165,6 +165,14 @@ class Engine {
   FlutterEngineResult RemoveView(int64_t view_id);
 
   /**
+   * @brief Tell the engine @p view_id gained or lost input focus. Posted to
+   * the platform task runner; a no-op on an engine library without
+   * FlutterEngineSendViewFocusEvent. Any thread.
+   * @relation flutter
+   */
+  void SendViewFocus(int64_t view_id, bool focused);
+
+  /**
    * @brief Views added beside the implicit one and not since removed. 0 says
    * the implicit view is the only one, which is what a platform view created
    * now is taken to be shown in (#979). Any thread.

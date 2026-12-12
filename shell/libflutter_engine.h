@@ -76,6 +76,8 @@ struct LibFlutterEngineExports {
   // Call sites must null-check before use.
   FlutterEngineAddViewFnPtr AddView = nullptr;
   FlutterEngineRemoveViewFnPtr RemoveView = nullptr;
+  // Optional ABI, like AddView: which view has input focus.
+  FlutterEngineSendViewFocusEventFnPtr SendViewFocusEvent = nullptr;
 };
 
 class LibFlutterEngine {

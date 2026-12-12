@@ -91,6 +91,10 @@ class TextInputPlugin final : public KeyboardHookHandler {
   using ImeUpdateSurroundingFn =
       std::function<void(const std::string&, uint32_t, uint32_t)>;
 
+  // The view the current client's field is in: setClient's "viewId", 0
+  // without one. Platform strand, like the IME callbacks that read it.
+  [[nodiscard]] int64_t client_view_id() const { return client_view_id_; }
+
   void SetImeActivate(ImeActivateFn fn) { ime_activate_ = std::move(fn); }
   void SetImeDeactivate(ImeDeactivateFn fn) { ime_deactivate_ = std::move(fn); }
   void SetImeUpdateCursorRect(ImeCursorRectFn fn) {
@@ -194,6 +198,8 @@ class TextInputPlugin final : public KeyboardHookHandler {
 
   // The active client id.
   int client_id_ = 0;
+  // The view the client's field is in (setClient's "viewId").
+  int64_t client_view_id_ = 0;
 
   // The active model. nullptr if not set.
   std::unique_ptr<TextInputModel> active_model_;

@@ -62,6 +62,7 @@ static constexpr char kPerformActionMethod[] = "TextInputClient.performAction";
 static constexpr char kTextInputAction[] = "inputAction";
 static constexpr char kTextInputType[] = "inputType";
 static constexpr char kTextInputTypeName[] = "name";
+static constexpr char kViewIdKey[] = "viewId";
 static constexpr char kComposingBaseKey[] = "composingBase";
 static constexpr char kComposingExtentKey[] = "composingExtent";
 static constexpr char kSelectionAffinityKey[] = "selectionAffinity";
@@ -820,6 +821,15 @@ void TextInputPlugin::HandleMethodCall(
       obscure_text = obscure_json->value.GetBool();
     }
     DeriveContentType(obscure_text);
+    // The view the field is in; its cursor rectangle is in that view's
+    // coordinates. A framework without multi-view sends none: the implicit
+    // view.
+    client_view_id_ = 0;
+    const auto view_id_json = client_config.FindMember(kViewIdKey);
+    if (view_id_json != client_config.MemberEnd() &&
+        view_id_json->value.IsInt64()) {
+      client_view_id_ = view_id_json->value.GetInt64();
+    }
     // Reset any in-progress Unicode input state from the previous client.
     unicode_state_ = UnicodeInputState::kNormal;
     unicode_hex_.clear();

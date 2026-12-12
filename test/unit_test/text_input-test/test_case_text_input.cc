@@ -133,7 +133,8 @@ class TextInputTest : public ::testing::Test {
 
   void SetClient(int client_id,
                  const std::string& input_type = "TextInputType.text",
-                 const std::string& input_action = "TextInputAction.done") {
+                 const std::string& input_action = "TextInputAction.done",
+                 std::optional<int64_t> view_id = std::nullopt) {
     auto doc = std::make_unique<rapidjson::Document>(rapidjson::kArrayType);
     auto& alloc = doc->GetAllocator();
     doc->PushBack(client_id, alloc);
@@ -143,6 +144,9 @@ class TextInputTest : public ::testing::Test {
     config.AddMember("inputType", type, alloc);
     config.AddMember("inputAction",
                      rapidjson::Value(input_action, alloc).Move(), alloc);
+    if (view_id) {
+      config.AddMember("viewId", *view_id, alloc);
+    }
     doc->PushBack(config, alloc);
     Dispatch("TextInput.setClient", std::move(doc));
   }
@@ -399,4 +403,15 @@ TEST_F(TextInputTest, CommitWithoutClientIsNoop) {
 
   EXPECT_TRUE(surrounding_.empty());
   EXPECT_TRUE(messenger_.sent_.empty());
+}
+
+// The field's view comes from setClient's "viewId"; a framework without one
+// means the implicit view, and each client replaces the last one's.
+TEST_F(TextInputTest, TheClientsViewComesFromSetClient) {
+  SetClient(1);
+  EXPECT_EQ(plugin_->client_view_id(), 0);
+  SetClient(2, "TextInputType.text", "TextInputAction.done", 3);
+  EXPECT_EQ(plugin_->client_view_id(), 3);
+  SetClient(3);
+  EXPECT_EQ(plugin_->client_view_id(), 0);
 }
