@@ -156,3 +156,52 @@ TEST(TextInputSeats, ANullTextInputIsNotAdded) {
   seats.Add(&seat_a, nullptr);
   EXPECT_EQ(seats.size(), 0U);
 }
+
+// The rectangle is in the field's view's coordinates, and the IME places it
+// against the surface with keyboard focus: it goes out only while that is
+// the field's view's surface, and empty otherwise.
+TEST(TextInputSeats, TheRectangleFollowsTheFieldsViewHavingFocus) {
+  std::vector<std::string> a;
+  Seats seats;
+  seats.Add(&seat_a, std::make_unique<FakeTextInput>(&a));
+  int engine = 0;
+  const Seats::View view0{&engine, 0};
+  const Seats::View view1{&engine, 1};
+
+  // Before the keyboard has entered anything, as with one view.
+  seats.Activate(ContentHint{}, kNumber, 1, 2, 3, 4, view1);
+  EXPECT_EQ(a[2], "rect 1,2 3x4");
+
+  // Focus on view 0's surface: the field in view 1 is held back.
+  a.clear();
+  seats.SetFocusView(view0);
+  EXPECT_EQ(a, (std::vector<std::string>{"rect 0,0 0x0", "commit"}));
+  a.clear();
+  seats.SetCursorRectangle(5, 6, 7, 8, view1);
+  EXPECT_EQ(a, (std::vector<std::string>{"rect 0,0 0x0", "commit"}));
+  a.clear();
+  seats.OnEnter();
+  EXPECT_EQ(a[1], "rect 0,0 0x0");
+
+  // Focus moves to view 1: the last rectangle goes out.
+  a.clear();
+  seats.SetFocusView(view1);
+  EXPECT_EQ(a, (std::vector<std::string>{"rect 5,6 7x8", "commit"}));
+
+  // The same view id of another engine is another view.
+  int other = 0;
+  a.clear();
+  seats.SetFocusView(Seats::View{&other, 1});
+  EXPECT_EQ(a, (std::vector<std::string>{"rect 0,0 0x0", "commit"}));
+
+  // Focus left the shell: nothing to place it against.
+  a.clear();
+  seats.SetFocusView(std::nullopt);
+  EXPECT_EQ(a, (std::vector<std::string>{"rect 0,0 0x0", "commit"}));
+
+  // With no field focused, a focus change sends nothing.
+  seats.Deactivate();
+  a.clear();
+  seats.SetFocusView(view1);
+  EXPECT_TRUE(a.empty());
+}

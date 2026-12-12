@@ -119,6 +119,7 @@ bool PopulateExports(void* lib) {
 
   optional(&g_exports.AddView, "FlutterEngineAddView");
   optional(&g_exports.RemoveView, "FlutterEngineRemoveView");
+  optional(&g_exports.SendViewFocusEvent, "FlutterEngineSendViewFocusEvent");
 
   return ok;
 }

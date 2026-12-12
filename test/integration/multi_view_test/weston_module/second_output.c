@@ -29,6 +29,11 @@
  * the frontend destroys the output and later makes a new one, withdrawing and
  * re-announcing the wl_output.
  *
+ * With SECOND_OUTPUT_FOCUS_MS set, it adds a seat with a keyboard,
+ * "focus-test", and moves its keyboard focus that often: to each mapped
+ * desktop window in turn, then away from all of them, and round again. The
+ * headless backend has no seat of its own.
+ *
  *   weston --backend=headless --modules=/path/to/second_output.so
  */
 
@@ -36,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <libweston/desktop.h>
 #include <libweston/libweston.h>
 #include <libweston/windowed-output-api.h>
 
@@ -43,6 +49,11 @@
  * backend.h, which is not installed. */
 void weston_head_set_connection_status(struct weston_head* head,
                                        bool connected);
+void weston_seat_init(struct weston_seat* seat,
+                      struct weston_compositor* ec,
+                      const char* seat_name);
+int weston_seat_init_keyboard(struct weston_seat* seat,
+                              struct xkb_keymap* keymap);
 
 static struct weston_compositor* g_compositor;
 static const char* g_head_name = "headless-2";
@@ -80,6 +91,49 @@ static int on_cycle(void* data) {
   return 0;
 }
 
+static struct weston_seat g_seat;
+static struct wl_event_source* g_focus_timer;
+static int g_focus_ms;
+static int g_focus_step;
+
+/* The step-th mapped desktop window, or NULL past the last. */
+static struct weston_surface* nth_window(int step, int* count) {
+  struct weston_surface* found = NULL;
+  struct weston_view* view;
+  *count = 0;
+  wl_list_for_each(view, &g_compositor->view_list, link) {
+    struct weston_surface* surface = view->surface;
+    if (!weston_surface_is_desktop_surface(surface) ||
+        !weston_surface_is_mapped(surface)) {
+      continue;
+    }
+    if (*count == step) {
+      found = surface;
+    }
+    ++*count;
+  }
+  return found;
+}
+
+static int on_focus(void* data) {
+  (void)data;
+  struct weston_keyboard* keyboard = weston_seat_get_keyboard(&g_seat);
+  if (keyboard != NULL) {
+    int count = 0;
+    struct weston_surface* surface = nth_window(g_focus_step, &count);
+    weston_keyboard_set_focus(keyboard, surface);
+    if (surface != NULL) {
+      weston_log("second_output: keyboard focus on window %d of %d\n",
+                 g_focus_step + 1, count);
+    } else {
+      weston_log("second_output: keyboard focus on no window\n");
+    }
+    g_focus_step = surface != NULL ? g_focus_step + 1 : 0;
+  }
+  wl_event_source_timer_update(g_focus_timer, g_focus_ms);
+  return 0;
+}
+
 WL_EXPORT int wet_module_init(struct weston_compositor* compositor,
                               int* argc,
                               char* argv[]) {
@@ -111,6 +165,24 @@ WL_EXPORT int wet_module_init(struct weston_compositor* compositor,
         wl_display_get_event_loop(compositor->wl_display);
     g_timer = wl_event_loop_add_timer(loop, on_cycle, NULL);
     wl_event_source_timer_update(g_timer, (int)strtol(cycle, NULL, 10));
+  }
+
+  const char* focus = getenv("SECOND_OUTPUT_FOCUS_MS");
+  if (focus != NULL && strtol(focus, NULL, 10) > 0) {
+    g_compositor = compositor;
+    g_focus_ms = (int)strtol(focus, NULL, 10);
+    weston_seat_init(&g_seat, compositor, "focus-test");
+    if (weston_seat_init_keyboard(&g_seat, NULL) < 0) {
+      weston_log("second_output: no keyboard for focus-test\n");
+      return -1;
+    }
+    struct wl_event_loop* loop =
+        wl_display_get_event_loop(compositor->wl_display);
+    g_focus_timer = wl_event_loop_add_timer(loop, on_focus, NULL);
+    wl_event_source_timer_update(g_focus_timer, g_focus_ms);
+    weston_log(
+        "second_output: seat focus-test moves keyboard focus every %d ms\n",
+        g_focus_ms);
   }
   return 0;
 }

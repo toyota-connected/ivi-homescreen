@@ -21,6 +21,7 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
+import 'dart:ui' show ViewFocusEvent;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -96,6 +97,14 @@ class _MultiViewTestAppState extends State<MultiViewTestApp>
   void didChangeMetrics() {
     _reportDisplays();
     setState(() {});
+  }
+
+  // One line per focus change, which the harness checks with a keyboard
+  // whose focus moves between the views' windows.
+  @override
+  void didChangeViewFocus(ViewFocusEvent event) {
+    // ignore: avoid_print
+    print('multi_view_test focus view ${event.viewId} ${event.state.name}');
   }
 
   // One line per view, which the harness checks: every view on a display of

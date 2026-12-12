@@ -202,8 +202,14 @@ the view it is for.
   view's metrics (`SetViewSize`), with a display of its own
   (`DisplayIdForView`).
 - **Input.** Display maps each `wl_surface` to its engine and view, so pointer
-  and touch events carry the view id, scaled by that surface's scale. Keyboard
-  focus and text input are not yet tied to a view.
+  and touch events carry the view id, scaled by that surface's scale. The
+  keyboard entering or leaving a view's surface tells the engine that view
+  gained or lost focus (`FlutterEngineSendViewFocusEvent`). A text field's
+  cursor rectangle, in its view's coordinates (`viewId` in
+  `TextInput.setClient`), goes to the IME only while that view's surface has
+  keyboard focus; otherwise the IME gets an empty one. Key events are not
+  per view in the embedder API; the framework sends them to the focused
+  view.
 - **Closing.** The compositor closing an added view's window removes the view
   from the engine; closing view 0's ends the shell, as before.
 - **Hotplug.** Each output event matches the entries against the live

@@ -144,6 +144,14 @@ class Display : public IDisplay,
    */
   void OnKeyboardLeave();
 
+  /**
+   * @brief Keyboard focus entered @p surface, or with nullptr left the
+   * shell's surfaces. The view behind the surface gets a focus event, the one
+   * before it loses focus, and the IME's cursor rectangle follows. Reactor
+   * thread.
+   */
+  void OnKeyboardFocus(wl_surface* surface);
+
   // ── wl::ime::TextInputListener — events from the compositor's IME ──────────
   // These fire on the reactor thread (Wayland dispatch). Each posts onto the
   // engine platform strand and drives the TextInputPlugin, mirroring the
@@ -174,7 +182,9 @@ class Display : public IDisplay,
                          int32_t x,
                          int32_t y,
                          int32_t width,
-                         int32_t height);
+                         int32_t height,
+                         const Engine* engine = nullptr,
+                         int64_t view_id = 0);
 
   /**
    * @brief Disable text-input (field blurred / client cleared) + commit.
@@ -187,7 +197,9 @@ class Display : public IDisplay,
   void UpdateTextInputCursorRect(int32_t x,
                                  int32_t y,
                                  int32_t width,
-                                 int32_t height);
+                                 int32_t height,
+                                 const Engine* engine = nullptr,
+                                 int64_t view_id = 0);
 
   /**
    * @brief Push the surrounding text + cursor/anchor to the IME + commit.
@@ -549,6 +561,7 @@ class Display : public IDisplay,
     int64_t view_id{0};
   };
   [[nodiscard]] SurfaceTarget TargetFor(wl_surface* surface) const;
+  SurfaceTarget m_kb_target{};
   std::map<wl_surface*, SurfaceTarget> m_surface_engine_map;
   wl_surface* m_active_surface{};
   Engine* m_active_engine{};
@@ -600,7 +613,18 @@ class Display : public IDisplay,
   // context/keymap/state and the repeat timerfd. Bound off the seat that
   // announced the capability in seat_handle_capabilities (pointer + touch stay
   // raw).
-  wl::WlPtr<wl::KeyboardHandler<Display>> keyboard_;
+  // The handler, told which surface keyboard focus entered and left; the
+  // scanner's handler drops the surface.
+  class FocusKeyboard : public wl::KeyboardHandler<Display> {
+   public:
+    void OnEnter(uint32_t serial, wl_proxy* surface, wl_array* keys) override;
+    void OnLeave(uint32_t serial, wl_proxy* surface) override;
+  };
+  wl::WlPtr<FocusKeyboard> keyboard_;
+
+  // The surface with keyboard focus and the view behind it. Reactor thread,
+  // but for ForgetSurface, which drops a surface going away.
+  wl_surface* m_kb_surface{};
 
   // Text input (backend selected at build time), one per seat: each owns its
   // zwp_text_input_v3 and a manager proxy. Bound for every seat after the

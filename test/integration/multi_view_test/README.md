@@ -74,6 +74,11 @@ output on its second commit, and kiosk-shell places windows by app_id.
 hotplug uevent), and asserts view 1 is removed with it, added back when it
 returns, and that the new surface presents.
 
+`--focus` also gives weston a keyboard seat (the module's `focus-test`) and
+moves its focus to each window in turn and then away from both, once a
+second, and asserts each view is told it gained and lost focus more than
+once. The app logs each `didChangeViewFocus`.
+
 `weston_module/ivi_place.c` is a minimal ivi-shell controller for running on
 a board: it puts each ivi surface id on the output `IVI_PLACE` names
 (`IVI_PLACE="20000000:DSI-2,20000001:HDMI-A-2"`, loaded with
