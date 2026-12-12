@@ -406,6 +406,8 @@ class Engine {
    * default) stamps the event with the arrival time instead — the historical
    * behavior, and the fallback whenever no high-resolution source is
    * available.
+   * @param[in] view_id View the event is for; 0 is the implicit view
+   * @param[in] device Device id; each Wayland seat's pointer has its own
    * @return void
    * @relation
    * flutter
@@ -418,7 +420,8 @@ class Engine {
                           double scroll_delta_y,
                           int64_t buttons,
                           uint64_t timestamp_us = 0,
-                          int64_t view_id = 0);
+                          int64_t view_id = 0,
+                          int32_t device = 0);
 
   /**
    * @brief Coalesce touch event

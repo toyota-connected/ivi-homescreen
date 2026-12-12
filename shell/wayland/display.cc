@@ -117,7 +117,7 @@ Display::Display(const bool enable_cursor,
   // A text input for each seat bound so far; one that arrives later gets its
   // own as it is bound (HandleGlobal).
   for (const auto& si : m_all_seats) {
-    BindTextInput(si.seat);
+    BindTextInput(si->seat);
   }
   text_inputs_bound_ = true;
 
@@ -176,17 +176,22 @@ Display::~Display() {
 
   // Detach the async descriptors from the fds they were watching. App owns and
   // has already stopped the shared reactor; both fds are owned elsewhere (the
-  // repeat timerfd by the keyboard handler, the display fd by libwayland), so
-  // release() — never close() — them before the optionals are destroyed.
-  ReleaseRepeatFd();
+  // repeat timerfds by the keyboard handlers, the display fd by libwayland),
+  // so release() — never close() — them before the optionals are destroyed.
+  for (const auto& seat : m_all_seats) {
+    ReleaseRepeatFd(*seat);
+  }
   ReleaseWaylandFd();
   // Tear down the text_input/manager proxies before the seats + display go
   // away.
   text_inputs_.Clear();
-  // Send wl_keyboard teardown + free the handler's xkb objects/timerfd.
-  keyboard_.Reset();
-  // Destroy the zwp_input_timestamps_v1 subscriptions + manager while the
-  // display connection is still alive.
+  // Each seat sends its wl_keyboard teardown, frees the handler's xkb
+  // objects and timerfd, and releases its pointer, touch and cursor surface,
+  // while the connection is alive.
+  m_all_seats.clear();
+  ReleaseCustomCursor();
+  // Destroy the zwp_input_timestamps_v1 manager while the display connection
+  // is still alive.
   input_timestamps_.Reset();
 
   // The shells (xdg/agl/ivi/simple) own their protocol objects and tear them
@@ -212,9 +217,6 @@ Display::~Display() {
 
   if (m_cursor_theme)
     wl_cursor_theme_destroy(m_cursor_theme);
-
-  if (m_cursor_surface)
-    wl_surface_destroy(m_cursor_surface);
 
   // Destroy the registry before wl_display_disconnect: wl_registry_destroy
   // touches the display mutex inside libwayland.
@@ -267,9 +269,6 @@ void Display::HandleGlobal(wl::CRegistry& reg,
                            std::min(static_cast<uint32_t>(3), version)));
       IHS_DEBUG("\tBuffer Scale Enabled");
       d->m_buffer_scale_enable = true;
-      if (d->m_shm) {
-        d->m_cursor_surface = wl_compositor_create_surface(d->m_compositor);
-      }
     } else {
       d->m_compositor = static_cast<wl_compositor*>(
           wl_registry_bind(registry, name, &wl_compositor_interface,
@@ -289,9 +288,6 @@ void Display::HandleGlobal(wl::CRegistry& reg,
     if (d->m_enable_cursor) {
       d->m_cursor_theme = wl_cursor_theme_load(d->m_cursor_theme_name.c_str(),
                                                kCursorSize, d->m_shm);
-    }
-    if (d->m_compositor) {
-      d->m_cursor_surface = wl_compositor_create_surface(d->m_compositor);
     }
   } else if (iface == wl_output_interface.name) {
     const auto oi = std::make_shared<output_info_t>();
@@ -326,9 +322,11 @@ void Display::HandleGlobal(wl::CRegistry& reg,
     const uint32_t seat_version = std::min(static_cast<uint32_t>(5), version);
     auto* seat = static_cast<wl_seat*>(
         wl_registry_bind(registry, name, &wl_seat_interface, seat_version));
-    d->m_all_seats.push_back({name, seat_version, seat});
-    IHS_DEBUG("Wayland: Seat [{}]", d->m_all_seats.size());
-    wl_seat_add_listener(seat, &seat_listener, d);
+    const int32_t ordinal = FreeSeatOrdinal(d->m_all_seats);
+    d->m_all_seats.push_back(
+        std::make_shared<Seat>(d, name, seat_version, seat, ordinal));
+    IHS_DEBUG("Wayland: Seat [{}], ordinal {}", d->m_all_seats.size(), ordinal);
+    wl_seat_add_listener(seat, &seat_listener, d->m_all_seats.back().get());
     // Seats there at startup get theirs after the roundtrip.
     if (d->text_inputs_bound_) {
       d->BindTextInput(seat);
@@ -465,28 +463,11 @@ void Display::shm_format(void* /* data */,
 const wl_shm_listener Display::shm_listener = {shm_format};
 
 void Display::seat_handle_capabilities(void* data,
-                                       struct wl_seat* seat,
+                                       struct wl_seat* /* seat */,
                                        uint32_t caps) {
-  auto* d = static_cast<Display*>(data);
-  for (auto& si : d->m_all_seats) {
-    if (si.seat == seat) {
-      si.caps = caps;
-    }
-  }
-
-  // Drop what this seat held and no longer offers.
-  if (!(caps & WL_SEAT_CAPABILITY_POINTER) && d->m_pointer_seat == seat) {
-    d->ReleasePointer();
-  }
-  if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && d->m_keyboard_seat == seat) {
-    d->ReleaseKeyboard();
-  }
-  if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && d->m_touch_seat == seat) {
-    d->ReleaseTouch();
-  }
-  // Take what nothing holds, from this seat or, for what it just dropped,
-  // another that has it.
-  d->AdoptSeatInputs();
+  auto* s = static_cast<Seat*>(data);
+  s->caps = caps;
+  s->display->UpdateSeatInputs(*s);
 }
 
 void Display::seat_handle_name(void* /* data */,
@@ -532,30 +513,31 @@ void Display::pointer_handle_enter(void* data,
                                    struct wl_surface* surface,
                                    wl_fixed_t sx,
                                    wl_fixed_t sy) {
-  auto* d = static_cast<Display*>(data);
-  const SurfaceTarget target = d->TargetFor(surface);
-  d->m_active_surface = surface;
-  d->m_active_engine = target.engine;
-  d->m_active_view_id = target.view_id;
+  auto* s = static_cast<Seat*>(data);
+  auto* d = s->display;
+  auto& p = s->pointer;
+  s->pointer_surface = surface;
+  s->pointer_target = d->TargetFor(surface);
 
-  d->m_pointer.event.surface_x = wl_fixed_to_double(sx);
-  d->m_pointer.event.surface_y = wl_fixed_to_double(sy);
-  d->m_pointer.serial = serial;
-  d->m_pointer.inside = true;
+  p.event.surface_x = wl_fixed_to_double(sx);
+  p.event.surface_y = wl_fixed_to_double(sy);
+  p.serial = serial;
+  p.inside = true;
   // Buttons already held belong to a press the engine never saw.
-  d->m_pointer.buttons = 0;
-  d->m_pointer.down = false;
+  p.buttons = 0;
+  p.down = false;
 
   // The cursor image is undefined on enter until the client sets it with this
   // enter's serial, so a shape set once survives only until the pointer leaves
   // the surface. Re-assert it here, before the engine hears about the enter:
   // the application should not have to re-send a cursor it has not changed.
-  d->RestoreCursor();
+  d->RestoreCursor(*s);
 
-  if (d->m_active_engine) {
-    d->m_active_engine->CoalesceMouseEvent(
-        kFlutterPointerSignalKindNone, kAdd, d->m_pointer.event.surface_x,
-        d->m_pointer.event.surface_y, 0.0, 0.0, 0, 0, d->m_active_view_id);
+  if (const auto& t = s->pointer_target; t.engine) {
+    t.engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, kAdd,
+                                 p.event.surface_x, p.event.surface_y, 0.0, 0.0,
+                                 0, 0, t.view_id,
+                                 SeatPointerDevice(s->ordinal));
   }
 }
 
@@ -563,63 +545,69 @@ void Display::pointer_handle_leave(void* data,
                                    struct wl_pointer* /* pointer */,
                                    uint32_t serial,
                                    struct wl_surface* /* surface */) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
+  auto& p = s->pointer;
 
-  d->m_pointer.serial = serial;
-  d->m_pointer.inside = false;
+  p.serial = serial;
+  p.inside = false;
 
   // A remove while down is taken by the engine as a cancel of the gesture.
-  if (d->m_active_engine) {
-    d->m_active_engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone,
-                                           kRemove, 0.0, 0.0, 0.0, 0.0, 0, 0,
-                                           d->m_active_view_id);
+  if (const auto& t = s->pointer_target; t.engine) {
+    t.engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, kRemove, 0.0,
+                                 0.0, 0.0, 0.0, 0, 0, t.view_id,
+                                 SeatPointerDevice(s->ordinal));
   }
-  d->m_pointer.buttons = 0;
-  d->m_pointer.down = false;
+  p.buttons = 0;
+  p.down = false;
+  s->pointer_surface = nullptr;
 }
 
 void Display::pointer_handle_motion(void* data,
-                                    struct wl_pointer* /* pointer */,
+                                    struct wl_pointer* pointer,
                                     uint32_t /* time */,
                                     wl_fixed_t sx,
                                     wl_fixed_t sy) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
+  auto* d = s->display;
+  auto& p = s->pointer;
   // Take BEFORE the mask gate: motion carries a wl timestamp, so a
   // zwp_input_timestamps_v1 stamp may be pending for it. Consuming it even
   // when the event is dropped keeps a stale stamp from attaching to a later
   // event.
-  const uint64_t ts_us = d->input_timestamps_.TakePointerTimeUs();
+  const uint64_t ts_us = d->input_timestamps_.TakeTimeUs(pointer);
   d->NoteInput(ts_us);
 
   if (!d->m_wayland_event_mask.pointer_motion) {
-    d->m_pointer.event.surface_x = wl_fixed_to_double(sx);
-    d->m_pointer.event.surface_y = wl_fixed_to_double(sy);
+    p.event.surface_x = wl_fixed_to_double(sx);
+    p.event.surface_y = wl_fixed_to_double(sy);
 
-    if (d->m_active_engine) {
+    if (const auto& t = s->pointer_target; t.engine) {
       const FlutterPointerPhase phase =
-          pointerButtonStatePressed(&d->m_pointer) ? kMove : kHover;
-      d->m_active_engine->CoalesceMouseEvent(
-          kFlutterPointerSignalKindNone, phase, d->m_pointer.event.surface_x,
-          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us,
-          d->m_active_view_id);
+          pointerButtonStatePressed(&p) ? kMove : kHover;
+      t.engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, phase,
+                                   p.event.surface_x, p.event.surface_y, 0.0,
+                                   0.0, p.buttons, ts_us, t.view_id,
+                                   SeatPointerDevice(s->ordinal));
     }
   }
 }
 
 void Display::pointer_handle_button(void* data,
-                                    struct wl_pointer* /* wl_pointer */,
+                                    struct wl_pointer* pointer,
                                     uint32_t serial,
                                     uint32_t /* time */,
                                     uint32_t button,
                                     uint32_t state) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
+  auto* d = s->display;
+  auto& p = s->pointer;
   // Take before the mask gate (see pointer_handle_motion).
-  const uint64_t ts_us = d->input_timestamps_.TakePointerTimeUs();
+  const uint64_t ts_us = d->input_timestamps_.TakeTimeUs(pointer);
   d->NoteInput(ts_us);
   if (!d->m_wayland_event_mask.pointer_buttons) {
-    d->m_pointer.event.button = button;
-    d->m_pointer.event.state = state;
-    d->m_pointer.serial = serial;
+    p.event.button = button;
+    p.event.state = state;
+    p.serial = serial;
 
     // The engine wants down, then moves, then up, with a change of buttons
     // while down sent as a move. A release whose press it never saw is
@@ -630,46 +618,51 @@ void Display::pointer_handle_button(void* data,
     }
     FlutterPointerPhase phase{};
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-      d->m_pointer.buttons |= bit;
-      phase = d->m_pointer.down ? kMove : kDown;
-      d->m_pointer.down = true;
+      p.buttons |= bit;
+      phase = p.down ? kMove : kDown;
+      p.down = true;
     } else {
-      if ((d->m_pointer.buttons & bit) == 0) {
+      if ((p.buttons & bit) == 0) {
         return;
       }
-      d->m_pointer.buttons &= ~bit;
-      phase = d->m_pointer.buttons != 0 ? kMove : kUp;
-      d->m_pointer.down = d->m_pointer.buttons != 0;
+      p.buttons &= ~bit;
+      phase = p.buttons != 0 ? kMove : kUp;
+      p.down = p.buttons != 0;
     }
 
-    if (d->m_active_engine) {
-      d->m_active_engine->CoalesceMouseEvent(
-          kFlutterPointerSignalKindNone, phase, d->m_pointer.event.surface_x,
-          d->m_pointer.event.surface_y, 0.0, 0.0, d->m_pointer.buttons, ts_us,
-          d->m_active_view_id);
+    if (const auto& t = s->pointer_target; t.engine) {
+      t.engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, phase,
+                                   p.event.surface_x, p.event.surface_y, 0.0,
+                                   0.0, p.buttons, ts_us, t.view_id,
+                                   SeatPointerDevice(s->ordinal));
     }
   }
 }
 
 void Display::pointer_handle_axis(void* data,
-                                  struct wl_pointer* /* wl_pointer */,
+                                  struct wl_pointer* pointer,
                                   uint32_t time,
                                   uint32_t axis,
                                   wl_fixed_t value) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
+  auto* d = s->display;
+  auto& p = s->pointer;
   // Take before the mask gate (see pointer_handle_motion).
-  const uint64_t ts_us = d->input_timestamps_.TakePointerTimeUs();
+  const uint64_t ts_us = d->input_timestamps_.TakeTimeUs(pointer);
   d->NoteInput(ts_us);
+  if (axis > WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+    return;
+  }
   if (!d->m_wayland_event_mask.pointer_axis) {
-    d->m_pointer.event.time = time;
-    d->m_pointer.event.axes[axis].value = wl_fixed_to_double(value);
+    p.event.time = time;
+    p.event.axes[axis].value = wl_fixed_to_double(value);
 
-    if (d->m_active_engine) {
-      d->m_active_engine->CoalesceMouseEvent(
-          kFlutterPointerSignalKindScroll, d->m_pointer.down ? kMove : kHover,
-          d->m_pointer.event.surface_x, d->m_pointer.event.surface_y,
-          d->m_pointer.event.axes[1].value, d->m_pointer.event.axes[0].value,
-          d->m_pointer.buttons, ts_us, d->m_active_view_id);
+    if (const auto& t = s->pointer_target; t.engine) {
+      t.engine->CoalesceMouseEvent(kFlutterPointerSignalKindScroll,
+                                   p.down ? kMove : kHover, p.event.surface_x,
+                                   p.event.surface_y, p.event.axes[1].value,
+                                   p.event.axes[0].value, p.buttons, ts_us,
+                                   t.view_id, SeatPointerDevice(s->ordinal));
     }
   }
 }
@@ -682,13 +675,14 @@ void Display::pointer_handle_axis_source(void* /* data */,
                                          uint32_t /* axis_source */) {}
 
 void Display::pointer_handle_axis_stop(void* data,
-                                       struct wl_pointer* /* wl_pointer */,
+                                       struct wl_pointer* wl_pointer,
                                        uint32_t /* time */,
                                        uint32_t /* axis */) {
   // axis_stop carries a wl timestamp, so a high-resolution stamp may be
   // pending for it even though the event itself is not forwarded; discard it
   // so it can't attach to the next motion/button/axis.
-  (void)static_cast<Display*>(data)->input_timestamps_.TakePointerTimeUs();
+  (void)static_cast<Seat*>(data)->display->input_timestamps_.TakeTimeUs(
+      wl_pointer);
 }
 
 void Display::pointer_handle_axis_discrete(void* /* data */,
@@ -714,7 +708,19 @@ const wl_pointer_listener Display::pointer_listener = {
 #endif
 };
 
-void Display::OnKey(const wl::KeyEvent& ev) {
+void Display::Seat::OnKey(const wl::KeyEvent& ev) {
+  display->OnKey(*this, ev);
+}
+
+void Display::Seat::OnKeymap(xkb_keymap* keymap) {
+  display->OnKeymap(*this, keymap);
+}
+
+void Display::Seat::OnKeyboardLeave() {
+  display->OnKeyboardLeave(*this);
+}
+
+void Display::OnKey(Seat& seat, const wl::KeyEvent& ev) {
   // Runs on the reactor thread for both real key events and repeat ticks. The
   // handler already resolved keysym + effective modifiers from its xkb_state;
   // mirror the old keyboard_handle_key dispatch exactly (evdev → XKB scancode
@@ -722,16 +728,39 @@ void Display::OnKey(const wl::KeyEvent& ev) {
   if (!m_view_controller_state) {
     return;
   }
-  KeyCallback(m_view_controller_state,
-              ev.state == WL_KEYBOARD_KEY_STATE_RELEASED, ev.keysym,
-              ev.key + 8u, ev.modifiers);
+  const bool released = ev.state == WL_KEYBOARD_KEY_STATE_RELEASED;
+  if (!m_keys.Key(&seat, ev.key, !released, ev.repeat)) {
+    return;
+  }
+  // The engine turns a scancode into text with the keymap it was last sent;
+  // a key from another keyboard goes with that keyboard's.
+  if (m_keymap_seat != &seat && seat.keymap != nullptr) {
+    m_keymap_seat = &seat;
+    SendKeymap(seat.keymap);
+  }
+  KeyCallback(m_view_controller_state, released, ev.keysym, ev.key + 8u,
+              ev.modifiers);
 }
 
-void Display::OnKeymap(xkb_keymap* keymap) {
-  // The handler owns the compiled keymap/xkb_state; we only forward a ref to
-  // the engine. Post KeymapChangedCallback onto the platform strand so the
-  // TextInputPlugin state mutation is serialized with the key-event callbacks;
-  // ref the keymap so it outlives the post.
+void Display::OnKeymap(Seat& seat, xkb_keymap* keymap) {
+  if (keymap == nullptr) {
+    return;
+  }
+  // The handler owns the compiled keymap; the seat keeps a ref so it can be
+  // sent again when this keyboard's keys follow another's.
+  xkb_keymap_ref(keymap);
+  if (seat.keymap != nullptr) {
+    xkb_keymap_unref(seat.keymap);
+  }
+  seat.keymap = keymap;
+  m_keymap_seat = &seat;
+  SendKeymap(keymap);
+}
+
+void Display::SendKeymap(xkb_keymap* keymap) {
+  // Post KeymapChangedCallback onto the platform strand so the
+  // TextInputPlugin state mutation is serialized with the key-event
+  // callbacks; ref the keymap so it outlives the post.
   if (!m_view_controller_state || !keymap) {
     return;
   }
@@ -746,48 +775,85 @@ void Display::OnKeymap(xkb_keymap* keymap) {
   }
 }
 
-void Display::FocusKeyboard::OnEnter(const uint32_t serial,
-                                     wl_proxy* surface,
-                                     wl_array* keys) {
-  wl::KeyboardHandler<Display>::OnEnter(serial, surface, keys);
+void Display::SeatKeyboard::OnEnter(const uint32_t serial,
+                                    wl_proxy* surface,
+                                    wl_array* keys) {
+  wl::KeyboardHandler<Seat>::OnEnter(serial, surface, keys);
   if (app_ != nullptr) {
-    app_->OnKeyboardFocus(reinterpret_cast<wl_surface*>(surface));
+    app_->display->OnKeyboardFocus(*app_,
+                                   reinterpret_cast<wl_surface*>(surface));
   }
 }
 
-void Display::FocusKeyboard::OnLeave(const uint32_t serial, wl_proxy* surface) {
+void Display::SeatKeyboard::OnLeave(const uint32_t serial, wl_proxy* surface) {
   if (app_ != nullptr) {
-    app_->OnKeyboardFocus(nullptr);
+    app_->display->OnKeyboardFocus(*app_, nullptr);
   }
-  wl::KeyboardHandler<Display>::OnLeave(serial, surface);
+  wl::KeyboardHandler<Seat>::OnLeave(serial, surface);
 }
 
-void Display::OnKeyboardFocus(wl_surface* surface) {
+bool Display::KeyboardOn(const SurfaceTarget& target) const {
+  return std::any_of(m_all_seats.begin(), m_all_seats.end(),
+                     [&target](const std::shared_ptr<Seat>& s) {
+                       return s->kb_target.engine == target.engine &&
+                              s->kb_target.view_id == target.view_id;
+                     });
+}
+
+void Display::OnKeyboardFocus(Seat& seat, wl_surface* surface) {
+  const SurfaceTarget before = seat.kb_target;
   const SurfaceTarget target =
       surface != nullptr ? TargetFor(surface) : SurfaceTarget{};
-  const bool same = target.engine == m_kb_target.engine &&
-                    target.view_id == m_kb_target.view_id;
-  if (m_kb_target.engine != nullptr && !same) {
-    m_kb_target.engine->SendViewFocus(m_kb_target.view_id, false);
+  seat.kb_surface = surface;
+  seat.kb_target = target;
+  const bool same =
+      target.engine == before.engine && target.view_id == before.view_id;
+  // A view has focus while any seat's keyboard is on it.
+  if (before.engine != nullptr && !same && !KeyboardOn(before)) {
+    before.engine->SendViewFocus(before.view_id, false);
   }
-  m_kb_surface = surface;
-  m_kb_target = target;
-  if (target.engine == nullptr) {
+  if (target.engine != nullptr && !same) {
+    // Only the first keyboard to arrive is news to the engine.
+    const bool first = std::none_of(
+        m_all_seats.begin(), m_all_seats.end(),
+        [&](const std::shared_ptr<Seat>& s) {
+          return s.get() != &seat && s->kb_target.engine == target.engine &&
+                 s->kb_target.view_id == target.view_id;
+        });
+    if (first) {
+      target.engine->SendViewFocus(target.view_id, true);
+    }
+  }
+  // The IME's cursor rectangle follows the keyboard that moved last, or with
+  // this one gone, any other that still has a view.
+  const Seat* focus = target.engine != nullptr ? &seat : nullptr;
+  for (const auto& s : m_all_seats) {
+    if (focus == nullptr && s->kb_target.engine != nullptr) {
+      focus = s.get();
+    }
+  }
+  if (focus == nullptr) {
     text_inputs_.SetFocusView(std::nullopt);
     return;
   }
-  if (!same) {
-    target.engine->SendViewFocus(target.view_id, true);
-  }
   text_inputs_.SetFocusView(TextInputSeats<wl::ime::SelectedTextInput>::View{
-      target.engine, target.view_id});
+      focus->kb_target.engine, focus->kb_target.view_id});
 }
 
-void Display::OnKeyboardLeave() {
-  // Keyboard focus left the surface. Post FocusLostCallback onto the platform
+void Display::OnKeyboardLeave(Seat& seat) {
+  // This keyboard's keys are forgotten, as a lone keyboard's were.
+  m_keys.Drop(&seat);
+  // Keyboard focus left the shell. Post FocusLostCallback onto the platform
   // strand so the TextInputPlugin preedit reset is serialized with the
-  // key-event callbacks. (wl::KeyboardHandler already stopped key-repeat.)
-  if (!m_view_controller_state) {
+  // key-event callbacks; not while another keyboard still has focus, whose
+  // held keys the callback would forget. (wl::KeyboardHandler already
+  // stopped key-repeat.)
+  const bool another =
+      std::any_of(m_all_seats.begin(), m_all_seats.end(),
+                  [&seat](const std::shared_ptr<Seat>& s) {
+                    return s.get() != &seat && s->kb_surface != nullptr;
+                  });
+  if (another || !m_view_controller_state) {
     return;
   }
   auto* vcs = m_view_controller_state;
@@ -938,100 +1004,105 @@ void Display::UpdateTextInputSurrounding(const std::string& utf8,
   });
 }
 
-// All wl_touch handlers run on the wayland event thread, so m_touch needs no
-// locking. down/up/motion only accumulate into m_touch.frame; the batch is
-// handed to the engine on wl_touch.frame — the protocol's atomicity boundary
-// (everything between two frame events is one logically-simultaneous hardware
-// scan). A 10-finger update therefore reaches the engine as one group (one
-// lock, one main-loop wake, one FlutterEngineSendPointerEvent call → one
-// UI-thread task in the engine) instead of ten independent submissions that
-// can be split across flushes mid-scan.
+// All wl_touch handlers run on the wayland event thread, so a seat's touch
+// state needs no locking. down/up/motion only accumulate into the seat's
+// touch_frame; the batch is handed to the engine on wl_touch.frame — the
+// protocol's atomicity boundary (everything between two frame events is one
+// logically-simultaneous hardware scan). A 10-finger update therefore reaches
+// the engine as one group (one lock, one main-loop wake, one
+// FlutterEngineSendPointerEvent call → one UI-thread task in the engine)
+// instead of ten independent submissions that can be split across flushes
+// mid-scan.
 
 void Display::touch_handle_down(void* data,
-                                struct wl_touch* /* wl_touch */,
+                                struct wl_touch* wl_touch,
                                 uint32_t /* serial */,
                                 uint32_t /* time */,
                                 struct wl_surface* surface,
                                 int32_t id,
                                 wl_fixed_t x_w,
                                 wl_fixed_t y_w) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
   // Take FIRST: the pending high-res stamp belongs to this event, not to the
   // frame a possible engine-switch flush below sends out.
-  const uint64_t ts_us = d->input_timestamps_.TakeTouchTimeUs();
+  const uint64_t ts_us = s->display->input_timestamps_.TakeTimeUs(wl_touch);
 
   // Contacts must not straddle engines, or views of one engine, within one
   // batch: if a new contact lands on a surface that is another engine's or
   // another view's, flush what belongs to the previous one first.
-  const SurfaceTarget target = d->TargetFor(surface);
-  if (target.engine != d->m_touch_engine ||
-      target.view_id != d->m_touch_view_id) {
-    d->m_touch_frame.Flush();
+  const SurfaceTarget target = s->display->TargetFor(surface);
+  if (target.engine != s->touch_target.engine ||
+      target.view_id != s->touch_target.view_id) {
+    s->touch_frame.Flush();
   }
-  d->m_active_surface = surface;
-  d->m_touch_engine = target.engine;
-  d->m_touch_view_id = target.view_id;
+  s->touch_target = target;
 
-  d->m_touch_frame.Down(id, wl_fixed_to_double(x_w), wl_fixed_to_double(y_w),
-                        ts_us);
+  s->touch_frame.Down(id, wl_fixed_to_double(x_w), wl_fixed_to_double(y_w),
+                      ts_us);
 }
 
 void Display::touch_handle_up(void* data,
-                              struct wl_touch* /* wl_touch */,
+                              struct wl_touch* wl_touch,
                               uint32_t /* serial */,
                               uint32_t /* time */,
                               int32_t id) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
   // Take before the unknown-id early return: up carries a wl timestamp, so a
   // pending stamp must be consumed even for dropped events.
-  const uint64_t ts_us = d->input_timestamps_.TakeTouchTimeUs();
+  const uint64_t ts_us = s->display->input_timestamps_.TakeTimeUs(wl_touch);
 
   // No flush here. #714 flushed on up to cover weston <= 11 dropping the
   // post-up frame, which split every multi-contact scan; the dispatch-round
   // flush in PollEvents / ArmWaylandRead covers that compositor instead. See
   // touch_frame.h.
-  d->m_touch_frame.Up(id, ts_us);
+  s->touch_frame.Up(id, ts_us);
 }
 
 void Display::touch_handle_motion(void* data,
-                                  struct wl_touch* /* wl_touch */,
+                                  struct wl_touch* wl_touch,
                                   uint32_t /* time */,
                                   int32_t id,
                                   wl_fixed_t x_w,
                                   wl_fixed_t y_w) {
-  auto* d = static_cast<Display*>(data);
+  auto* s = static_cast<Seat*>(data);
   // Take before the unknown-id early return (see touch_handle_up).
-  const uint64_t ts_us = d->input_timestamps_.TakeTouchTimeUs();
-  d->m_touch_frame.Motion(id, wl_fixed_to_double(x_w), wl_fixed_to_double(y_w),
-                          ts_us);
+  const uint64_t ts_us = s->display->input_timestamps_.TakeTimeUs(wl_touch);
+  s->touch_frame.Motion(id, wl_fixed_to_double(x_w), wl_fixed_to_double(y_w),
+                        ts_us);
 }
 
 void Display::touch_handle_cancel(void* data, struct wl_touch* /* wl_touch */) {
-  auto* d = static_cast<Display*>(data);
   IHS_DEBUG("touch_handle_cancel");
   // Every active contact must be canceled in the engine, not just device 0: a
   // contact left in the down phase trips FML_DCHECK(!state.is_down) in the
   // engine's PointerDataPacketConverter on the next session's down for that
   // device, and leaks its gesture-arena entry in the framework.
-  d->m_touch_frame.Cancel();
+  static_cast<Seat*>(data)->touch_frame.Cancel();
 }
 
 void Display::touch_handle_frame(void* data, struct wl_touch* /* wl_touch */) {
-  static_cast<Display*>(data)->m_touch_frame.Frame();
+  static_cast<Seat*>(data)->touch_frame.Frame();
 }
 
-void Display::DeliverTouchFrame(const ihs::TouchEvent* events,
+void Display::DeliverTouchFrame(Seat& seat,
+                                const ihs::TouchEvent* events,
                                 const std::size_t count,
                                 const uint64_t frame_time_us) {
-  if (m_touch_engine == nullptr) {
+  if (seat.touch_target.engine == nullptr) {
     return;
   }
-  IHS_TRACE("[touch] scan: {} contact update(s), stamp {}", count,
-            frame_time_us);
+  IHS_TRACE("[touch] seat {} scan: {} contact update(s), stamp {}",
+            seat.ordinal, count, frame_time_us);
   // One motion-to-photon sample per scan, not one per contact.
   NoteInput(frame_time_us);
-  m_touch_engine->CoalesceTouchFrame(events, count, frame_time_us,
-                                     m_touch_view_id);
+  // The accumulator numbers contacts by wl_touch id; the engine needs them
+  // apart from every other seat's.
+  seat.touch_scan.assign(events, events + count);
+  for (auto& e : seat.touch_scan) {
+    e.device = SeatTouchDevice(seat.ordinal, e.device);
+  }
+  seat.touch_target.engine->CoalesceTouchFrame(
+      seat.touch_scan.data(), count, frame_time_us, seat.touch_target.view_id);
 }
 
 constexpr wl_touch_listener Display::touch_listener = {
@@ -1061,7 +1132,9 @@ int Display::PollEvents() {
   // drops the one after an up. Free when a frame did arrive: the accumulator is
   // already empty. This is what replaced #714's flush-on-up, which split every
   // multi-contact scan; see wayland/touch_frame.h.
-  m_touch_frame.EndOfDispatch();
+  for (const auto& seat : m_all_seats) {
+    seat->touch_frame.EndOfDispatch();
+  }
   return n;
 }
 
@@ -1095,7 +1168,9 @@ void Display::ArmWaylandRead() {
                        wl_display_dispatch_pending(m_display);
                        // See PollEvents: close out a touch scan whose frame
                        // the compositor never sent.
-                       m_touch_frame.EndOfDispatch();
+                       for (const auto& seat : m_all_seats) {
+                         seat->touch_frame.EndOfDispatch();
+                       }
                        ArmWaylandRead();
                      });
 }
@@ -1124,45 +1199,54 @@ void Display::WithoutPendingRead(const std::function<void()>& fn) {
   }
 }
 
-void Display::ArmRepeatFd() {
+void Display::ArmRepeatFd(Seat& seat) {
   // ioc_ is wired by App after construction; the constructor's seat enumeration
   // can create the keyboard before then, so defer arming until StartEvents.
-  if (!ioc_ || keyboard_.IsNull()) {
+  if (!ioc_ || seat.keyboard.IsNull() || seat.repeat_fd) {
     return;
   }
-  const int fd = keyboard_.Get()->GetRepeatFd();
+  const int fd = seat.keyboard.Get()->GetRepeatFd();
   if (fd < 0) {
     return;
   }
   // The timerfd is owned by the keyboard handler; the descriptor must not close
   // it (released in ReleaseRepeatFd). Registered on the App-owned reactor.
-  repeat_fd_.emplace(*ioc_, fd);
-  ArmRepeatWait();
+  seat.repeat_fd.emplace(*ioc_, fd);
+  for (const auto& s : m_all_seats) {
+    if (s.get() == &seat) {
+      ArmRepeatWait(s);
+    }
+  }
 }
 
-void Display::ArmRepeatWait() {
-  repeat_fd_->async_wait(asio::posix::stream_descriptor::wait_read,
-                         [this](const std::error_code& ec) {
-                           if (ec) {
-                             return;
-                           }
-                           // Re-resolves keysym/modifiers from the handler's
-                           // xkb_state on this (reactor) thread, then re-arms.
-                           if (!keyboard_.IsNull()) {
-                             keyboard_.Get()->DispatchRepeat();
-                           }
-                           ArmRepeatWait();
-                         });
+void Display::ArmRepeatWait(const std::shared_ptr<Seat>& seat) {
+  // The handler holds the seat weakly: one already queued when the seat goes
+  // runs after the seat is gone.
+  std::weak_ptr<Seat> weak = seat;
+  seat->repeat_fd->async_wait(asio::posix::stream_descriptor::wait_read,
+                              [weak](const std::error_code& ec) {
+                                const auto s = weak.lock();
+                                if (ec || !s || !s->repeat_fd) {
+                                  return;
+                                }
+                                // Re-resolves keysym/modifiers from the
+                                // handler's xkb_state on this (reactor) thread,
+                                // then re-arms.
+                                if (!s->keyboard.IsNull()) {
+                                  s->keyboard.Get()->DispatchRepeat();
+                                }
+                                ArmRepeatWait(s);
+                              });
 }
 
-void Display::ReleaseRepeatFd() {
-  if (!repeat_fd_) {
+void Display::ReleaseRepeatFd(Seat& seat) {
+  if (!seat.repeat_fd) {
     return;
   }
   std::error_code ec;
-  repeat_fd_->cancel(ec);
-  repeat_fd_->release();  // detach without closing the handler's timerfd
-  repeat_fd_.reset();
+  seat.repeat_fd->cancel(ec);
+  seat.repeat_fd->release();  // detach without closing the handler's timerfd
+  seat.repeat_fd.reset();
 }
 
 void Display::ReleaseWaylandFd() {
@@ -1201,8 +1285,8 @@ void Display::StartEvents() {
   ArmWaylandRead();
   // A keyboard bound during the constructor's seat enumeration deferred its
   // repeat-fd arming (no reactor yet); arm it now that ioc_ is wired.
-  if (!keyboard_.IsNull()) {
-    ArmRepeatFd();
+  for (const auto& seat : m_all_seats) {
+    ArmRepeatFd(*seat);
   }
 }
 
@@ -1211,7 +1295,9 @@ void Display::StopEvents() {
   // descriptors from the (libwayland / handler) fds. Called from ~App after the
   // reactor has stopped, so no concurrent reactor access — cancel + release
   // directly (release() never closes the borrowed fds).
-  ReleaseRepeatFd();
+  for (const auto& seat : m_all_seats) {
+    ReleaseRepeatFd(*seat);
+  }
   ReleaseWaylandFd();
 }
 
@@ -1223,17 +1309,21 @@ void Display::SetEngine(wl_surface* surface,
   // its view hears of it now.
   if (ioc_) {
     asio::post(*ioc_, [this, surface]() {
-      if (m_kb_surface == surface && m_kb_target.engine == nullptr) {
-        OnKeyboardFocus(surface);
+      for (const auto& seat : m_all_seats) {
+        if (seat->kb_surface == surface && seat->kb_target.engine == nullptr) {
+          OnKeyboardFocus(*seat, surface);
+        }
       }
     });
   }
-  // An added view's surface is only a route; the engine's own surface stays
-  // the default target until the pointer says otherwise.
+  // An added view's surface is only a route; a pointer that entered the
+  // engine's own surface before it was routed sends there from now on.
   if (view_id == 0) {
-    m_active_engine = engine;
-    m_active_surface = surface;
-    m_active_view_id = 0;
+    for (const auto& seat : m_all_seats) {
+      if (seat->pointer.inside && seat->pointer_target.engine == nullptr) {
+        seat->pointer_target = SurfaceTarget{engine, 0};
+      }
+    }
   }
 }
 
@@ -1242,26 +1332,32 @@ void Display::ForgetSurface(wl_surface* surface) {
   if (it == m_surface_engine_map.end()) {
     return;
   }
-  const int64_t view_id = it->second.view_id;
+  const SurfaceTarget gone = it->second;
   m_surface_engine_map.erase(it);
-  // Input still aimed at the surface goes to view 0 until the compositor
-  // names the next one: the view behind it is gone from the engine.
-  if (m_active_surface == surface) {
-    m_active_surface = nullptr;
-  }
-  // The view is gone from the engine; no focus event for it.
-  if (m_kb_surface == surface) {
-    m_kb_surface = nullptr;
-    m_kb_target = {};
-  }
-  if (view_id != 0 && m_active_view_id == view_id) {
-    m_active_view_id = 0;
-  }
-  // A touch sequence that began there is dropped, not handed to view 0
-  // without its down; the next down picks its own target.
-  if (view_id != 0 && m_touch_view_id == view_id) {
-    m_touch_engine = nullptr;
-    m_touch_view_id = 0;
+  const auto is_gone = [&gone](const SurfaceTarget& t) {
+    return gone.view_id != 0 && t.engine == gone.engine &&
+           t.view_id == gone.view_id;
+  };
+  for (const auto& seat : m_all_seats) {
+    // Pointer input still aimed at the surface goes to view 0 until the
+    // compositor names the next one: the view behind it is gone from the
+    // engine.
+    if (seat->pointer_surface == surface) {
+      seat->pointer_surface = nullptr;
+    }
+    if (is_gone(seat->pointer_target)) {
+      seat->pointer_target.view_id = 0;
+    }
+    // The view is gone from the engine; no focus event for it.
+    if (seat->kb_surface == surface) {
+      seat->kb_surface = nullptr;
+      seat->kb_target = {};
+    }
+    // A touch sequence that began there is dropped, not handed to view 0
+    // without its down; the next down picks its own target.
+    if (is_gone(seat->touch_target)) {
+      seat->touch_target = {};
+    }
   }
 }
 
@@ -1432,128 +1528,177 @@ void Display::BindTextInput(struct wl_seat* seat) {
   text_inputs_.Add(seat, std::move(ti));
 }
 
-void Display::ReleaseSeatInputs(struct wl_seat* seat) {
-  if (m_pointer_seat == seat) {
-    ReleasePointer();
+Display::Seat::Seat(Display* display,
+                    const uint32_t global_id,
+                    const uint32_t version,
+                    wl_seat* seat,
+                    const int32_t ordinal)
+    : display(display),
+      global_id(global_id),
+      version(version),
+      seat(seat),
+      ordinal(ordinal),
+      touch_frame(
+          [this](const ihs::TouchEvent* events,
+                 const std::size_t count,
+                 const uint64_t frame_time_us) {
+            this->display->DeliverTouchFrame(*this, events, count,
+                                             frame_time_us);
+          },
+          static_cast<std::size_t>(kMaxPointerEvent)) {}
+
+Display::Seat::~Seat() {
+  // At teardown or after the seat's global went: the engine is not told, and
+  // the devices go before the seat they came from.
+  ReleaseRepeatFd(*this);
+  keyboard.Reset();
+  if (keymap != nullptr) {
+    xkb_keymap_unref(keymap);
   }
-  if (m_keyboard_seat == seat) {
-    ReleaseKeyboard();
+  if (pointer.wl_pointer != nullptr) {
+    display->input_timestamps_.Detach(pointer.wl_pointer);
+    wl_pointer_release(pointer.wl_pointer);
   }
-  if (m_touch_seat == seat) {
-    ReleaseTouch();
+  if (touch != nullptr) {
+    display->input_timestamps_.Detach(touch);
+    wl_touch_release(touch);
+  }
+  if (cursor_surface != nullptr) {
+    wl_surface_destroy(cursor_surface);
+  }
+  if (version >= WL_SEAT_RELEASE_SINCE_VERSION) {
+    wl_seat_release(seat);
+  } else {
+    wl_seat_destroy(seat);
   }
 }
 
-void Display::BindPointer(struct wl_seat* seat) {
-  ihs::log::debug("Pointer Present");
-  m_pointer.wl_pointer = wl_seat_get_pointer(seat);
-  m_pointer_seat = seat;
-  wl_pointer_add_listener(m_pointer.wl_pointer, &pointer_listener, this);
-  input_timestamps_.AttachPointer(m_pointer.wl_pointer);
+void Display::UpdateSeatInputs(Seat& seat) {
+  const auto want = [&seat](const uint32_t cap, const bool masked) {
+    return !masked && (seat.caps & cap) != 0;
+  };
+  if (want(WL_SEAT_CAPABILITY_POINTER, m_wayland_event_mask.pointer)) {
+    BindPointer(seat);
+  } else {
+    ReleasePointer(seat);
+  }
+  if (want(WL_SEAT_CAPABILITY_KEYBOARD, m_wayland_event_mask.keyboard)) {
+    BindKeyboard(seat);
+  } else {
+    ReleaseKeyboard(seat);
+  }
+  if (want(WL_SEAT_CAPABILITY_TOUCH, m_wayland_event_mask.touch)) {
+    BindTouch(seat);
+  } else {
+    ReleaseTouch(seat);
+  }
 }
 
-void Display::ReleasePointer() {
-  if (!m_pointer.wl_pointer) {
+void Display::BindPointer(Seat& seat) {
+  if (seat.pointer.wl_pointer != nullptr) {
+    return;
+  }
+  ihs::log::debug("Seat {}: pointer present", seat.ordinal);
+  seat.pointer = {};
+  seat.pointer.wl_pointer = wl_seat_get_pointer(seat.seat);
+  wl_pointer_add_listener(seat.pointer.wl_pointer, &pointer_listener, &seat);
+  input_timestamps_.AttachPointer(seat.pointer.wl_pointer);
+}
+
+void Display::ReleasePointer(Seat& seat) {
+  auto& p = seat.pointer;
+  if (!p.wl_pointer) {
     return;
   }
   // Released over the surface, it sends no leave: tell the engine it went, as
-  // leave does, or the next pointer's enter adds a device it still has.
-  if (m_pointer.inside && m_active_engine) {
-    m_active_engine->CoalesceMouseEvent(kFlutterPointerSignalKindNone, kRemove,
-                                        0.0, 0.0, 0.0, 0.0, 0, 0,
-                                        m_active_view_id);
+  // leave does, or the device stays added there.
+  if (p.inside && seat.pointer_target.engine) {
+    seat.pointer_target.engine->CoalesceMouseEvent(
+        kFlutterPointerSignalKindNone, kRemove, 0.0, 0.0, 0.0, 0.0, 0, 0,
+        seat.pointer_target.view_id, SeatPointerDevice(seat.ordinal));
   }
-  m_pointer.inside = false;
-  m_pointer.buttons = 0;
-  m_pointer.down = false;
   // Detach (destroys the subscription proxy) before releasing the device it
   // references.
-  input_timestamps_.AttachPointer(nullptr);
-  wl_pointer_release(m_pointer.wl_pointer);
-  m_pointer.wl_pointer = nullptr;
-  m_pointer_seat = nullptr;
+  input_timestamps_.Detach(p.wl_pointer);
+  wl_pointer_release(p.wl_pointer);
+  p = {};
+  seat.pointer_surface = nullptr;
+  seat.pointer_target = {};
 }
 
-void Display::BindKeyboard(struct wl_seat* seat) {
-  ihs::log::debug("Keyboard Present");
+void Display::BindKeyboard(Seat& seat) {
+  if (!seat.keyboard.IsNull()) {
+    return;
+  }
+  ihs::log::debug("Seat {}: keyboard present", seat.ordinal);
   // Wrap the raw wl_keyboard in the scanner's CRTP handler (installs its
   // listener); set the back-pointer and register its repeat timerfd on the
   // reactor. This runs on the reactor thread during wl dispatch, so OnKey,
   // the keyboard events and DispatchRepeat all share one thread.
-  wl_keyboard* raw = wl_seat_get_keyboard(seat);
-  if (wl::SetupHandler(keyboard_, reinterpret_cast<wl_proxy*>(raw))) {
-    keyboard_.Get()->app_ = this;
-    m_keyboard_seat = seat;
-    ArmRepeatFd();
+  wl_keyboard* raw = wl_seat_get_keyboard(seat.seat);
+  if (wl::SetupHandler(seat.keyboard, reinterpret_cast<wl_proxy*>(raw))) {
+    seat.keyboard.Get()->app_ = &seat;
+    ArmRepeatFd(seat);
   }
 }
 
-void Display::ReleaseKeyboard() {
-  if (keyboard_.IsNull()) {
+void Display::ReleaseKeyboard(Seat& seat) {
+  if (seat.keyboard.IsNull()) {
     return;
   }
-  ReleaseRepeatFd();
-  keyboard_.Reset();
-  m_keyboard_seat = nullptr;
+  // Released with focus, it sends no leave: its view loses this keyboard's
+  // focus, and its keys are forgotten, as a leave does.
+  if (seat.kb_surface != nullptr) {
+    OnKeyboardFocus(seat, nullptr);
+    OnKeyboardLeave(seat);
+  }
+  m_keys.Drop(&seat);
+  ReleaseRepeatFd(seat);
+  seat.keyboard.Reset();
+  if (m_keymap_seat == &seat) {
+    m_keymap_seat = nullptr;
+  }
 }
 
-void Display::BindTouch(struct wl_seat* seat) {
-  ihs::log::debug("Touch Present");
-  m_touch.touch = wl_seat_get_touch(seat);
-  m_touch_seat = seat;
-  wl_touch_set_user_data(m_touch.touch, this);
-  wl_touch_add_listener(m_touch.touch, &touch_listener, this);
-  input_timestamps_.AttachTouch(m_touch.touch);
-}
-
-void Display::ReleaseTouch() {
-  if (!m_touch.touch) {
+void Display::BindTouch(Seat& seat) {
+  if (seat.touch != nullptr) {
     return;
   }
+  ihs::log::debug("Seat {}: touch present", seat.ordinal);
+  seat.touch = wl_seat_get_touch(seat.seat);
+  wl_touch_add_listener(seat.touch, &touch_listener, &seat);
+  input_timestamps_.AttachTouch(seat.touch);
+}
+
+void Display::ReleaseTouch(Seat& seat) {
+  if (seat.touch == nullptr) {
+    return;
+  }
+  // Contacts still down are canceled in the engine, or they stay down there.
+  seat.touch_frame.Cancel();
   // Detach (destroys the subscription proxy) before releasing the device it
   // references.
-  input_timestamps_.AttachTouch(nullptr);
-  wl_touch_release(m_touch.touch);
-  m_touch.touch = nullptr;
-  m_touch_seat = nullptr;
-}
-
-void Display::AdoptSeatInputs() {
-  if (!m_wayland_event_mask.pointer && !m_pointer.wl_pointer) {
-    if (auto* seat = SeatOffering(m_all_seats, WL_SEAT_CAPABILITY_POINTER)) {
-      BindPointer(seat);
-    }
-  }
-  if (!m_wayland_event_mask.keyboard && keyboard_.IsNull()) {
-    if (auto* seat = SeatOffering(m_all_seats, WL_SEAT_CAPABILITY_KEYBOARD)) {
-      BindKeyboard(seat);
-    }
-  }
-  if (!m_wayland_event_mask.touch && !m_touch.touch) {
-    if (auto* seat = SeatOffering(m_all_seats, WL_SEAT_CAPABILITY_TOUCH)) {
-      BindTouch(seat);
-    }
-  }
+  input_timestamps_.Detach(seat.touch);
+  wl_touch_release(seat.touch);
+  seat.touch = nullptr;
+  seat.touch_target = {};
 }
 
 void Display::HandleGlobalRemove(const uint32_t global_name) {
   // A seat can go at runtime: weston destroys the per-client seat when a remote
-  // RDP or VNC peer disconnects. Drop only what that seat owned.
+  // RDP or VNC peer disconnects. Only what that seat had goes with it.
   for (auto it = m_all_seats.begin(); it != m_all_seats.end(); ++it) {
-    if (it->global_id != global_name) {
+    Seat& seat = **it;
+    if (seat.global_id != global_name) {
       continue;
     }
-    ReleaseSeatInputs(it->seat);
+    // The engine hears that its pointer, keys and contacts went.
+    ReleasePointer(seat);
+    ReleaseKeyboard(seat);
+    ReleaseTouch(seat);
     // Its text input was made from it, so goes first.
-    text_inputs_.Remove(it->seat);
-    if (it->version >= WL_SEAT_RELEASE_SINCE_VERSION) {
-      wl_seat_release(it->seat);
-    } else {
-      wl_seat_destroy(it->seat);
-    }
+    text_inputs_.Remove(seat.seat);
     m_all_seats.erase(it);
-    // Another seat that still has what this one held takes over.
-    AdoptSeatInputs();
     return;
   }
 
@@ -1601,73 +1746,104 @@ wl_cursor* GetCursorOrFallback(wl_cursor_theme* theme, const char* name) {
 
 }  // namespace
 
-void Display::HideCursor() const {
-  wl_pointer_set_cursor(m_pointer.wl_pointer, m_pointer.serial, nullptr, 0, 0);
-  // The surface exists only when the compositor is v3 or better and shm
-  // arrived; hiding the pointer does not need it, and this is now reached on
-  // every pointer enter rather than once.
-  if (m_cursor_surface) {
-    wl_surface_damage(m_cursor_surface, 0, 0, 0, 0);
-    wl_surface_commit(m_cursor_surface);
+void Display::OnReactor(std::function<void()> fn) const {
+  if (ioc_ != nullptr) {
+    asio::post(*ioc_, std::move(fn));
+  } else {
+    fn();
   }
+}
+
+template <typename Fn>
+void Display::ForDeviceSeats(const int32_t device, Fn&& fn) const {
+  const int32_t ordinal = SeatOrdinalOfDevice(device);
+  const bool known = std::any_of(m_all_seats.begin(), m_all_seats.end(),
+                                 [ordinal](const std::shared_ptr<Seat>& s) {
+                                   return s->ordinal == ordinal;
+                                 });
+  for (const auto& seat : m_all_seats) {
+    if (!known || seat->ordinal == ordinal) {
+      fn(*seat);
+    }
+  }
+}
+
+void Display::HideCursor(Seat& seat) const {
+  if (seat.pointer.wl_pointer) {
+    wl_pointer_set_cursor(seat.pointer.wl_pointer, seat.pointer.serial, nullptr,
+                          0, 0);
+  }
+}
+
+bool Display::ShowCursor(Seat& seat, const std::string& kind) const {
+  if (!seat.pointer.wl_pointer) {
+    return true;
+  }
+  const char* const cursor_name = homescreen::CursorKindToXcursorName(kind);
+  if (cursor_name == nullptr) {  // "none" -- hide the cursor.
+    HideCursor(seat);
+    return true;
+  }
+  const auto cursor = m_cursor_theme != nullptr
+                          ? GetCursorOrFallback(m_cursor_theme, cursor_name)
+                          : nullptr;
+  if (cursor == nullptr) {
+    IHS_DEBUG("Cursor [{}] not found", cursor_name);
+    return false;
+  }
+  if (seat.cursor_surface == nullptr && m_compositor && m_shm) {
+    seat.cursor_surface = wl_compositor_create_surface(m_compositor);
+  }
+  const auto cursor_buffer = wl_cursor_image_get_buffer(cursor->images[0]);
+  if (!cursor_buffer || !seat.cursor_surface) {
+    IHS_DEBUG("Failed to set cursor: Invalid Cursor Buffer");
+    return false;
+  }
+  wl_pointer_set_cursor(seat.pointer.wl_pointer, seat.pointer.serial,
+                        seat.cursor_surface,
+                        static_cast<int32_t>(cursor->images[0]->hotspot_x),
+                        static_cast<int32_t>(cursor->images[0]->hotspot_y));
+  wl_surface_attach(seat.cursor_surface, cursor_buffer, 0, 0);
+  wl_surface_damage(seat.cursor_surface, 0, 0,
+                    static_cast<int32_t>(cursor->images[0]->width),
+                    static_cast<int32_t>(cursor->images[0]->height));
+  wl_surface_commit(seat.cursor_surface);
+  return true;
 }
 
 bool Display::ActivateSystemCursor(const int32_t device,
                                    const std::string& kind) const {
-  (void)device;
-
-  // Recorded whether or not it takes effect now, so RestoreCursor and
-  // ClearCustomCursor have a shape to go back to.
-  m_cursor_kind = kind;
-
-  if (!m_enable_cursor) {
-    if (!m_pointer.wl_pointer) {
-      return true;
-    }
-    HideCursor();
-    return true;
+  // Checked here, where the answer is wanted: whether the theme has a shape
+  // for it. The theme is loaded once, while the registry is read.
+  const char* const cursor_name = homescreen::CursorKindToXcursorName(kind);
+  if (m_enable_cursor && cursor_name != nullptr &&
+      (m_cursor_theme == nullptr ||
+       GetCursorOrFallback(m_cursor_theme, cursor_name) == nullptr)) {
+    IHS_DEBUG("Cursor [{}] not found", cursor_name);
+    return false;
   }
-
-  // A cursor the application supplied outranks the framework's generic shapes.
-  // Flutter's mouse tracker resolves a cursor for the region under the pointer
-  // on every enter and sends activateSystemCursor("basic"); left alone that
-  // overwrites the custom buffer immediately after it is applied, so a custom
-  // cursor survives only until the pointer next crosses into the surface.
-  // ClearCustomCursor drops the flag before calling through here, so releasing
-  // one still works.
-  if (m_custom_cursor_active) {
-    return true;
-  }
-
-  if (m_pointer.wl_pointer) {
-    const char* const cursor_name = homescreen::CursorKindToXcursorName(kind);
-    if (cursor_name == nullptr) {  // "none" -- hide the cursor.
-      HideCursor();
-      return true;
-    }
-
-    const auto cursor = GetCursorOrFallback(m_cursor_theme, cursor_name);
-    if (cursor == nullptr) {
-      IHS_DEBUG("Cursor [{}] not found", cursor_name);
-      return false;
-    }
-    const auto cursor_buffer = wl_cursor_image_get_buffer(cursor->images[0]);
-    if (cursor_buffer && m_cursor_surface) {
-      wl_pointer_set_cursor(m_pointer.wl_pointer, m_pointer.serial,
-                            m_cursor_surface,
-                            static_cast<int32_t>(cursor->images[0]->hotspot_x),
-                            static_cast<int32_t>(cursor->images[0]->hotspot_y));
-      wl_surface_attach(m_cursor_surface, cursor_buffer, 0, 0);
-      wl_surface_damage(m_cursor_surface, 0, 0,
-                        static_cast<int32_t>(cursor->images[0]->width),
-                        static_cast<int32_t>(cursor->images[0]->height));
-      wl_surface_commit(m_cursor_surface);
-    } else {
-      IHS_DEBUG("Failed to set cursor: Invalid Cursor Buffer");
-      return false;
-    }
-  }
-
+  // Each seat's pointer has its own shape, recorded whether or not it takes
+  // effect now, so RestoreCursor and ClearCustomCursor have one to go back to.
+  OnReactor([this, device, kind]() {
+    ForDeviceSeats(device, [this, &kind](Seat& seat) {
+      seat.cursor_kind = kind;
+      if (!m_enable_cursor) {
+        HideCursor(seat);
+        return;
+      }
+      // A cursor the application supplied outranks the framework's generic
+      // shapes. Flutter's mouse tracker resolves a cursor for the region
+      // under the pointer on every enter and sends
+      // activateSystemCursor("basic"); left alone that overwrites the custom
+      // buffer immediately after it is applied, so a custom cursor survives
+      // only until the pointer next crosses into the surface.
+      // ClearCustomCursor drops the flag before showing the shape, so
+      // releasing one still works.
+      if (!m_custom_cursor_active) {
+        (void)ShowCursor(seat, kind);
+      }
+    });
+  });
   return true;
 }
 
@@ -1693,7 +1869,7 @@ bool Display::SetCustomCursor(const int32_t device,
                               const int32_t height,
                               const int32_t hotspot_x,
                               const int32_t hotspot_y) {
-  (void)device;
+  (void)device;  // One custom cursor, shown on every seat's pointer.
 
   if (width <= 0 || height <= 0) {
     IHS_DEBUG("Custom cursor: {}x{} is not a size", width, height);
@@ -1709,8 +1885,8 @@ bool Display::SetCustomCursor(const int32_t device,
               width, height, needed);
     return false;
   }
-  if (!m_shm || !m_cursor_surface || !m_pointer.wl_pointer) {
-    IHS_DEBUG("Custom cursor: no shm, cursor surface or pointer");
+  if (!m_shm || !m_compositor) {
+    IHS_DEBUG("Custom cursor: no shm or compositor");
     return false;
   }
 
@@ -1754,58 +1930,93 @@ bool Display::SetCustomCursor(const int32_t device,
     return false;
   }
 
-  // Only now is the old one unreachable: a failure above leaves the cursor
-  // that was working alone rather than clearing it.
-  ReleaseCustomCursor();
-  m_custom_cursor_pool = pool;
-  m_custom_cursor_buffer = buffer;
-  m_custom_cursor_data = data;
-  m_custom_cursor_size = needed;
-  m_custom_cursor_width = width;
-  m_custom_cursor_height = height;
-  m_custom_cursor_hotspot_x = hotspot_x;
-  m_custom_cursor_hotspot_y = hotspot_y;
-  m_custom_cursor_active = true;
-
-  ApplyCustomCursor();
+  // The seats are the reactor's; the new cursor is put up there, and only
+  // then is the old one freed: a failure above leaves the cursor that was
+  // working alone, and the compositor never draws from a freed buffer.
+  OnReactor([this, pool, buffer, data, needed, width, height, hotspot_x,
+             hotspot_y]() {
+    wl_shm_pool* const old_pool = m_custom_cursor_pool;
+    wl_buffer* const old_buffer = m_custom_cursor_buffer;
+    void* const old_data = m_custom_cursor_data;
+    const size_t old_size = m_custom_cursor_size;
+    m_custom_cursor_pool = pool;
+    m_custom_cursor_buffer = buffer;
+    m_custom_cursor_data = data;
+    m_custom_cursor_size = needed;
+    m_custom_cursor_width = width;
+    m_custom_cursor_height = height;
+    m_custom_cursor_hotspot_x = hotspot_x;
+    m_custom_cursor_hotspot_y = hotspot_y;
+    m_custom_cursor_active = true;
+    for (const auto& seat : m_all_seats) {
+      RestoreCursor(*seat);
+    }
+    if (old_buffer) {
+      wl_buffer_destroy(old_buffer);
+    }
+    if (old_pool) {
+      wl_shm_pool_destroy(old_pool);
+    }
+    if (old_data) {
+      munmap(old_data, old_size);
+    }
+  });
   return true;
 }
 
-void Display::ApplyCustomCursor() const {
-  if (!m_custom_cursor_buffer || !m_cursor_surface || !m_pointer.wl_pointer) {
+void Display::ApplyCustomCursor(Seat& seat) const {
+  if (!m_custom_cursor_buffer || !seat.pointer.wl_pointer) {
     return;
   }
-  wl_pointer_set_cursor(m_pointer.wl_pointer, m_pointer.serial,
-                        m_cursor_surface, m_custom_cursor_hotspot_x,
+  if (seat.cursor_surface == nullptr && m_compositor) {
+    seat.cursor_surface = wl_compositor_create_surface(m_compositor);
+  }
+  if (seat.cursor_surface == nullptr) {
+    return;
+  }
+  wl_pointer_set_cursor(seat.pointer.wl_pointer, seat.pointer.serial,
+                        seat.cursor_surface, m_custom_cursor_hotspot_x,
                         m_custom_cursor_hotspot_y);
-  wl_surface_attach(m_cursor_surface, m_custom_cursor_buffer, 0, 0);
-  wl_surface_damage(m_cursor_surface, 0, 0, m_custom_cursor_width,
+  wl_surface_attach(seat.cursor_surface, m_custom_cursor_buffer, 0, 0);
+  wl_surface_damage(seat.cursor_surface, 0, 0, m_custom_cursor_width,
                     m_custom_cursor_height);
-  wl_surface_commit(m_cursor_surface);
+  wl_surface_commit(seat.cursor_surface);
 }
 
-void Display::RestoreCursor() const {
-  if (!m_pointer.wl_pointer) {
+void Display::RestoreCursor(Seat& seat) const {
+  if (!seat.pointer.wl_pointer) {
+    return;
+  }
+  if (!m_enable_cursor) {
+    HideCursor(seat);
     return;
   }
   if (m_custom_cursor_active) {
-    ApplyCustomCursor();
+    ApplyCustomCursor(seat);
     return;
   }
   // Not an error worth reporting: the shape is whatever the application last
   // asked for, and a theme that cannot supply it has already said so once.
-  (void)ActivateSystemCursor(0, m_cursor_kind);
+  (void)ShowCursor(seat, seat.cursor_kind);
 }
 
 bool Display::ClearCustomCursor(const int32_t device) {
-  if (!m_custom_cursor_active) {
-    return true;
-  }
-  m_custom_cursor_active = false;
-  ReleaseCustomCursor();
-  // Back to whatever the theme calls "basic", which is where the cursor would
-  // have been had nothing set a custom one.
-  return ActivateSystemCursor(device, "basic");
+  OnReactor([this, device]() {
+    if (!m_custom_cursor_active) {
+      return;
+    }
+    m_custom_cursor_active = false;
+    // Back to whatever the theme calls "basic" for the pointer it was
+    // cleared for, which is where the cursor would have been had nothing set
+    // a custom one; the others go back to their own shapes. The buffer goes
+    // once no surface shows it.
+    ForDeviceSeats(device, [](Seat& seat) { seat.cursor_kind = "basic"; });
+    for (const auto& seat : m_all_seats) {
+      RestoreCursor(*seat);
+    }
+    ReleaseCustomCursor();
+  });
+  return true;
 }
 
 int32_t Display::GetBufferScale(uint32_t index) const {

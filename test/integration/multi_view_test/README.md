@@ -79,6 +79,16 @@ moves its focus to each window in turn and then away from both, once a
 second, and asserts each view is told it gained and lost focus more than
 once. The app logs each `didChangeViewFocus`.
 
+`--seats` also gives weston two seats, `seat-a` and `seat-b`, each with a
+pointer, a keyboard and a touch, and drives both at once on the first window,
+one step every `SEATS_MS` (500): the pointers press, move and release, the
+touches go down and up, the keyboards press and release `KEY_A`, then
+`seat-b` goes with its pointer still over the window. It asserts each seat's
+pointer and contact reach the app as its own device (0 and 65536), both down
+at the same time, `KEY_A` as one down and one up, and `seat-b`'s pointer
+removed with its seat. The app logs each pointer and key event when
+`MULTI_VIEW_INPUT_LOG` is set.
+
 `weston_module/ivi_place.c` is a minimal ivi-shell controller for running on
 a board: it puts each ivi surface id on the output `IVI_PLACE` names
 (`IVI_PLACE="20000000:DSI-2,20000001:HDMI-A-2"`, loaded with
