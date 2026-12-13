@@ -42,6 +42,8 @@
 #                  weston starts and plugged back in as long after (default 3000)
 #   FOCUS_MS       with --focus: how often the keyboard focus moves (default
 #                  1000)
+#   SEATS_MS       with --seats: how often the two seats take a step (default
+#                  500)
 #
 # Args:
 #   --check        verify prerequisites only, do not launch
@@ -49,6 +51,12 @@
 #                  and assert view 1 is removed and comes back on a new surface
 #   --focus        also move a keyboard's focus to each window in turn and then
 #                  away (#973), and assert each view gains and loses focus
+#   --seats        also add two seats and drive their pointers, touches and
+#                  keyboards at once (#897); assert the engine is sent each
+#                  seat's pointer and contact as its own device, both pressed
+#                  at the same time, a key held on both keyboards as one
+#                  press, and the second seat's pointer removed when the seat
+#                  goes
 #
 # With --hotplug the shell runs at swap interval 0 (IVI_WL_SWAP_INTERVAL=0).
 # wayland-vulkan always runs view 0 in mailbox (IVI_VK_PRESENT_MODE) here: with
@@ -64,11 +72,13 @@ set -uo pipefail
 CHECK_ONLY=0
 HOTPLUG=0
 FOCUS=0
+SEATS=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK_ONLY=1 ;;
     --hotplug) HOTPLUG=1 ;;
     --focus) FOCUS=1 ;;
+    --seats) SEATS=1 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -80,6 +90,11 @@ WESTON="${WESTON:-$(command -v weston || true)}"
 SECOND_OUTPUT="${SECOND_OUTPUT:-}"
 CYCLE_MS="${CYCLE_MS:-3000}"
 FOCUS_MS="${FOCUS_MS:-1000}"
+SEATS_MS="${SEATS_MS:-500}"
+if [ "$SEATS" = "1" ]; then
+  # Nine steps, after the window maps.
+  DURATION="${DURATION:-$(( (9 * SEATS_MS) / 1000 + 5 ))}"
+fi
 if [ "$FOCUS" = "1" ]; then
   # Three rounds of: the first window, the second, none.
   DURATION="${DURATION:-$(( (9 * FOCUS_MS) / 1000 + 2 ))}"
@@ -153,6 +168,10 @@ if [ "$HOTPLUG" = "1" ]; then
 fi
 if [ "$FOCUS" = "1" ]; then
   export SECOND_OUTPUT_FOCUS_MS="$FOCUS_MS"
+fi
+if [ "$SEATS" = "1" ]; then
+  export SECOND_OUTPUT_SEATS_MS="$SEATS_MS"
+  export MULTI_VIEW_INPUT_LOG=1
 fi
 "$WESTON" --backend=headless --renderer=gl --shell=kiosk \
   --config="$WORK/weston.ini" --socket="$SOCKET" \
@@ -341,6 +360,56 @@ if [ "$FOCUS" = "1" ]; then
   done
 fi
 
+# 6c. With --seats: seat-a's devices are numbered from 0 and seat-b's from
+# 65536 (seat_devices.h). Each pointer went down before either came up, each
+# touch the same, KEY_A held on both keyboards went down and up once, and
+# seat-b's pointer was removed when the seat went.
+if [ "$SEATS" = "1" ]; then
+  grep -q "seat-b released" "$WORK/weston.log" \
+    || { echo "FAIL: the test module did not finish its steps" >&2; fail=1; }
+  line() {  # first line number of a pattern in the app's input lines
+    grep -an "multi_view_test input .*$1" "$LOG" | head -1 | cut -d: -f1
+  }
+  for kind in mouse touch; do
+    for dev in 0 65536; do
+      for ev in down up; do
+        if [ -z "$(line "$kind device $dev $ev")" ]; then
+          echo "FAIL: no $ev for $kind device $dev" >&2
+          fail=1
+        fi
+      done
+    done
+    downs=$(( $(line "$kind device 0 down") + 0 ))
+    downs_b=$(( $(line "$kind device 65536 down") + 0 ))
+    first_up=$(grep -an "multi_view_test input .*$kind device .* up" "$LOG" \
+      | head -1 | cut -d: -f1)
+    if [ "$downs" -gt 0 ] && [ "$downs_b" -gt 0 ] && [ -n "$first_up" ] \
+      && [ "$downs" -lt "$first_up" ] && [ "$downs_b" -lt "$first_up" ]; then
+      note "$kind: both seats down at once"
+    else
+      echo "FAIL: $kind: the two seats were not down at once" >&2
+      fail=1
+    fi
+  done
+  key_downs=$(grep -ac "multi_view_test key down 0x70004" "$LOG" || true)
+  key_ups=$(grep -ac "multi_view_test key up 0x70004" "$LOG" || true)
+  if [ "${key_downs:-0}" -eq 1 ] && [ "${key_ups:-0}" -eq 1 ]; then
+    note "KEY_A on two keyboards: one down, one up"
+  else
+    echo "FAIL: KEY_A on two keyboards: ${key_downs:-0} downs, ${key_ups:-0} ups" >&2
+    fail=1
+  fi
+  if [ -z "$(line "mouse device 65536 removed")" ]; then
+    echo "FAIL: seat-b's pointer was not removed with its seat" >&2
+    fail=1
+  fi
+  if grep -aqE "Failed assertion|EXCEPTION CAUGHT" "$LOG"; then
+    echo "FAIL: the framework reported an error:" >&2
+    grep -aE "Failed assertion|EXCEPTION CAUGHT" "$LOG" | head -5 >&2
+    fail=1
+  fi
+fi
+
 # 7. No errors.
 if grep -aqE '^[0-9][0-9:.]* \[[CE]\] ' "$LOG"; then
   echo "FAIL: error/critical log lines:" >&2
@@ -357,6 +426,8 @@ if [ "$HOTPLUG" = "1" ]; then
   echo "PASS: one engine, two views, view 1 followed its output out and back"
 elif [ "$FOCUS" = "1" ]; then
   echo "PASS: one engine, two views, focus followed the keyboard"
+elif [ "$SEATS" = "1" ]; then
+  echo "PASS: one engine, two views, two seats at once"
 else
   echo "PASS: one engine, two views, two surfaces"
 fi

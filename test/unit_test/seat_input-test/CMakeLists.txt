@@ -14,11 +14,11 @@
 # limitations under the License.
 #
 
-# Which seat a pointer, keyboard or touch is taken from when the seat holding
-# one drops it (#897). Header-only; no compositor needed.
-set(TESTCASE_NAME "homescreen_seat_offering_ut_test_driver")
+# Per-seat device ids and the merge of several keyboards (#897).
+# Header-only; no compositor needed.
+set(TESTCASE_NAME "homescreen_seat_input_ut_test_driver")
 
-add_executable(${TESTCASE_NAME} test_case_seat_offering.cc)
+add_executable(${TESTCASE_NAME} test_case_seat_input.cc)
 
 add_sanitizers(${TESTCASE_NAME})
 
