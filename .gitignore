@@ -80,3 +80,6 @@ __pycache__/
 # removed from history. Nothing should recreate one here, and this is the
 # backstop for when something does.
 plan.md
+
+# emb_cli overlay sources and host builds
+.cache/

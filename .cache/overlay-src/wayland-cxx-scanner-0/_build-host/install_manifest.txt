@@ -1,1 +1,0 @@
-/usr/bin/wayland-cxx-scanner
