@@ -418,10 +418,11 @@ else()
 endif ()
 
 #
-# Security hardening (#1022, #1023)
+# Security hardening (#1022, #1023, #1024)
 #
 # Tripwires configured from the process-level [security] table: a ptrace
-# tracer attached to the shell, and libraries injected through the loader.
+# tracer attached to the shell, libraries injected through the loader, and
+# the engine's persistent cache changing between runs.
 # Off by default; each check also has its own policy, off unless the build
 # sets a floor below or the table turns it on.
 #
@@ -436,6 +437,8 @@ if (BUILD_SECURITY_HARDENING)
             "Least [security] tracer_policy a config may set: off, log, exit or abort")
     set(SECURITY_PRELOAD_POLICY "off" CACHE STRING
             "Least [security] preload_policy a config may set: off, log, exit or abort")
+    set(SECURITY_CACHE_POLICY "off" CACHE STRING
+            "Least [security] cache_policy a config may set: off, log, purge, disable, exit or abort")
     set(SECURITY_TRACER_CHECK_INTERVAL_MS "0" CACHE STRING
             "Longest tracer check interval a config may set, in ms; 0 = no limit")
     option(SECURITY_DENY_ATTACH "Always make the process not dumpable" OFF)
@@ -446,6 +449,11 @@ if (BUILD_SECURITY_HARDENING)
             message(FATAL_ERROR "${_policy} must be off, log, exit or abort, not '${${_policy}}'")
         endif ()
     endforeach ()
+    set(_security_cache_policies off log purge disable exit abort)
+    set_property(CACHE SECURITY_CACHE_POLICY PROPERTY STRINGS ${_security_cache_policies})
+    if (NOT SECURITY_CACHE_POLICY IN_LIST _security_cache_policies)
+        message(FATAL_ERROR "SECURITY_CACHE_POLICY must be off, log, purge, disable, exit or abort, not '${SECURITY_CACHE_POLICY}'")
+    endif ()
     if (NOT SECURITY_TRACER_CHECK_INTERVAL_MS MATCHES "^[0-9]+$" OR
             (NOT SECURITY_TRACER_CHECK_INTERVAL_MS EQUAL 0 AND
             (SECURITY_TRACER_CHECK_INTERVAL_MS LESS 100 OR
@@ -456,6 +464,7 @@ if (BUILD_SECURITY_HARDENING)
         message(WARNING "SECURITY_DENY_ATTACH: ignored at run time while the crash handler is active")
     endif ()
     message(STATUS "  floor: tracer ${SECURITY_TRACER_POLICY}, preload ${SECURITY_PRELOAD_POLICY}, "
+            "cache ${SECURITY_CACHE_POLICY}, "
             "interval ${SECURITY_TRACER_CHECK_INTERVAL_MS} ms, deny_attach ${SECURITY_DENY_ATTACH}")
 else ()
     message(STATUS "Security Hardening ..... Disabled")

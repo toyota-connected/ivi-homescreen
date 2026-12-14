@@ -120,6 +120,7 @@ static constexpr char kCrashpadBinaryPath[] = "@CRASHPAD_RUNTIME_PATH@";
 // The least the [security] table may ask for (see cmake/options.cmake).
 static constexpr char kSecurityTracerPolicyFloor[] = "@SECURITY_TRACER_POLICY@";
 static constexpr char kSecurityPreloadPolicyFloor[] = "@SECURITY_PRELOAD_POLICY@";
+static constexpr char kSecurityCachePolicyFloor[] = "@SECURITY_CACHE_POLICY@";
 static constexpr unsigned kSecurityTracerIntervalFloorMs =
     @SECURITY_TRACER_CHECK_INTERVAL_MS@;
 #endif

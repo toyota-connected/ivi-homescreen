@@ -72,6 +72,10 @@
   tags =
 
 [security]
+  # What to do when the engine's persistent cache under flutter_engine/ changed since the last clean shutdown: log it, purge it and start cold, run without a persistent cache, exit or abort. A cache with no record of a clean shutdown (first run, or a crash) is purged under exit and abort rather than stopping the shell. Cannot go below the build's SECURITY_CACHE_POLICY.
+  # type=string default=off values=off|log|purge|disable|exit|abort applies=security
+  cache_policy =
+
   # Make the process not dumpable so a non-root user cannot attach; also stops core dumps. Cannot be turned off when the build sets SECURITY_DENY_ATTACH. Ignored while the crash handler is active.
   # type=bool default=false values=true|false applies=security
   deny_attach =

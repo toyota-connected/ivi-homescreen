@@ -12,6 +12,7 @@ The `[security]` table lives in a file, and whoever can write that file could tu
 |---|---|---|
 | `SECURITY_TRACER_POLICY` | `off` | `tracer_policy` |
 | `SECURITY_PRELOAD_POLICY` | `off` | `preload_policy` |
+| `SECURITY_CACHE_POLICY` | `off` | `cache_policy` |
 | `SECURITY_TRACER_CHECK_INTERVAL_MS` | `0` (no limit) | `tracer_check_interval_ms`: a config may only shorten it |
 | `SECURITY_DENY_ATTACH` | `OFF` | `deny_attach`: a config may only turn it on |
 
@@ -78,3 +79,42 @@ An `LD_PRELOAD`ed engine, which libflutter_engine supports for development, is r
 - An injected constructor runs before `main()` and can clear the environment, hide from `dl_iterate_phdr` or patch the check.
 - A library loaded after the second check (a plugin's late `dlopen()`) is not seen.
 - A read-only rootfs, LSM policy and a service unit that strips `LD_*` are what stop injection.
+
+## Engine cache tampering (#1024)
+
+The engine keeps a persistent cache of compiled shaders and program binaries under `<cache root>/flutter_engine/`, and hands it to the GPU driver on the next start. The cache root is `IVI_CACHE_PATH` when set, otherwise the config home, which is `$HOME` itself when `XDG_CONFIG_HOME` is unset. A modified cache feeds the driver input the shell never produced.
+
+```toml
+[security]
+cache_policy = "purge"  # off | log | purge | disable | exit | abort
+```
+
+On a clean shutdown the shell records every entry under `flutter_engine/` (inode, size, ctime, mode and owner) in `.ihs-manifest` there. At the next start, before any engine opens the cache, it compares the directory with the record and removes the record. It reports:
+
+- An entry added, removed or changed since the last clean shutdown. A user other than root cannot set ctime, so any write shows up.
+- A symbolic link, or anything other than a file or directory.
+- An entry not owned by the shell's user, or one others can write and reach. A directory without group or other search permission closes off everything below it.
+
+| Policy | On a finding |
+|---|---|
+| `off` | No check. |
+| `log` | Logs each finding and uses the cache. |
+| `purge` | Logs, deletes the cache and starts cold. The cache only exists for speed. |
+| `disable` | Logs, and runs every engine without a persistent cache. |
+| `exit` | Logs, then exits with `EXIT_FAILURE` at once. |
+| `abort` | Logs, then calls `abort()`. |
+
+A run that is killed or crashes leaves no record, so the next start cannot vouch for the cache. That is not evidence of tampering: it is logged, and `exit` and `abort` purge instead of stopping, so one crash cannot keep the shell from starting. `log` keeps the cache and `disable` runs without it.
+
+The check takes one `lstat` per entry: about 0.1 to 0.3 ms for a typical cache. Only `flutter_engine/` is ever read, written or purged. A purge removes its contents and leaves the directory `0700`; a link or a file in its place is removed, not followed.
+
+The shell takes a lock in `flutter_engine/` for as long as it runs. A second shell sharing the cache cannot vouch for it: it logs a warning, leaves the cache alone and, unless the policy is `log`, runs without a persistent cache. Give each shell its own `IVI_CACHE_PATH`.
+
+A cache shipped read-only in the image has no record to compare with. Its entries must be owned by root or the shell's user, with nothing others can write; dm-verity or a signed image is what protects its contents.
+
+### Limits
+
+- Anyone running as the shell's user can rewrite the record along with the cache. A record signed with a key the platform holds would close that, and is not done yet.
+- The record covers the time between runs, not changes made while the shell runs.
+- Compositor surface plugins keep caches in directories the app chooses at run time, so they are not checked.
+- Driver caches outside the cache root, such as Mesa's under `~/.cache`, are not checked. The platform can move or disable them with `MESA_SHADER_CACHE_DIR` and similar variables.

@@ -86,8 +86,43 @@ TEST(SecurityConfig, DefaultBuildHasNoFloor) {
   const auto floor = ihs::security::BuildFloor();
   EXPECT_EQ(floor.tracer_policy, Policy::kOff);
   EXPECT_EQ(floor.preload_policy, Policy::kOff);
+  EXPECT_EQ(floor.cache_policy, ihs::security::CachePolicy::kOff);
   EXPECT_EQ(floor.tracer_check_interval_ms, 0u);
   EXPECT_FALSE(floor.deny_attach);
+}
+
+TEST(SecurityConfig, ParsesAndOrdersCachePolicies) {
+  using ihs::security::CachePolicy;
+  using ihs::security::CachePolicyName;
+  using ihs::security::ParseCachePolicy;
+  for (const char* name : {"off", "log", "purge", "disable", "exit", "abort"}) {
+    const auto policy = ParseCachePolicy(name);
+    ASSERT_TRUE(policy.has_value()) << name;
+    EXPECT_STREQ(CachePolicyName(*policy), name);
+  }
+  EXPECT_FALSE(ParseCachePolicy("delete").has_value());
+  EXPECT_EQ(Stricter(CachePolicy::kPurge, CachePolicy::kLog),
+            CachePolicy::kPurge);
+  EXPECT_EQ(Stricter(CachePolicy::kPurge, CachePolicy::kDisable),
+            CachePolicy::kDisable);
+  EXPECT_EQ(Stricter(CachePolicy::kExit, CachePolicy::kDisable),
+            CachePolicy::kExit);
+}
+
+TEST(SecurityConfig, CachePolicyHonorsTheFloor) {
+  using ihs::security::CachePolicy;
+  SecurityConfig floor;
+  floor.cache_policy = CachePolicy::kPurge;
+  const TomlFile lower("cache_lower", "[security]\ncache_policy = \"log\"\n");
+  EXPECT_EQ(LoadSecurityConfig(lower.path(), floor).cache_policy,
+            CachePolicy::kPurge);
+  const TomlFile raise("cache_raise",
+                       "[security]\ncache_policy = \"disable\"\n");
+  EXPECT_EQ(LoadSecurityConfig(raise.path(), floor).cache_policy,
+            CachePolicy::kDisable);
+  const TomlFile bad("cache_bad", "[security]\ncache_policy = \"delete\"\n");
+  EXPECT_EQ(LoadSecurityConfig(bad.path(), floor).cache_policy,
+            CachePolicy::kPurge);
 }
 
 TEST(SecurityConfig, ConfigMayRaiseThePolicies) {

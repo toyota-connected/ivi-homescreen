@@ -72,4 +72,14 @@ CacheDir ResolveCacheDir(const std::filesystem::path& base,
                          const std::filesystem::path& sub,
                          std::string_view tag);
 
+/**
+ * @brief Run every engine started from now on without a persistent cache
+ *
+ * Set by the cache tamper check (#1024) when its policy is "disable", before
+ * any engine exists.  Engine::GetCacheDir then reports the cache unusable, so
+ * the engine gets no persistent_cache_path.
+ */
+void DisableEngineCache();
+[[nodiscard]] bool EngineCacheDisabled();
+
 }  // namespace ihs

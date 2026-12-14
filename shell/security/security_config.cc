@@ -40,27 +40,38 @@ constexpr int64_t kMaxIntervalMs = 3600 * 1000;
 
 // Reads a policy key.  A bad value, or one weaker than @p floor, is logged
 // and leaves @p out at the floor.
+template <typename P>
 void ReadPolicy(const toml::table& security,
                 const std::string_view key,
-                const Policy floor,
-                Policy& out) {
+                std::optional<P> (*parse)(std::string_view),
+                const char* (*name)(P),
+                const char* choices,
+                const P floor,
+                P& out) {
   const auto* text = security.get_as<std::string>(key);
   if (text == nullptr) {
     return;
   }
-  const auto parsed = ParsePolicy(text->get());
+  const auto parsed = parse(text->get());
   if (!parsed) {
-    ihs::log::error(
-        "[security] {} '{}' is not one of off, log, exit, abort; keeping {}",
-        key, text->get(), PolicyName(out));
+    ihs::log::error("[security] {} '{}' is not one of {}; keeping {}", key,
+                    text->get(), choices, name(out));
     return;
   }
   if (Stricter(*parsed, floor) != *parsed) {
     ihs::log::warn("[security] {} '{}' is below this build's floor; keeping {}",
-                   key, text->get(), PolicyName(floor));
+                   key, text->get(), name(floor));
     return;
   }
   out = *parsed;
+}
+
+void ReadPolicy(const toml::table& security,
+                const std::string_view key,
+                const Policy floor,
+                Policy& out) {
+  ReadPolicy<Policy>(security, key, ParsePolicy, PolicyName,
+                     "off, log, exit, abort", floor, out);
 }
 
 bool IsRootOnlyPath(const std::string& path) {
@@ -112,6 +123,8 @@ SecurityConfig BuildFloor() {
   floor.preload_policy =
       ParsePolicy(kSecurityPreloadPolicyFloor).value_or(Policy::kOff);
   floor.tracer_check_interval_ms = kSecurityTracerIntervalFloorMs;
+  floor.cache_policy =
+      ParseCachePolicy(kSecurityCachePolicyFloor).value_or(CachePolicy::kOff);
 #endif
   floor.deny_attach = SECURITY_DENY_ATTACH != 0;
   return floor;
@@ -126,6 +139,50 @@ bool IsTrustedConfigFile(const std::string& path) {
   const auto file = std::filesystem::canonical(path, ec);
   return !ec && IsRootOnlyPath(file.string()) &&
          IsRootOnlyPath(file.parent_path().string());
+}
+
+std::optional<CachePolicy> ParseCachePolicy(const std::string_view text) {
+  if (text == "off") {
+    return CachePolicy::kOff;
+  }
+  if (text == "log") {
+    return CachePolicy::kLog;
+  }
+  if (text == "purge") {
+    return CachePolicy::kPurge;
+  }
+  if (text == "disable") {
+    return CachePolicy::kDisable;
+  }
+  if (text == "exit") {
+    return CachePolicy::kExit;
+  }
+  if (text == "abort") {
+    return CachePolicy::kAbort;
+  }
+  return std::nullopt;
+}
+
+const char* CachePolicyName(const CachePolicy policy) {
+  switch (policy) {
+    case CachePolicy::kOff:
+      return "off";
+    case CachePolicy::kLog:
+      return "log";
+    case CachePolicy::kPurge:
+      return "purge";
+    case CachePolicy::kDisable:
+      return "disable";
+    case CachePolicy::kExit:
+      return "exit";
+    case CachePolicy::kAbort:
+      return "abort";
+  }
+  return "?";
+}
+
+CachePolicy Stricter(const CachePolicy a, const CachePolicy b) {
+  return static_cast<int>(a) >= static_cast<int>(b) ? a : b;
 }
 
 bool Enforce(const Policy policy, const std::vector<std::string>& findings) {
@@ -203,6 +260,10 @@ SecurityConfig LoadSecurityConfig(const std::string& config_path,
   }
   ReadPolicy(*security, "preload_policy", floor.preload_policy,
              config.preload_policy);
+  ReadPolicy<CachePolicy>(*security, "cache_policy", ParseCachePolicy,
+                          CachePolicyName,
+                          "off, log, purge, disable, exit, abort",
+                          floor.cache_policy, config.cache_policy);
   if (const auto* dirs =
           security->get_as<toml::array>("preload_trusted_dirs")) {
     if (!trusted(config_path)) {

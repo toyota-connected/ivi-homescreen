@@ -16,6 +16,7 @@
 
 #include "cache_dir.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <string>
 #include <system_error>
@@ -54,7 +55,17 @@ bool CanWriteIn(const std::filesystem::path& dir) {
   return true;
 }
 
+std::atomic<bool> g_engine_cache_disabled{false};
+
 }  // namespace
+
+void DisableEngineCache() {
+  g_engine_cache_disabled.store(true, std::memory_order_release);
+}
+
+bool EngineCacheDisabled() {
+  return g_engine_cache_disabled.load(std::memory_order_acquire);
+}
 
 CacheDir ResolveCacheDir(const std::filesystem::path& base,
                          const std::filesystem::path& sub,

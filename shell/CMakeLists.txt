@@ -553,6 +553,7 @@ endif ()
 
 if (BUILD_SECURITY_HARDENING)
     target_sources(${PROJECT_NAME} PRIVATE
+            security/cache_check.cc
             security/preload_check.cc
             security/security_config.cc
             security/tracer_check.cc)

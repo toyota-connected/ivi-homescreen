@@ -336,6 +336,7 @@ with `BUILD_SECURITY_HARDENING=ON`; `all` = always.
 | `[sentry]` | `env` | `string` | `(built-in)` | `string` | all |
 | `[sentry]` | `release` | `string` | `—` | `string` | all |
 | `[sentry]` | `tags` | `string` | `{}` | `table<string,string>` | all |
+| `[security]` | `cache_policy` | `string` | `off` | `off\|log\|purge\|disable\|exit\|abort` | security |
 | `[security]` | `deny_attach` | `bool` | `false` | `true\|false` | security |
 | `[security]` | `preload_policy` | `string` | `off` | `off\|log\|exit\|abort` | security |
 | `[security]` | `preload_trusted_dirs` | `array<string>` | `[]` | `array<absolute path>` | security |
