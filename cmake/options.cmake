@@ -418,6 +418,20 @@ else()
 endif ()
 
 #
+# Security hardening (#1022)
+#
+# Tripwires configured from the process-level [security] table: a ptrace
+# tracer attached to the shell.  Off by default; each check also has its own
+# policy, off unless the table sets it.
+#
+option(BUILD_SECURITY_HARDENING "Build security hardening checks" OFF)
+if (BUILD_SECURITY_HARDENING)
+    message(STATUS "Security Hardening ..... Enabled")
+else ()
+    message(STATUS "Security Hardening ..... Disabled")
+endif ()
+
+#
 # Accessibility semantics tree
 #
 # When enabled, Flutter semantics updates are mirrored into an in-process

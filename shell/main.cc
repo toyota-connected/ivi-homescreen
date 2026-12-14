@@ -16,6 +16,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -46,6 +47,9 @@
 
 #if BUILD_CRASH_HANDLER
 #include "crash_handler/crash_handler.h"
+#endif
+#if BUILD_SECURITY_HARDENING
+#include "security/tracer_check.h"
 #endif
 
 #if BUILD_WATCHDOG
@@ -265,6 +269,38 @@ int main(const int argc, char** argv) {
       }
     }
     Watchdog::init(&watchdog_config_path);
+  }
+#endif
+
+#if BUILD_SECURITY_HARDENING
+  // [security] is process-level: read it from the --config master file when
+  // given, otherwise from the first bundle's config.toml.  Checked here, before
+  // any engine starts, so a tracer attached at launch is caught before the
+  // app's code and data are loaded.
+  std::unique_ptr<ihs::security::TracerMonitor> tracer_monitor;
+  {
+    std::string security_config_path;
+    if (!configs.empty()) {
+      const auto& front = configs.front();
+      if (front.config_file && !front.config_file->empty()) {
+        security_config_path = *front.config_file;
+      } else if (!front.view.bundle_path.empty()) {
+        security_config_path =
+            front.view.bundle_path + "/" + std::string(kViewConfigToml);
+      }
+    }
+    auto security = ihs::security::LoadSecurityConfig(security_config_path);
+#if BUILD_CRASH_HANDLER
+    // crashpad_handler attaches with ptrace to write a minidump; a process
+    // that is not dumpable refuses it, and the crash goes unreported.
+    if (security.deny_attach && crash_handler->active()) {
+      ihs::log::warn(
+          "[security] deny_attach ignored: the crash handler needs to attach");
+      security.deny_attach = false;
+    }
+#endif
+    tracer_monitor = std::make_unique<ihs::security::TracerMonitor>(
+        security, ihs::security::CrashHandlerExes());
   }
 #endif
 

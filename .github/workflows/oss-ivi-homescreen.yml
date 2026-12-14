@@ -625,6 +625,7 @@ jobs:
             -D BUILD_CRASH_HANDLER=OFF \
             -D BUILD_WATCHDOG=ON \
             -D BUILD_SYSTEMD_WATCHDOG=ON \
+            -D BUILD_SECURITY_HARDENING=ON \
             -D ENABLE_OSGI=ON
 
       # Build the shared shell object library on its own, before anything has

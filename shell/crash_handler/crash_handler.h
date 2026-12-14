@@ -35,6 +35,9 @@ class CrashHandler {
   static void trigger_crash();
 #endif
 
+  // True once sentry is running, i.e. a crash will be reported.
+  [[nodiscard]] bool active() const { return initialized_; }
+
   CrashHandler(const CrashHandler&) = delete;
   CrashHandler& operator=(const CrashHandler&) = delete;
 

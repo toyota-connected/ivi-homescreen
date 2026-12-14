@@ -115,6 +115,8 @@ static constexpr char kCrashpadBinaryPath[] = "@CRASHPAD_RUNTIME_PATH@";
 #cmakedefine01 BUILD_WATCHDOG
 #cmakedefine01 BUILD_SYSTEMD_WATCHDOG
 
+#cmakedefine01 BUILD_SECURITY_HARDENING
+
 #cmakedefine01 BUILD_ACCESSIBILITY
 
 /* The MCP surface. ihs_shared also exports IHS_WITH_MCP from its own PUBLIC
