@@ -33,3 +33,31 @@ With `BUILD_CRASH_HANDLER=ON`, sentry-native's `crashpad_handler` attaches with 
 - A tracer that attaches and detaches between two checks is not seen.
 - Root can hide the tracer, patch the check, or stop the check's thread.
 - The check runs on its own thread rather than the reactor, so a stalled reactor does not stop it.
+
+## Injected libraries (#1023)
+
+The dynamic loader can put code into the shell before `main()` runs, through `LD_PRELOAD`, `LD_AUDIT` or `/etc/ld.so.preload`. Such a library can hook libc, EGL, Vulkan or Wayland calls. The shell checks twice: at startup, before any engine starts, and again once the engines, their GL or Vulkan drivers and any plugin libraries are loaded.
+
+```toml
+[security]
+preload_policy = "exit"                     # off | log | exit | abort
+preload_trusted_dirs = ["/opt/vendor/lib"]  # optional, absolute paths
+```
+
+It reports:
+
+- `LD_PRELOAD` or `LD_AUDIT` set to anything.
+- `/etc/ld.so.preload` naming a library.
+- Any loaded object, by resolved path, from outside the trusted directories, or from a trusted directory that is not owned by root or the shell's user, or that others can write.
+
+The trusted directories are the system library directories (`/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`, `/usr/local/lib`, `/usr/local/lib64` and everything below them, which covers multiarch, DRI, GStreamer and Vulkan ICD directories), the executable's directory and its `lib/`, each bundle's `lib/`, and `preload_trusted_dirs`. A product that keeps libraries elsewhere (`/opt`, `/app/lib` in a Flatpak) lists them there.
+
+`LD_LIBRARY_PATH` is logged but not treated as injection: developer runs and some bundles use it. What it loads is still judged by directory.
+
+An `LD_PRELOAD`ed engine, which libflutter_engine supports for development, is reported like any other preload.
+
+### Limits
+
+- An injected constructor runs before `main()` and can clear the environment, hide from `dl_iterate_phdr` or patch the check.
+- A library loaded after the second check (a plugin's late `dlopen()`) is not seen.
+- A read-only rootfs, LSM policy and a service unit that strips `LD_*` are what stop injection.

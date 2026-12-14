@@ -4,7 +4,7 @@
 # The KEY LIST is extracted from the parser itself:
 #   * shell/configuration/configuration.cc  — at_path("…").is_…()  (global + view)
 #   * shell/crash_handler.cc                — ->get("…")           ([sentry])
-#   * shell/security/tracer_check.cc        — get_as<T>("…")       ([security])
+#   * shell/security/security_config.cc     — get_as<T>("…")       ([security])
 #   * shell/osgi/osgi_config.cc             — at_path("…")/ReadBoundedInt (osgi)
 # Human-curated metadata (default / valid values / applies-to / description)
 # lives in META below. Every parsed key MUST have a META entry, or this script
@@ -35,7 +35,7 @@ CRASH = ROOT / "shell/crash_handler/crash_handler.cc"
 # The applies-to column is what says a key needs the option.
 OSGI = ROOT / "shell/osgi/osgi_config.cc"
 # Only compiled with BUILD_SECURITY_HARDENING; scraped unconditionally, as OSGI.
-SECURITY = ROOT / "shell/security/tracer_check.cc"
+SECURITY = ROOT / "shell/security/security_config.cc"
 REFTOML = ROOT / "docs/config-examples/reference.toml"
 # The CLI + config-reference tables live with the configuration subsystem docs.
 README = ROOT / "shell/configuration/README.md"
@@ -76,6 +76,8 @@ META = {
     # [security] — process-level; needs BUILD_SECURITY_HARDENING=ON
     "security.tracer_policy": ("off", "off|log|exit|abort", "security", "What to do when a ptrace tracer (strace, gdb) is attached: nothing, log it, exit, or abort."),
     "security.tracer_check_interval_ms": ("0", "0 or 100..3600000", "security", "How often to check for a tracer after startup; 0 checks at startup only."),
+    "security.preload_policy": ("off", "off|log|exit|abort", "security", "What to do when a library is injected through the loader (LD_PRELOAD, LD_AUDIT, /etc/ld.so.preload) or loaded from outside the trusted directories."),
+    "security.preload_trusted_dirs": ("[]", "array<absolute path>", "security", "More directories a loaded library may come from, on top of the system library dirs, the executable's dir and its lib/, and each bundle's lib/."),
     "security.deny_attach": ("false", "true|false", "security", "Make the process not dumpable so a non-root user cannot attach; also stops core dumps. Ignored while the crash handler is active."),
     # [[view]] — geometry / Flutter
     "bundle": ("(from -b)", "path", "--config", "Per-view bundle directory; required in a --config master file, implicit from -b otherwise."),
@@ -269,12 +271,15 @@ def extract_security():
             f"update the scraper in {Path(__file__).name}"
         )
     types = {"std::string": "string", "int64_t": "int", "bool": "bool",
-             "double": "float"}
+             "double": "float", "toml::array": "array<string>"}
     keys = {}
     for t, key in re.findall(r'get_as<([\w:]+)>\(\s*"([^"]+)"\)', text[start:]):
         if t == "toml::table":
             continue
         keys.setdefault("security." + key, types.get(t, t))
+    # Policies are read through ReadPolicy(*security, "key", ...).
+    for key in re.findall(r'ReadPolicy\(\*security,\s*"([^"]+)"', text[start:]):
+        keys.setdefault("security." + key, "string")
     return keys
 
 

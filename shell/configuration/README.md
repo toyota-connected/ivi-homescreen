@@ -337,6 +337,8 @@ with `BUILD_SECURITY_HARDENING=ON`; `all` = always.
 | `[sentry]` | `release` | `string` | `—` | `string` | all |
 | `[sentry]` | `tags` | `string` | `{}` | `table<string,string>` | all |
 | `[security]` | `deny_attach` | `bool` | `false` | `true\|false` | security |
+| `[security]` | `preload_policy` | `string` | `off` | `off\|log\|exit\|abort` | security |
+| `[security]` | `preload_trusted_dirs` | `array<string>` | `[]` | `array<absolute path>` | security |
 | `[security]` | `tracer_check_interval_ms` | `int` | `0` | `0 or 100..3600000` | security |
 | `[security]` | `tracer_policy` | `string` | `off` | `off\|log\|exit\|abort` | security |
 | `[[view]]` | `accessibility_features` | `int` | `0` | `int bitmask` | all |

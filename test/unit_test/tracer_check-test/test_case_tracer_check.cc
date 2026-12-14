@@ -38,11 +38,11 @@ namespace {
 
 using ihs::security::CurrentTracer;
 using ihs::security::LoadSecurityConfig;
+using ihs::security::ParsePolicy;
 using ihs::security::ParseTracerPid;
-using ihs::security::ParseTracerPolicy;
+using ihs::security::Policy;
 using ihs::security::SecurityConfig;
 using ihs::security::TracerMonitor;
-using ihs::security::TracerPolicy;
 
 // A child process that ptrace-seizes this one for as long as it lives.  SEIZE
 // rather than ATTACH: it does not stop us, which is how strace -p looks.
@@ -133,7 +133,7 @@ bool PtraceAllowed() {
 // policy produces it, so the expectation fails instead of passing by chance.
 constexpr int kNotAttached = 3;
 
-SecurityConfig Policy(const TracerPolicy policy) {
+SecurityConfig WithPolicy(const Policy policy) {
   SecurityConfig config;
   config.tracer_policy = policy;
   return config;
@@ -157,12 +157,12 @@ TEST(TracerCheck, RejectsAMissingOrMalformedTracerPid) {
 }
 
 TEST(TracerCheck, ParsesPolicies) {
-  EXPECT_EQ(ParseTracerPolicy("off"), TracerPolicy::kOff);
-  EXPECT_EQ(ParseTracerPolicy("log"), TracerPolicy::kLog);
-  EXPECT_EQ(ParseTracerPolicy("exit"), TracerPolicy::kExit);
-  EXPECT_EQ(ParseTracerPolicy("abort"), TracerPolicy::kAbort);
-  EXPECT_EQ(ParseTracerPolicy("Exit"), std::nullopt);
-  EXPECT_EQ(ParseTracerPolicy(""), std::nullopt);
+  EXPECT_EQ(ParsePolicy("off"), Policy::kOff);
+  EXPECT_EQ(ParsePolicy("log"), Policy::kLog);
+  EXPECT_EQ(ParsePolicy("exit"), Policy::kExit);
+  EXPECT_EQ(ParsePolicy("abort"), Policy::kAbort);
+  EXPECT_EQ(ParsePolicy("Exit"), std::nullopt);
+  EXPECT_EQ(ParsePolicy(""), std::nullopt);
 }
 
 TEST(TracerCheck, LoadsTheSecurityTable) {
@@ -172,7 +172,7 @@ tracer_policy = "exit"
 tracer_check_interval_ms = 500
 deny_attach = true
 )"));
-  EXPECT_EQ(config.tracer_policy, TracerPolicy::kExit);
+  EXPECT_EQ(config.tracer_policy, Policy::kExit);
   EXPECT_EQ(config.tracer_check_interval_ms, 500u);
   EXPECT_TRUE(config.deny_attach);
 }
@@ -182,7 +182,7 @@ TEST(TracerCheck, KeepsDefaultsForMissingOrBadValues) {
        {std::string(), std::string("/nonexistent/ihs-security.toml"),
         WriteToml("none.toml", "[global]\napp_id = \"x\"\n")}) {
     const auto config = LoadSecurityConfig(path);
-    EXPECT_EQ(config.tracer_policy, TracerPolicy::kOff) << path;
+    EXPECT_EQ(config.tracer_policy, Policy::kOff) << path;
     EXPECT_EQ(config.tracer_check_interval_ms, 0u) << path;
     EXPECT_FALSE(config.deny_attach) << path;
   }
@@ -191,14 +191,14 @@ TEST(TracerCheck, KeepsDefaultsForMissingOrBadValues) {
 tracer_policy = "kill"
 tracer_check_interval_ms = 5
 )"));
-  EXPECT_EQ(bad.tracer_policy, TracerPolicy::kOff);
+  EXPECT_EQ(bad.tracer_policy, Policy::kOff);
   EXPECT_EQ(bad.tracer_check_interval_ms, 0u);
 }
 
 TEST(TracerCheck, NoTracerByDefault) {
   // Fails when the test itself runs under strace or gdb, which is correct.
   EXPECT_FALSE(CurrentTracer().has_value());
-  const TracerMonitor monitor(Policy(TracerPolicy::kLog), {});
+  const TracerMonitor monitor(WithPolicy(Policy::kLog), {});
   EXPECT_FALSE(monitor.CheckNow());
 }
 
@@ -211,7 +211,7 @@ TEST(TracerCheck, SeesAnAttachedTracer) {
   ASSERT_TRUE(found.has_value());
   EXPECT_EQ(found->pid, tracer.pid());
   EXPECT_EQ(found->exe, SelfExe());
-  const TracerMonitor monitor(Policy(TracerPolicy::kLog), {});
+  const TracerMonitor monitor(WithPolicy(Policy::kLog), {});
   EXPECT_TRUE(monitor.CheckNow());
 }
 
@@ -220,7 +220,7 @@ TEST(TracerCheck, OffDoesNotLook) {
   if (!tracer.attached()) {
     GTEST_SKIP() << "ptrace is not permitted here";
   }
-  const TracerMonitor monitor(Policy(TracerPolicy::kOff), {});
+  const TracerMonitor monitor(WithPolicy(Policy::kOff), {});
   EXPECT_FALSE(monitor.CheckNow());
 }
 
@@ -231,12 +231,12 @@ TEST(TracerCheck, IgnoresAnAllowedTracer) {
   if (!tracer.attached()) {
     GTEST_SKIP() << "ptrace is not permitted here";
   }
-  const TracerMonitor monitor(Policy(TracerPolicy::kLog), {SelfExe()});
+  const TracerMonitor monitor(WithPolicy(Policy::kLog), {SelfExe()});
   EXPECT_FALSE(monitor.CheckNow());
 }
 
 TEST(TracerCheck, PeriodicCheckRunsAndStops) {
-  SecurityConfig config = Policy(TracerPolicy::kLog);
+  SecurityConfig config = WithPolicy(Policy::kLog);
   config.tracer_check_interval_ms = 100;
   // Constructed and destroyed with a tracer attached mid-way: the thread must
   // keep running through it and join promptly.
@@ -267,7 +267,7 @@ TEST_F(TracerCheckDeathTest, ExitPolicyExits) {
         if (!tracer.attached()) {
           std::_Exit(kNotAttached);
         }
-        const TracerMonitor monitor(Policy(TracerPolicy::kExit), {});
+        const TracerMonitor monitor(WithPolicy(Policy::kExit), {});
         std::_Exit(0);  // reached only if the policy did nothing
       },
       testing::ExitedWithCode(EXIT_FAILURE), "");
@@ -280,7 +280,7 @@ TEST_F(TracerCheckDeathTest, AbortPolicyAborts) {
         if (!tracer.attached()) {
           std::_Exit(kNotAttached);
         }
-        const TracerMonitor monitor(Policy(TracerPolicy::kAbort), {});
+        const TracerMonitor monitor(WithPolicy(Policy::kAbort), {});
         std::_Exit(0);
       },
       testing::KilledBySignal(SIGABRT), "");

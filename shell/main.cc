@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -49,6 +50,8 @@
 #include "crash_handler/crash_handler.h"
 #endif
 #if BUILD_SECURITY_HARDENING
+#include "security/preload_check.h"
+#include "security/security_config.h"
 #include "security/tracer_check.h"
 #endif
 
@@ -275,9 +278,15 @@ int main(const int argc, char** argv) {
 #if BUILD_SECURITY_HARDENING
   // [security] is process-level: read it from the --config master file when
   // given, otherwise from the first bundle's config.toml.  Checked here, before
-  // any engine starts, so a tracer attached at launch is caught before the
-  // app's code and data are loaded.
+  // any engine starts, so a tracer attached at launch or an injected library
+  // is caught before the app's code and data are loaded.
   std::unique_ptr<ihs::security::TracerMonitor> tracer_monitor;
+  ihs::security::SecurityConfig security;
+  std::vector<std::string> bundle_paths;
+  bundle_paths.reserve(configs.size());
+  for (const auto& config : configs) {
+    bundle_paths.push_back(config.view.bundle_path);
+  }
   {
     std::string security_config_path;
     if (!configs.empty()) {
@@ -289,7 +298,7 @@ int main(const int argc, char** argv) {
             front.view.bundle_path + "/" + std::string(kViewConfigToml);
       }
     }
-    auto security = ihs::security::LoadSecurityConfig(security_config_path);
+    security = ihs::security::LoadSecurityConfig(security_config_path);
 #if BUILD_CRASH_HANDLER
     // crashpad_handler attaches with ptrace to write a minidump; a process
     // that is not dumpable refuses it, and the crash goes unreported.
@@ -302,6 +311,7 @@ int main(const int argc, char** argv) {
     tracer_monitor = std::make_unique<ihs::security::TracerMonitor>(
         security, ihs::security::CrashHandlerExes());
   }
+  ihs::security::CheckPreloads(security, bundle_paths, "startup");
 #endif
 
 #if INTEGRATION_TEST_SYSTEMD_WATCHDOG
@@ -405,6 +415,12 @@ int main(const int argc, char** argv) {
     // the active backend from its configs on first display creation, so it is
     // self-contained (e.g. the app unit test constructs App without main()).
     App app(configs);
+
+#if BUILD_SECURITY_HARDENING
+    // Again now that the engines, their GL or Vulkan drivers and any plugin
+    // libraries are loaded.
+    ihs::security::CheckPreloads(security, bundle_paths, "engine started");
+#endif
 
     // Construct the waker (publishing its eventfd) before installing the
     // signal handlers, so HandleShutdownSignal's async-signal-safe wake always
