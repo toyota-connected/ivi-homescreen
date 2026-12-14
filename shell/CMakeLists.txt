@@ -552,7 +552,10 @@ if (BUILD_CRASH_HANDLER)
 endif ()
 
 if (BUILD_SECURITY_HARDENING)
-    target_sources(${PROJECT_NAME} PRIVATE security/tracer_check.cc)
+    target_sources(${PROJECT_NAME} PRIVATE
+            security/preload_check.cc
+            security/security_config.cc
+            security/tracer_check.cc)
 endif ()
 
 # OSGi multi-bundle framework. Strictly additive: nothing here is compiled

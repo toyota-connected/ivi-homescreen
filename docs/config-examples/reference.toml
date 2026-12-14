@@ -72,15 +72,23 @@
   tags =
 
 [security]
-  # Make the process not dumpable so a non-root user cannot attach; also stops core dumps. Ignored while the crash handler is active.
+  # Make the process not dumpable so a non-root user cannot attach; also stops core dumps. Cannot be turned off when the build sets SECURITY_DENY_ATTACH. Ignored while the crash handler is active.
   # type=bool default=false values=true|false applies=security
   deny_attach =
 
-  # How often to check for a tracer after startup; 0 checks at startup only.
+  # What to do when a library is injected through the loader (LD_PRELOAD, LD_AUDIT, /etc/ld.so.preload) or loaded from outside the trusted directories. Cannot go below the build's SECURITY_PRELOAD_POLICY.
+  # type=string default=off values=off|log|exit|abort applies=security
+  preload_policy =
+
+  # More directories a loaded library may come from, on top of the system library dirs, the executable's dir and its lib/, and each bundle's lib/. Read only from a root-owned config file others cannot write; each entry must be a root-owned directory others cannot write, not /.
+  # type=array<string> default=[] values=array<absolute path> applies=security
+  preload_trusted_dirs =
+
+  # How often to check for a tracer after startup; 0 checks at startup only. Cannot be longer than the build's SECURITY_TRACER_CHECK_INTERVAL_MS when that is set.
   # type=int default=0 values=0 or 100..3600000 applies=security
   tracer_check_interval_ms =
 
-  # What to do when a ptrace tracer (strace, gdb) is attached: nothing, log it, exit, or abort.
+  # What to do when a ptrace tracer (strace, gdb) is attached: nothing, log it, exit, or abort. Cannot go below the build's SECURITY_TRACER_POLICY.
   # type=string default=off values=off|log|exit|abort applies=security
   tracer_policy =
 

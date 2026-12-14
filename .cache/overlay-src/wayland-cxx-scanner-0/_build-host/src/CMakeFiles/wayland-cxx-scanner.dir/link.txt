@@ -1,0 +1,1 @@
+/usr/lib64/ccache/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/wayland-cxx-scanner.dir/link.d "CMakeFiles/wayland-cxx-scanner.dir/main.cpp.o" -o wayland-cxx-scanner  libwayland-cxx-scanner-lib.a /usr/lib64/libpugixml.so.1.16

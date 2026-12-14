@@ -418,15 +418,45 @@ else()
 endif ()
 
 #
-# Security hardening (#1022)
+# Security hardening (#1022, #1023)
 #
 # Tripwires configured from the process-level [security] table: a ptrace
-# tracer attached to the shell.  Off by default; each check also has its own
-# policy, off unless the table sets it.
+# tracer attached to the shell, and libraries injected through the loader.
+# Off by default; each check also has its own policy, off unless the build
+# sets a floor below or the table turns it on.
 #
 option(BUILD_SECURITY_HARDENING "Build security hardening checks" OFF)
 if (BUILD_SECURITY_HARDENING)
     message(STATUS "Security Hardening ..... Enabled")
+    # The floor: the least the [security] table may ask for.  A config can
+    # make a check stricter but never weaker, and a missing or broken config
+    # leaves the floor in place, so a product sets these rather than trusting
+    # the config file alone.
+    set(SECURITY_TRACER_POLICY "off" CACHE STRING
+            "Least [security] tracer_policy a config may set: off, log, exit or abort")
+    set(SECURITY_PRELOAD_POLICY "off" CACHE STRING
+            "Least [security] preload_policy a config may set: off, log, exit or abort")
+    set(SECURITY_TRACER_CHECK_INTERVAL_MS "0" CACHE STRING
+            "Longest tracer check interval a config may set, in ms; 0 = no limit")
+    option(SECURITY_DENY_ATTACH "Always make the process not dumpable" OFF)
+    set(_security_policies off log exit abort)
+    foreach (_policy SECURITY_TRACER_POLICY SECURITY_PRELOAD_POLICY)
+        set_property(CACHE ${_policy} PROPERTY STRINGS ${_security_policies})
+        if (NOT "${${_policy}}" IN_LIST _security_policies)
+            message(FATAL_ERROR "${_policy} must be off, log, exit or abort, not '${${_policy}}'")
+        endif ()
+    endforeach ()
+    if (NOT SECURITY_TRACER_CHECK_INTERVAL_MS MATCHES "^[0-9]+$" OR
+            (NOT SECURITY_TRACER_CHECK_INTERVAL_MS EQUAL 0 AND
+            (SECURITY_TRACER_CHECK_INTERVAL_MS LESS 100 OR
+            SECURITY_TRACER_CHECK_INTERVAL_MS GREATER 3600000)))
+        message(FATAL_ERROR "SECURITY_TRACER_CHECK_INTERVAL_MS must be 0 or 100..3600000")
+    endif ()
+    if (SECURITY_DENY_ATTACH AND BUILD_CRASH_HANDLER)
+        message(WARNING "SECURITY_DENY_ATTACH: ignored at run time while the crash handler is active")
+    endif ()
+    message(STATUS "  floor: tracer ${SECURITY_TRACER_POLICY}, preload ${SECURITY_PRELOAD_POLICY}, "
+            "interval ${SECURITY_TRACER_CHECK_INTERVAL_MS} ms, deny_attach ${SECURITY_DENY_ATTACH}")
 else ()
     message(STATUS "Security Hardening ..... Disabled")
 endif ()

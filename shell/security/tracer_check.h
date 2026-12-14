@@ -27,6 +27,8 @@
 #include <thread>
 #include <vector>
 
+#include "security/security_config.h"
+
 // Detects a ptrace tracer (strace, gdb, ...) attached to the shell (#1022).
 //
 // A tripwire, not protection: root can hide a tracer, patch this check, or
@@ -34,31 +36,6 @@
 // so in the log; the platform image's ptrace policy (Yama, LSM) is what stops
 // an attach.
 namespace ihs::security {
-
-enum class TracerPolicy {
-  kOff,    // do not check
-  kLog,    // log the tracer and carry on
-  kExit,   // log, then exit with EXIT_FAILURE at once
-  kAbort,  // log, then abort() (core dump / crash report where allowed)
-};
-
-// The process-level [security] table.
-struct SecurityConfig {
-  TracerPolicy tracer_policy = TracerPolicy::kOff;
-  // 0 checks at startup only.
-  uint32_t tracer_check_interval_ms = 0;
-  // prctl(PR_SET_DUMPABLE, 0): a non-root user can no longer attach, and no
-  // core is written.
-  bool deny_attach = false;
-};
-
-// "off", "log", "exit" or "abort"; nullopt for anything else.
-std::optional<TracerPolicy> ParseTracerPolicy(std::string_view text);
-const char* TracerPolicyName(TracerPolicy policy);
-
-// Reads [security] from @p config_path.  A missing file, table or key keeps
-// the default; a bad value is logged and keeps the default.
-SecurityConfig LoadSecurityConfig(const std::string& config_path);
 
 // The TracerPid field of a /proc/<pid>/status text.  0 when nothing traces
 // the process; nullopt when the field is missing or malformed.

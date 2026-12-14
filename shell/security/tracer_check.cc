@@ -31,20 +31,12 @@
 
 #include <config/common.h>
 
-#define TOML_EXCEPTIONS 0
-#include <tomlplusplus/toml.hpp>
-
 #include "logging/logger.hpp"
 #include "logging/logging.h"
 
 namespace ihs::security {
 
 namespace {
-
-// Bounds for tracer_check_interval_ms when it is not 0.  The floor keeps a
-// typo from turning the check into a busy loop; the ceiling is an hour.
-constexpr int64_t kMinIntervalMs = 100;
-constexpr int64_t kMaxIntervalMs = 3600 * 1000;
 
 std::string ReadFile(const std::string& path) {
   std::ifstream in(path);
@@ -72,84 +64,6 @@ std::string ReadExe(const pid_t pid) {
 }
 
 }  // namespace
-
-std::optional<TracerPolicy> ParseTracerPolicy(const std::string_view text) {
-  if (text == "off") {
-    return TracerPolicy::kOff;
-  }
-  if (text == "log") {
-    return TracerPolicy::kLog;
-  }
-  if (text == "exit") {
-    return TracerPolicy::kExit;
-  }
-  if (text == "abort") {
-    return TracerPolicy::kAbort;
-  }
-  return std::nullopt;
-}
-
-const char* TracerPolicyName(const TracerPolicy policy) {
-  switch (policy) {
-    case TracerPolicy::kOff:
-      return "off";
-    case TracerPolicy::kLog:
-      return "log";
-    case TracerPolicy::kExit:
-      return "exit";
-    case TracerPolicy::kAbort:
-      return "abort";
-  }
-  return "?";
-}
-
-SecurityConfig LoadSecurityConfig(const std::string& config_path) {
-  SecurityConfig config;
-  if (config_path.empty()) {
-    return config;
-  }
-  std::error_code ec;
-  if (!std::filesystem::exists(config_path, ec)) {
-    return config;
-  }
-  auto result = toml::parse_file(config_path);
-  if (!result) {
-    ihs::log::error("[security] {}: {}", config_path,
-                    result.error().description());
-    return config;
-  }
-  const auto* security = result.table().get_as<toml::table>("security");
-  if (security == nullptr) {
-    return config;
-  }
-
-  if (const auto* policy = security->get_as<std::string>("tracer_policy")) {
-    if (const auto parsed = ParseTracerPolicy(policy->get())) {
-      config.tracer_policy = *parsed;
-    } else {
-      ihs::log::error(
-          "[security] tracer_policy '{}' is not one of off, log, exit, abort; "
-          "leaving it off",
-          policy->get());
-    }
-  }
-  if (const auto* interval =
-          security->get_as<int64_t>("tracer_check_interval_ms")) {
-    const int64_t ms = interval->get();
-    if (ms == 0 || (ms >= kMinIntervalMs && ms <= kMaxIntervalMs)) {
-      config.tracer_check_interval_ms = static_cast<uint32_t>(ms);
-    } else {
-      ihs::log::error(
-          "[security] tracer_check_interval_ms {} is outside 0 or {}..{}; "
-          "checking at startup only",
-          ms, kMinIntervalMs, kMaxIntervalMs);
-    }
-  }
-  if (const auto* deny = security->get_as<bool>("deny_attach")) {
-    config.deny_attach = deny->get();
-  }
-  return config;
-}
 
 std::optional<pid_t> ParseTracerPid(const std::string_view status) {
   constexpr std::string_view kField = "TracerPid:";
@@ -230,7 +144,7 @@ std::vector<std::string> CrashHandlerExes() {
 
 TracerMonitor::TracerMonitor(SecurityConfig config,
                              std::vector<std::string> allowed_exes)
-    : config_(config), allowed_exes_(std::move(allowed_exes)) {
+    : config_(std::move(config)), allowed_exes_(std::move(allowed_exes)) {
   if (config_.deny_attach) {
     if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0) {
       ihs::log::info("[security] deny_attach: the process is not dumpable");
@@ -239,11 +153,11 @@ TracerMonitor::TracerMonitor(SecurityConfig config,
                       std::strerror(errno));
     }
   }
-  if (config_.tracer_policy == TracerPolicy::kOff) {
+  if (config_.tracer_policy == Policy::kOff) {
     return;
   }
   ihs::log::info("[security] tracer check: policy {}, interval {} ms",
-                 TracerPolicyName(config_.tracer_policy),
+                 PolicyName(config_.tracer_policy),
                  config_.tracer_check_interval_ms);
   (void)CheckNow();
   if (config_.tracer_check_interval_ms > 0) {
@@ -269,7 +183,7 @@ bool TracerMonitor::IsAllowed(const Tracer& tracer) const {
 }
 
 bool TracerMonitor::CheckNow() const {
-  if (config_.tracer_policy == TracerPolicy::kOff) {
+  if (config_.tracer_policy == Policy::kOff) {
     return false;
   }
   const auto tracer = CurrentTracer();
@@ -278,24 +192,9 @@ bool TracerMonitor::CheckNow() const {
   }
   const std::string comm = tracer->comm.empty() ? "?" : tracer->comm;
   const std::string exe = tracer->exe.empty() ? "?" : tracer->exe;
-  switch (config_.tracer_policy) {
-    case TracerPolicy::kOff:
-      return false;
-    case TracerPolicy::kLog:
-      ihs::log::error("[security] traced by pid {} ({}, {})", tracer->pid, comm,
-                      exe);
-      return true;
-    case TracerPolicy::kExit:
-      // critical flushes the log before we go.
-      ihs::log::critical("[security] traced by pid {} ({}, {}); exiting",
-                         tracer->pid, comm, exe);
-      std::_Exit(EXIT_FAILURE);
-    case TracerPolicy::kAbort:
-      ihs::log::critical("[security] traced by pid {} ({}, {}); aborting",
-                         tracer->pid, comm, exe);
-      std::abort();
-  }
-  return true;
+  return Enforce(config_.tracer_policy,
+                 {"traced by pid " + std::to_string(tracer->pid) + " (" + comm +
+                  ", " + exe + ")"});
 }
 
 void TracerMonitor::Run() {
@@ -307,7 +206,7 @@ void TracerMonitor::Run() {
   std::unique_lock lock(mutex_);
   while (!cv_.wait_for(lock, interval, [this] { return stop_; })) {
     lock.unlock();
-    if (config_.tracer_policy == TracerPolicy::kLog && reported) {
+    if (config_.tracer_policy == Policy::kLog && reported) {
       reported = CurrentTracer().has_value();
     } else {
       reported = CheckNow();
