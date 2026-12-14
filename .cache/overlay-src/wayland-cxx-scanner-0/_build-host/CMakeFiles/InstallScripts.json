@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/joel/ihs-1023/.cache/overlay-src/wayland-cxx-scanner-0/_build-host/cmake_install.cmake",
+		"/home/joel/ihs-1023/.cache/overlay-src/wayland-cxx-scanner-0/_build-host/src/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

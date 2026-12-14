@@ -16,8 +16,12 @@
 
 #include "security/security_config.h"
 
+#include <sys/stat.h>
+
 #include <cstdlib>
 #include <filesystem>
+
+#include <config/common.h>
 
 #define TOML_EXCEPTIONS 0
 #include <tomlplusplus/toml.hpp>
@@ -34,21 +38,34 @@ namespace {
 constexpr int64_t kMinIntervalMs = 100;
 constexpr int64_t kMaxIntervalMs = 3600 * 1000;
 
-// Reads a policy key; a bad value is logged and leaves @p out as it was.
+// Reads a policy key.  A bad value, or one weaker than @p floor, is logged
+// and leaves @p out at the floor.
 void ReadPolicy(const toml::table& security,
                 const std::string_view key,
+                const Policy floor,
                 Policy& out) {
   const auto* text = security.get_as<std::string>(key);
   if (text == nullptr) {
     return;
   }
-  if (const auto parsed = ParsePolicy(text->get())) {
-    out = *parsed;
-  } else {
+  const auto parsed = ParsePolicy(text->get());
+  if (!parsed) {
     ihs::log::error(
-        "[security] {} '{}' is not one of off, log, exit, abort; leaving it {}",
+        "[security] {} '{}' is not one of off, log, exit, abort; keeping {}",
         key, text->get(), PolicyName(out));
+    return;
   }
+  if (Stricter(*parsed, floor) != *parsed) {
+    ihs::log::warn("[security] {} '{}' is below this build's floor; keeping {}",
+                   key, text->get(), PolicyName(floor));
+    return;
+  }
+  out = *parsed;
+}
+
+bool IsRootOnlyPath(const std::string& path) {
+  struct stat st{};
+  return stat(path.c_str(), &st) == 0 && IsRootOnly(st.st_uid, st.st_mode);
 }
 
 }  // namespace
@@ -83,6 +100,34 @@ const char* PolicyName(const Policy policy) {
   return "?";
 }
 
+Policy Stricter(const Policy a, const Policy b) {
+  return static_cast<int>(a) >= static_cast<int>(b) ? a : b;
+}
+
+SecurityConfig BuildFloor() {
+  SecurityConfig floor;
+#if BUILD_SECURITY_HARDENING
+  floor.tracer_policy =
+      ParsePolicy(kSecurityTracerPolicyFloor).value_or(Policy::kOff);
+  floor.preload_policy =
+      ParsePolicy(kSecurityPreloadPolicyFloor).value_or(Policy::kOff);
+  floor.tracer_check_interval_ms = kSecurityTracerIntervalFloorMs;
+#endif
+  floor.deny_attach = SECURITY_DENY_ATTACH != 0;
+  return floor;
+}
+
+bool IsRootOnly(const uid_t uid, const mode_t mode) {
+  return uid == 0 && (mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+
+bool IsTrustedConfigFile(const std::string& path) {
+  std::error_code ec;
+  const auto file = std::filesystem::canonical(path, ec);
+  return !ec && IsRootOnlyPath(file.string()) &&
+         IsRootOnlyPath(file.parent_path().string());
+}
+
 bool Enforce(const Policy policy, const std::vector<std::string>& findings) {
   if (findings.empty() || policy == Policy::kOff) {
     return false;
@@ -105,8 +150,11 @@ bool Enforce(const Policy policy, const std::vector<std::string>& findings) {
   std::abort();
 }
 
-SecurityConfig LoadSecurityConfig(const std::string& config_path) {
-  SecurityConfig config;
+SecurityConfig LoadSecurityConfig(const std::string& config_path,
+                                  const SecurityConfig& floor,
+                                  const FileTrust trusted) {
+  // Start from the floor, so every way out below keeps it.
+  SecurityConfig config = floor;
   if (config_path.empty()) {
     return config;
   }
@@ -116,8 +164,8 @@ SecurityConfig LoadSecurityConfig(const std::string& config_path) {
   }
   auto result = toml::parse_file(config_path);
   if (!result) {
-    ihs::log::error("[security] {}: {}", config_path,
-                    result.error().description());
+    ihs::log::error("[security] {}: {}; keeping this build's floor",
+                    config_path, result.error().description());
     return config;
   }
   const auto* security = result.table().get_as<toml::table>("security");
@@ -125,33 +173,60 @@ SecurityConfig LoadSecurityConfig(const std::string& config_path) {
     return config;
   }
 
-  ReadPolicy(*security, "tracer_policy", config.tracer_policy);
+  ReadPolicy(*security, "tracer_policy", floor.tracer_policy,
+             config.tracer_policy);
   if (const auto* interval =
           security->get_as<int64_t>("tracer_check_interval_ms")) {
     const int64_t ms = interval->get();
-    if (ms == 0 || (ms >= kMinIntervalMs && ms <= kMaxIntervalMs)) {
-      config.tracer_check_interval_ms = static_cast<uint32_t>(ms);
-    } else {
+    const int64_t floor_ms = floor.tracer_check_interval_ms;
+    if (ms != 0 && (ms < kMinIntervalMs || ms > kMaxIntervalMs)) {
       ihs::log::error(
           "[security] tracer_check_interval_ms {} is outside 0 or {}..{}; "
-          "checking at startup only",
-          ms, kMinIntervalMs, kMaxIntervalMs);
+          "keeping {}",
+          ms, kMinIntervalMs, kMaxIntervalMs, floor_ms);
+    } else if (floor_ms != 0 && (ms == 0 || ms > floor_ms)) {
+      ihs::log::warn(
+          "[security] tracer_check_interval_ms {} is longer than this build's "
+          "floor; keeping {}",
+          ms, floor_ms);
+    } else {
+      config.tracer_check_interval_ms = static_cast<uint32_t>(ms);
     }
   }
   if (const auto* deny = security->get_as<bool>("deny_attach")) {
-    config.deny_attach = deny->get();
+    if (!deny->get() && floor.deny_attach) {
+      ihs::log::warn(
+          "[security] deny_attach false is below this build's floor; keeping "
+          "true");
+    }
+    config.deny_attach = deny->get() || floor.deny_attach;
   }
-  ReadPolicy(*security, "preload_policy", config.preload_policy);
+  ReadPolicy(*security, "preload_policy", floor.preload_policy,
+             config.preload_policy);
   if (const auto* dirs =
           security->get_as<toml::array>("preload_trusted_dirs")) {
-    for (const auto& dir : *dirs) {
-      const auto path = dir.value<std::string>();
-      if (path && !path->empty() && path->front() == '/') {
-        config.preload_trusted_dirs.push_back(*path);
-      } else {
-        ihs::log::error(
-            "[security] preload_trusted_dirs: skipping an entry that is not "
-            "an absolute path");
+    if (!trusted(config_path)) {
+      ihs::log::warn(
+          "[security] preload_trusted_dirs ignored: {} or its directory is "
+          "not owned by root, or others can write it",
+          config_path);
+    } else {
+      for (const auto& dir : *dirs) {
+        const auto path = dir.value<std::string>();
+        std::error_code dir_ec;
+        const auto resolved = path && !path->empty() && path->front() == '/'
+                                  ? std::filesystem::canonical(*path, dir_ec)
+                                  : std::filesystem::path();
+        if (resolved.empty() || dir_ec || resolved == "/" ||
+            !IsRootOnlyPath(resolved.string())) {
+          ihs::log::error(
+              "[security] preload_trusted_dirs: skipping '{}': it must be an "
+              "existing absolute directory other than /, owned by root and "
+              "not writable by others",
+              path.value_or(""));
+          continue;
+        }
+        config.preload_trusted_dirs.push_back(resolved.string());
       }
     }
   }

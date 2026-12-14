@@ -167,6 +167,7 @@ add_subdirectory(utils-test)
 add_subdirectory(cache_dir-test)
 if (BUILD_SECURITY_HARDENING)
     add_subdirectory(preload_check-test)
+    add_subdirectory(security_config-test)
     add_subdirectory(tracer_check-test)
 endif ()
 # VkImage external textures (flutter/flutter#188855); no GPU needed.

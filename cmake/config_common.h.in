@@ -116,6 +116,14 @@ static constexpr char kCrashpadBinaryPath[] = "@CRASHPAD_RUNTIME_PATH@";
 #cmakedefine01 BUILD_SYSTEMD_WATCHDOG
 
 #cmakedefine01 BUILD_SECURITY_HARDENING
+#if BUILD_SECURITY_HARDENING
+// The least the [security] table may ask for (see cmake/options.cmake).
+static constexpr char kSecurityTracerPolicyFloor[] = "@SECURITY_TRACER_POLICY@";
+static constexpr char kSecurityPreloadPolicyFloor[] = "@SECURITY_PRELOAD_POLICY@";
+static constexpr unsigned kSecurityTracerIntervalFloorMs =
+    @SECURITY_TRACER_CHECK_INTERVAL_MS@;
+#endif
+#cmakedefine01 SECURITY_DENY_ATTACH
 
 #cmakedefine01 BUILD_ACCESSIBILITY
 

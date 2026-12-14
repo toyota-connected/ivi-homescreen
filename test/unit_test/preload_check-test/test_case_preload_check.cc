@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -36,7 +35,6 @@ using ihs::security::CheckPreloads;
 using ihs::security::CurrentPreloadState;
 using ihs::security::FindPreloads;
 using ihs::security::IsSafeDir;
-using ihs::security::LoadSecurityConfig;
 using ihs::security::NamesAPreload;
 using ihs::security::Policy;
 using ihs::security::PreloadState;
@@ -206,21 +204,6 @@ TEST(PreloadCheck, SeesALibraryOpenedFromAnUntrustedDir) {
   EXPECT_TRUE(Contains(findings, "untrusted directory: " + probe))
       << ::testing::PrintToString(findings);
   dlclose(handle);
-}
-
-TEST(PreloadCheck, LoadsItsKeys) {
-  const auto path = fs::path(testing::TempDir()) /
-                    ("preload-" + std::to_string(getpid()) + ".toml");
-  std::ofstream(path) << R"([security]
-preload_policy = "abort"
-preload_trusted_dirs = ["/opt/vendor/lib", "relative/lib", "", "/app/lib"]
-)";
-  const auto config = LoadSecurityConfig(path.string());
-  fs::remove(path);
-  EXPECT_EQ(config.preload_policy, Policy::kAbort);
-  // Only absolute paths are kept.
-  EXPECT_EQ(config.preload_trusted_dirs,
-            (std::vector<std::string>{"/opt/vendor/lib", "/app/lib"}));
 }
 
 TEST(PreloadCheck, OffDoesNotLook) {

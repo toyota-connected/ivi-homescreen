@@ -1,8 +1,25 @@
 # Security Hardening
 
-Optional tripwires that notice when someone is inspecting or tampering with the shell. Build with `BUILD_SECURITY_HARDENING=ON`; each check is then set in the process-level `[security]` table and is off until it is set.
+Optional tripwires that notice when someone is inspecting or tampering with the shell. Build with `BUILD_SECURITY_HARDENING=ON`; each check is then off unless the build sets a floor for it (see below) or the process-level `[security]` table turns it on.
 
 These are tripwires, not protection. Root can bypass every one of them. What actually stops an attack is the platform image: Yama `ptrace_scope`, LSM policy, a read-only rootfs and a hardened service unit. The checks make the casual case visible and let a product decide what to do about it.
+
+## The build floor and the config file
+
+The `[security]` table lives in a file, and whoever can write that file could turn the checks off. So a product sets a floor at build time, and the table can only make a check stricter:
+
+| CMake cache option | Default | Floor for |
+|---|---|---|
+| `SECURITY_TRACER_POLICY` | `off` | `tracer_policy` |
+| `SECURITY_PRELOAD_POLICY` | `off` | `preload_policy` |
+| `SECURITY_TRACER_CHECK_INTERVAL_MS` | `0` (no limit) | `tracer_check_interval_ms`: a config may only shorten it |
+| `SECURITY_DENY_ATTACH` | `OFF` | `deny_attach`: a config may only turn it on |
+
+A value below the floor is logged and the floor is kept. A missing `[security]` table, a bad value or a type error keeps the floor too, so the checks fail closed. A config.toml that does not parse stops the shell before any of this.
+
+`preload_trusted_dirs` widens what the preload check accepts, so it is read only from a config file that root owns and neither group nor others can write, in a directory with the same properties. Each entry must be an existing root-owned directory that others cannot write, and not `/`. A developer's own config in their home directory therefore cannot widen it.
+
+The config file is still part of the trusted base: a product should install it root-owned and read-only, and keep the bundle the same way. Whoever can write the bundle can replace `libapp.so` or the engine, which no check here can see.
 
 ## Tracer detection (#1022)
 

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -37,6 +39,8 @@ enum class Policy {
 // "off", "log", "exit" or "abort"; nullopt for anything else.
 std::optional<Policy> ParsePolicy(std::string_view text);
 const char* PolicyName(Policy policy);
+// The stricter of two policies (off < log < exit < abort).
+Policy Stricter(Policy a, Policy b);
 
 // Applies @p policy to what a check found, one line per finding.  Returns
 // whether anything was found; kExit and kAbort do not return when it was.
@@ -58,8 +62,30 @@ struct SecurityConfig {
   std::vector<std::string> preload_trusted_dirs;
 };
 
-// Reads [security] from @p config_path.  A missing file, table or key keeps
-// the default; a bad value is logged and keeps the default.
-SecurityConfig LoadSecurityConfig(const std::string& config_path);
+// The least the [security] table may ask for, set at build time
+// (SECURITY_TRACER_POLICY, SECURITY_PRELOAD_POLICY,
+// SECURITY_TRACER_CHECK_INTERVAL_MS, SECURITY_DENY_ATTACH).
+SecurityConfig BuildFloor();
+
+// Whether an owner and mode belong to a file only root can change: owned by
+// root, and neither group nor others can write it.
+bool IsRootOnly(uid_t uid, mode_t mode);
+
+// Whether @p path and the directory holding it are both root-only, so the
+// file can be trusted to widen what the checks accept.
+bool IsTrustedConfigFile(const std::string& path);
+
+using FileTrust = bool (*)(const std::string& path);
+
+// Reads [security] from @p config_path on top of @p floor.  The table can
+// make a check stricter than the floor but never weaker; a missing file,
+// table or key, a parse error or a bad value leaves the floor.
+//
+// preload_trusted_dirs widens what the preload check accepts, so it is read
+// only when @p trusted says the file is root-only, and each entry must itself
+// be a root-only directory other than "/".
+SecurityConfig LoadSecurityConfig(const std::string& config_path,
+                                  const SecurityConfig& floor = BuildFloor(),
+                                  FileTrust trusted = IsTrustedConfigFile);
 
 }  // namespace ihs::security
