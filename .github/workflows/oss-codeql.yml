@@ -104,6 +104,7 @@ jobs:
           -D BUILD_BACKEND_HEADLESS_VULKAN=ON \
           -D BUILD_COMPOSITOR=ON \
           -D BUILD_WATCHDOG=ON \
+          -D BUILD_SECURITY_HARDENING=ON \
           -D BUILD_ACCESSIBILITY=ON
 
     - name: Build Release Packages

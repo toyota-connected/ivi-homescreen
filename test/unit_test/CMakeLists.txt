@@ -165,6 +165,9 @@ endif ()
 #add_subdirectory(template-test-case)
 add_subdirectory(utils-test)
 add_subdirectory(cache_dir-test)
+if (BUILD_SECURITY_HARDENING)
+    add_subdirectory(tracer_check-test)
+endif ()
 # VkImage external textures (flutter/flutter#188855); no GPU needed.
 add_subdirectory(vk_external_texture-test)
 # Texture make/clear span accounting and the shutdown drain; no GPU needed.

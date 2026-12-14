@@ -551,6 +551,10 @@ if (BUILD_CRASH_HANDLER)
     target_sources(${PROJECT_NAME} PRIVATE crash_handler/crash_handler.cc)
 endif ()
 
+if (BUILD_SECURITY_HARDENING)
+    target_sources(${PROJECT_NAME} PRIVATE security/tracer_check.cc)
+endif ()
+
 # OSGi multi-bundle framework. Strictly additive: nothing here is compiled
 # unless ENABLE_OSGI=ON. The Dart DL symbol table lives in the dart_api_dl
 # target (third_party/CMakeLists.txt), which also carries its include dir.

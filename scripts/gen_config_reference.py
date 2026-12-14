@@ -4,6 +4,7 @@
 # The KEY LIST is extracted from the parser itself:
 #   * shell/configuration/configuration.cc  — at_path("…").is_…()  (global + view)
 #   * shell/crash_handler.cc                — ->get("…")           ([sentry])
+#   * shell/security/tracer_check.cc        — get_as<T>("…")       ([security])
 #   * shell/osgi/osgi_config.cc             — at_path("…")/ReadBoundedInt (osgi)
 # Human-curated metadata (default / valid values / applies-to / description)
 # lives in META below. Every parsed key MUST have a META entry, or this script
@@ -33,6 +34,8 @@ CRASH = ROOT / "shell/crash_handler/crash_handler.cc"
 # text, and the reference documents build-gated tables (leased DRM, AGL) already.
 # The applies-to column is what says a key needs the option.
 OSGI = ROOT / "shell/osgi/osgi_config.cc"
+# Only compiled with BUILD_SECURITY_HARDENING; scraped unconditionally, as OSGI.
+SECURITY = ROOT / "shell/security/tracer_check.cc"
 REFTOML = ROOT / "docs/config-examples/reference.toml"
 # The CLI + config-reference tables live with the configuration subsystem docs.
 README = ROOT / "shell/configuration/README.md"
@@ -70,6 +73,10 @@ META = {
     "sentry.env": ("(built-in)", "string", "all", "Sentry environment."),
     "sentry.tags": ("{}", "table<string,string>", "all", "Extra Sentry tags."),
     "sentry.attachments": ("[]", "array<path>", "all", "Files attached to crash reports."),
+    # [security] — process-level; needs BUILD_SECURITY_HARDENING=ON
+    "security.tracer_policy": ("off", "off|log|exit|abort", "security", "What to do when a ptrace tracer (strace, gdb) is attached: nothing, log it, exit, or abort."),
+    "security.tracer_check_interval_ms": ("0", "0 or 100..3600000", "security", "How often to check for a tracer after startup; 0 checks at startup only."),
+    "security.deny_attach": ("false", "true|false", "security", "Make the process not dumpable so a non-root user cannot attach; also stops core dumps. Ignored while the crash handler is active."),
     # [[view]] — geometry / Flutter
     "bundle": ("(from -b)", "path", "--config", "Per-view bundle directory; required in a --config master file, implicit from -b otherwise."),
     "output_index": ("0", "int", "all", "wl_output index to place the view on."),
@@ -159,7 +166,7 @@ META = {
 }
 
 TABLE_ORDER = [
-    "[global]", "[sentry]", "[[view]]", "[view.args]", "[view.shell]",
+    "[global]", "[sentry]", "[security]", "[[view]]", "[view.args]", "[view.shell]",
     "[view.shell.window]", "[view.shell.window.activation_area]",
     "[view.backend]", "[view.backend.drm]", "[view.backend.lease]",
     "[view.output]", "[view.engine]", "[view.hud]",
@@ -172,6 +179,8 @@ def classify(key):
         return "[global]", key.split(".", 1)[1]
     if key.startswith("sentry."):
         return "[sentry]", key.split(".", 1)[1]
+    if key.startswith("security."):
+        return "[security]", key.split(".", 1)[1]
     if key == "bundle":
         return "[[view]]", "bundle"
     if key.startswith("args."):
@@ -244,6 +253,28 @@ def extract():
     for key, tok in re.findall(r't\["([a-z_]+)"\]\.(is_\w+)\(\)', body):
         keys.setdefault("output." + key, TYPE.get(tok, tok))
     keys.update(extract_osgi())
+    keys.update(extract_security())
+    return keys
+
+
+def extract_security():
+    # [security]: read with get_as<T>("key") off the table, after the table
+    # itself is fetched as get_as<toml::table>("security").  The template
+    # argument gives the type.
+    text = SECURITY.read_text()
+    start = text.find('get_as<toml::table>("security")')
+    if start < 0:
+        sys.exit(
+            f"error: [security] table read not found in {SECURITY}; "
+            f"update the scraper in {Path(__file__).name}"
+        )
+    types = {"std::string": "string", "int64_t": "int", "bool": "bool",
+             "double": "float"}
+    keys = {}
+    for t, key in re.findall(r'get_as<([\w:]+)>\(\s*"([^"]+)"\)', text[start:]):
+        if t == "toml::table":
+            continue
+        keys.setdefault("security." + key, types.get(t, t))
     return keys
 
 
