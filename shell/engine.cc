@@ -938,6 +938,10 @@ ihs::CacheDir Engine::GetCacheDir(const size_t index) {
   // rootfs killed the process in std::terminate with nothing logged (#650).
   auto dir = ihs::ResolveCacheDir(Utils::GetConfigHomePath(), {},
                                   "Engine " + std::to_string(index));
+  if (ihs::EngineCacheDisabled()) {
+    // The cache tamper check (#1024) asked for no persistent cache.
+    dir.state = ihs::CacheDirState::kUnusable;
+  }
   IHS_DEBUG("({}) PersistentCachePath: {} ({})", index, dir.path.string(),
             dir.state == ihs::CacheDirState::kWritable   ? "writable"
             : dir.state == ihs::CacheDirState::kReadOnly ? "read-only"

@@ -25,7 +25,7 @@
 #include <vector>
 
 // The process-level [security] table and what a check does when it fires.
-// Shared by the hardening checks (#1022, #1023); compiled only with
+// Shared by the hardening checks (#1022, #1023, #1024); compiled only with
 // BUILD_SECURITY_HARDENING.
 namespace ihs::security {
 
@@ -41,6 +41,23 @@ std::optional<Policy> ParsePolicy(std::string_view text);
 const char* PolicyName(Policy policy);
 // The stricter of two policies (off < log < exit < abort).
 Policy Stricter(Policy a, Policy b);
+
+// What the cache check (#1024) does when the engine's persistent cache was
+// changed between runs or cannot be verified.  Ordered from weakest to
+// strictest.
+enum class CachePolicy {
+  kOff,      // do not check
+  kLog,      // log what was found and use the cache anyway
+  kPurge,    // log, delete the cache and start cold
+  kDisable,  // log, and run with no persistent cache
+  kExit,     // log, then exit with EXIT_FAILURE at once
+  kAbort,    // log, then abort()
+};
+
+// "off", "log", "purge", "disable", "exit" or "abort"; nullopt otherwise.
+std::optional<CachePolicy> ParseCachePolicy(std::string_view text);
+const char* CachePolicyName(CachePolicy policy);
+CachePolicy Stricter(CachePolicy a, CachePolicy b);
 
 // Applies @p policy to what a check found, one line per finding.  Returns
 // whether anything was found; kExit and kAbort do not return when it was.
@@ -60,10 +77,13 @@ struct SecurityConfig {
   // Directories a loaded library may come from, on top of the system library
   // directories, the executable's directory and each bundle's lib directory.
   std::vector<std::string> preload_trusted_dirs;
+
+  // #1024: the engine's persistent cache changed between runs.
+  CachePolicy cache_policy = CachePolicy::kOff;
 };
 
 // The least the [security] table may ask for, set at build time
-// (SECURITY_TRACER_POLICY, SECURITY_PRELOAD_POLICY,
+// (SECURITY_TRACER_POLICY, SECURITY_PRELOAD_POLICY, SECURITY_CACHE_POLICY,
 // SECURITY_TRACER_CHECK_INTERVAL_MS, SECURITY_DENY_ATTACH).
 SecurityConfig BuildFloor();
 

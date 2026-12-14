@@ -1,0 +1,372 @@
+/*
+ * Copyright 2026 Toyota Connected North America
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "security/cache_check.h"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "cache_dir.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using ihs::CacheDir;
+using ihs::CacheDirState;
+using ihs::security::CacheGuard;
+using ihs::security::CachePolicy;
+using ihs::security::CacheScan;
+using ihs::security::CacheTree;
+using ihs::security::CompareToManifest;
+using ihs::security::FormatManifest;
+using ihs::security::kCacheLock;
+using ihs::security::kCacheManifest;
+using ihs::security::kEngineCacheDir;
+using ihs::security::ParseManifest;
+using ihs::security::PurgeCacheDir;
+using ihs::security::ScanCacheDir;
+using ihs::security::SecurityConfig;
+
+bool Contains(const std::vector<std::string>& findings,
+              const std::string& text) {
+  return std::any_of(findings.begin(), findings.end(),
+                     [&text](const std::string& finding) {
+                       return finding.find(text) != std::string::npos;
+                     });
+}
+
+void Write(const fs::path& path, const std::string& text) {
+  std::ofstream(path, std::ios::binary) << text;
+}
+
+// A cache root of our own with an engine directory holding two files, the
+// way the engine lays it out.
+class CacheCheck : public testing::Test {
+ protected:
+  void SetUp() override {
+    root_ = fs::path(testing::TempDir()) /
+            ("cache_check." + std::to_string(getpid()) + "." +
+             testing::UnitTest::GetInstance()->current_test_info()->name());
+    fs::remove_all(root_);
+    engine_ = root_ / kEngineCacheDir;
+    fs::create_directories(engine_ / "v1/skia");
+    fs::permissions(root_, fs::perms::owner_all);
+    fs::permissions(engine_, fs::perms::owner_all);
+    EngineWrites("binary");
+    Write(engine_ / "v1/skia/other", "more");
+  }
+  void TearDown() override {
+    std::error_code ec;
+    fs::permissions(engine_, fs::perms::owner_all, ec);
+    fs::remove_all(root_, ec);
+  }
+
+  [[nodiscard]] CacheDir Root(
+      const CacheDirState state = CacheDirState::kWritable) const {
+    return CacheDir{root_, state};
+  }
+  static SecurityConfig With(const CachePolicy policy) {
+    SecurityConfig config;
+    config.cache_policy = policy;
+    return config;
+  }
+  // One clean run: check at startup, the engine writing @p text if given,
+  // record at shutdown.
+  void CleanRun(const std::string& text = {},
+                const CachePolicy policy = CachePolicy::kPurge) const {
+    CacheGuard guard(With(policy), Root());
+    if (!text.empty()) {
+      EngineWrites(text);
+    }
+    guard.RecordCleanShutdown();
+  }
+  // The engine writing its program cache, recreating its directories after a
+  // purge.
+  void EngineWrites(const std::string& text) const {
+    fs::create_directories(engine_ / "v1/skia");
+    Write(engine_ / "v1/skia/program", text);
+  }
+  [[nodiscard]] CacheScan Scan() const {
+    return ScanCacheDir(engine_, geteuid(), false);
+  }
+
+  fs::path root_;
+  fs::path engine_;
+};
+
+TEST_F(CacheCheck, ManifestRoundTrips) {
+  const auto scan = Scan();
+  EXPECT_TRUE(scan.findings.empty()) << testing::PrintToString(scan.findings);
+  // ".", v1, v1/skia and the two files.
+  EXPECT_EQ(scan.tree.size(), 5u);
+  const auto parsed = ParseManifest(FormatManifest(scan.tree));
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(*parsed, scan.tree);
+  EXPECT_TRUE(CompareToManifest(*parsed, scan.tree).empty());
+}
+
+TEST_F(CacheCheck, RejectsAManifestItDidNotWrite) {
+  EXPECT_FALSE(ParseManifest("").has_value());
+  EXPECT_FALSE(ParseManifest("something else\n").has_value());
+  EXPECT_FALSE(ParseManifest("ihs-cache-manifest 1\nf 1 2\n").has_value());
+  EXPECT_FALSE(
+      ParseManifest("ihs-cache-manifest 1\nx 1 2 3 644 0 path\n").has_value());
+  // The same path twice.
+  EXPECT_FALSE(ParseManifest("ihs-cache-manifest 1\nf 1 2 3 644 0 a\n"
+                             "f 1 2 3 644 0 a\n")
+                   .has_value());
+}
+
+TEST_F(CacheCheck, FlagsChangedAddedAndRemovedFiles) {
+  const auto before = Scan().tree;
+  // Rewritten with the same size: only ctime (and perhaps the inode) moves.
+  EngineWrites("BINARY");
+  Write(engine_ / "v1/skia/new", "x");
+  fs::remove(engine_ / "v1/skia/other");
+  const auto findings = CompareToManifest(before, Scan().tree);
+  EXPECT_TRUE(Contains(findings, "changed since the last clean shutdown"));
+  EXPECT_TRUE(Contains(findings, "ctime): v1/skia/program"));
+  EXPECT_TRUE(
+      Contains(findings, "added since the last clean shutdown: v1/skia/new"));
+  EXPECT_TRUE(Contains(findings,
+                       "removed since the last clean shutdown: v1/skia/other"));
+  EXPECT_EQ(findings.size(), 3u) << testing::PrintToString(findings);
+}
+
+TEST_F(CacheCheck, LeavesItsOwnFilesOutOfTheWalk) {
+  Write(engine_ / kCacheLock, "");
+  Write(engine_ / kCacheManifest, "");
+  const auto tree = Scan().tree;
+  EXPECT_EQ(tree.count(kCacheLock), 0u);
+  EXPECT_EQ(tree.count(kCacheManifest), 0u);
+}
+
+TEST_F(CacheCheck, RejectsASymlinkedOrGroupWritableCache) {
+  // The engine directory itself as a link.
+  const auto real = root_ / "real";
+  fs::rename(engine_, real);
+  fs::create_directory_symlink(real, engine_);
+  EXPECT_TRUE(Contains(Scan().findings, "symbolic link"));
+  fs::remove(engine_);
+  fs::rename(real, engine_);
+
+  // A link inside it.
+  fs::create_symlink("/etc/passwd", engine_ / "v1/skia/link");
+  EXPECT_TRUE(Contains(Scan().findings, "symbolic link: v1/skia/link"));
+  fs::remove(engine_ / "v1/skia/link");
+
+  // Group-writable, and reachable by the group.
+  fs::permissions(engine_, fs::perms::owner_all | fs::perms::group_all);
+  EXPECT_TRUE(Contains(Scan().findings, "others can write: ."));
+}
+
+TEST_F(CacheCheck, IgnoresWritableEntriesOthersCannotReach) {
+  // 0700 closes off everything below it.
+  fs::permissions(engine_ / "v1/skia/program",
+                  fs::perms::owner_read | fs::perms::owner_write |
+                      fs::perms::group_write | fs::perms::others_write);
+  EXPECT_TRUE(Scan().findings.empty())
+      << testing::PrintToString(Scan().findings);
+  fs::permissions(engine_, fs::perms::owner_all | fs::perms::group_exec |
+                               fs::perms::others_exec);
+  fs::permissions(engine_ / "v1", fs::perms::owner_all | fs::perms::group_exec |
+                                      fs::perms::others_exec);
+  fs::permissions(engine_ / "v1/skia", fs::perms::owner_all |
+                                           fs::perms::group_exec |
+                                           fs::perms::others_exec);
+  EXPECT_TRUE(Contains(Scan().findings, "others can write: v1/skia/program"));
+}
+
+TEST_F(CacheCheck, ChecksTheOwner) {
+  // Nobody but root can give away a file, so check the other side: the files
+  // are not root's, and allow_root does not change that they are ours.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "files root creates are root's";
+  }
+  EXPECT_TRUE(Contains(ScanCacheDir(engine_, geteuid() + 1, false).findings,
+                       "owned by uid " + std::to_string(geteuid())));
+  EXPECT_TRUE(ScanCacheDir(engine_, geteuid(), true).findings.empty());
+}
+
+TEST_F(CacheCheck, PurgeKeepsOnlyTheLockAndClosesTheDirectory) {
+  Write(engine_ / kCacheLock, "");
+  fs::permissions(engine_, fs::perms::owner_all | fs::perms::group_all);
+  ASSERT_TRUE(PurgeCacheDir(engine_));
+  std::vector<std::string> left;
+  for (const auto& entry : fs::directory_iterator(engine_)) {
+    left.push_back(entry.path().filename().string());
+  }
+  EXPECT_EQ(left, std::vector<std::string>{kCacheLock});
+  struct stat st{};
+  ASSERT_EQ(stat(engine_.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0700u);
+}
+
+TEST_F(CacheCheck, PurgeReplacesALinkWithoutFollowingIt) {
+  const auto real = root_ / "real";
+  fs::rename(engine_, real);
+  fs::create_directory_symlink(real, engine_);
+  ASSERT_TRUE(PurgeCacheDir(engine_));
+  EXPECT_FALSE(fs::is_symlink(engine_));
+  EXPECT_TRUE(fs::is_directory(engine_));
+  // What the link pointed to is untouched.
+  EXPECT_TRUE(fs::exists(real / "v1/skia/program"));
+}
+
+TEST_F(CacheCheck, CleanRunsLeaveTheCacheAlone) {
+  CleanRun("binary");  // unverified, so purged; then the engine writes
+  EXPECT_TRUE(fs::exists(engine_ / kCacheManifest));
+  CleanRun();
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_FALSE(ihs::EngineCacheDisabled());
+}
+
+TEST_F(CacheCheck, AFirstRunOrACrashPurgesButNeverStops) {
+  // Exit is the policy, but with no record of a clean shutdown there is no
+  // evidence of tampering: purge, do not refuse to start.
+  {
+    CacheGuard guard(With(CachePolicy::kExit), Root());
+    // No RecordCleanShutdown: the run "crashed".
+  }
+  EXPECT_FALSE(fs::exists(engine_ / "v1"));
+  EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
+}
+
+TEST_F(CacheCheck, PurgePolicyPurgesATamperedCache) {
+  CleanRun("binary");
+  CleanRun();
+  EngineWrites("tamper");
+  {
+    CacheGuard guard(With(CachePolicy::kPurge), Root());
+    EXPECT_FALSE(fs::exists(engine_ / "v1"));
+    // Purged, the shell runs and records the cache it rebuilt.
+    Write(engine_ / "rebuilt", "x");
+    guard.RecordCleanShutdown();
+  }
+  const auto manifest = engine_ / kCacheManifest;
+  ASSERT_TRUE(fs::exists(manifest));
+  std::ifstream in(manifest);
+  const std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+  EXPECT_NE(text.find(" rebuilt\n"), std::string::npos) << text;
+}
+
+TEST_F(CacheCheck, LogPolicyKeepsTheCache) {
+  CleanRun("binary");
+  CleanRun({}, CachePolicy::kLog);
+  EngineWrites("tamper");
+  CacheGuard guard(With(CachePolicy::kLog), Root());
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+TEST_F(CacheCheck, ASecondShellLeavesALockedCacheAlone) {
+  CleanRun("binary");
+  CleanRun();
+  CacheGuard first(With(CachePolicy::kPurge), Root());
+  EngineWrites("written while running");
+  {
+    // log: told, and uses the cache anyway.
+    CacheGuard second(With(CachePolicy::kLog), Root());
+    second.RecordCleanShutdown();  // not its cache: records nothing
+  }
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
+  EXPECT_FALSE(ihs::EngineCacheDisabled());
+}
+
+TEST_F(CacheCheck, AReadOnlyCacheIsCheckedForWhoCanChangeIt) {
+  // Shipped in the image: no manifest, no lock, nothing written.
+  fs::permissions(engine_, fs::perms::owner_read | fs::perms::owner_exec);
+  {
+    CacheGuard guard(With(CachePolicy::kPurge), Root(CacheDirState::kReadOnly));
+    guard.RecordCleanShutdown();
+  }
+  EXPECT_FALSE(fs::exists(engine_ / kCacheLock));
+  EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_FALSE(ihs::EngineCacheDisabled());
+}
+
+TEST_F(CacheCheck, OffDoesNotTouchAnything) {
+  CacheGuard guard(With(CachePolicy::kOff), Root());
+  guard.RecordCleanShutdown();
+  EXPECT_FALSE(fs::exists(engine_ / kCacheLock));
+  EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
+}
+
+using CacheCheckDeathTest = CacheCheck;
+
+TEST_F(CacheCheckDeathTest, ExitPolicyExitsOnATamperedCache) {
+  CleanRun("binary");
+  CleanRun();
+  EngineWrites("tamper");
+  EXPECT_EXIT(CacheGuard(With(CachePolicy::kExit), Root()),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
+}
+
+TEST_F(CacheCheckDeathTest, AbortPolicyAbortsOnATamperedCache) {
+  CleanRun("binary");
+  CleanRun();
+  EngineWrites("tamper");
+  EXPECT_EXIT(CacheGuard(With(CachePolicy::kAbort), Root()),
+              testing::KilledBySignal(SIGABRT), "");
+}
+
+// The disable flag lasts for the life of the process, as it does in the
+// shell, so these look at it in a child of their own.
+
+TEST_F(CacheCheckDeathTest, ASecondShellCannotVouchForTheCache) {
+  CleanRun("binary");
+  CacheGuard first(With(CachePolicy::kPurge), Root());
+  EXPECT_EXIT(
+      {
+        {
+          CacheGuard second(With(CachePolicy::kPurge), Root());
+        }
+        std::_Exit(ihs::EngineCacheDisabled() ? 0 : 1);
+      },
+      testing::ExitedWithCode(0), "");
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+TEST_F(CacheCheckDeathTest, DisablePolicyTakesTheCacheFromTheEngine) {
+  CleanRun("binary");
+  CleanRun();
+  EngineWrites("tamper");
+  EXPECT_EXIT(
+      {
+        {
+          CacheGuard guard(With(CachePolicy::kDisable), Root());
+          // The cache was not used: nothing to record.
+          guard.RecordCleanShutdown();
+        }
+        std::_Exit(ihs::EngineCacheDisabled() ? 0 : 1);
+      },
+      testing::ExitedWithCode(0), "");
+  EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+}  // namespace

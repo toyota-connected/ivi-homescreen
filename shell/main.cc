@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -45,11 +46,14 @@
 #include "logging/logger.hpp"
 #include "logging/logging.h"
 #include "main_loop_waker.h"
+#include "utils.h"
 
 #if BUILD_CRASH_HANDLER
 #include "crash_handler/crash_handler.h"
 #endif
 #if BUILD_SECURITY_HARDENING
+#include "cache_dir.h"
+#include "security/cache_check.h"
 #include "security/preload_check.h"
 #include "security/security_config.h"
 #include "security/tracer_check.h"
@@ -312,6 +316,14 @@ int main(const int argc, char** argv) {
         security, ihs::security::CrashHandlerExes());
   }
   ihs::security::CheckPreloads(security, bundle_paths, "startup");
+  // Before any engine opens its persistent cache.  Resolved the way
+  // Engine::GetCacheDir resolves it.
+  std::optional<ihs::security::CacheGuard> cache_guard;
+  if (security.cache_policy != ihs::security::CachePolicy::kOff) {
+    cache_guard.emplace(
+        security,
+        ihs::ResolveCacheDir(Utils::GetConfigHomePath(), {}, "security"));
+  }
 #endif
 
 #if INTEGRATION_TEST_SYSTEMD_WATCHDOG
@@ -526,6 +538,13 @@ int main(const int argc, char** argv) {
     ihs::osgi::BridgeRegistry::Instance().SetLifecycleObserver(nullptr);
 #endif
   }
+
+#if BUILD_SECURITY_HARDENING
+  // Every engine has shut down and written what it will write.
+  if (cache_guard) {
+    cache_guard->RecordCleanShutdown();
+  }
+#endif
 
   // Logging is not stopped here: the bridge stops itself from the atexit
   // handler it registered when it started. Exit handlers registered after
