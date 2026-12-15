@@ -43,6 +43,7 @@ using ihs::security::CacheGuard;
 using ihs::security::CachePolicy;
 using ihs::security::CacheScan;
 using ihs::security::CacheTree;
+using ihs::security::CheckPathOwners;
 using ihs::security::CompareToManifest;
 using ihs::security::CompareToSums;
 using ihs::security::FormatManifest;
@@ -127,13 +128,17 @@ class CacheCheck : public testing::Test {
     Write(engine_ / kCacheSums, HashOf("more") + "  ./v1/skia/other\n" +
                                     HashOf("binary") + "  ./v1/skia/program\n");
   }
-  // Runs the check on the read-only cache and exits with one of the codes
+  // Runs the check and exits with one of the codes
   // below.  Neither is EXIT_FAILURE, which is how the exit policy ends.
   static constexpr int kCacheUsed = 42;
   static constexpr int kCacheNotUsed = 43;
-  [[noreturn]] void CheckReadOnlyAndExit(const CachePolicy policy) const {
-    const CacheGuard guard(With(policy), Root(CacheDirState::kReadOnly));
+  [[noreturn]] void CheckAndExit(const CachePolicy policy,
+                                 const CacheDirState state) const {
+    const CacheGuard guard(With(policy), Root(state));
     std::_Exit(ihs::EngineCacheDisabled() ? kCacheNotUsed : kCacheUsed);
+  }
+  [[noreturn]] void CheckReadOnlyAndExit(const CachePolicy policy) const {
+    CheckAndExit(policy, CacheDirState::kReadOnly);
   }
   [[nodiscard]] std::vector<std::string> CompareToShipped(
       const uint64_t max_bytes = ihs::security::kMaxHashBytes) const {
@@ -493,6 +498,81 @@ TEST_F(CacheCheckDeathTest, DisablePolicyTakesTheCacheFromTheEngine) {
       testing::ExitedWithCode(0), "");
   EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
   EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+TEST_F(CacheCheck, APathOnlyWeAndRootCanChangeIsFine) {
+  EXPECT_TRUE(CheckPathOwners(root_, geteuid()).empty());
+  EXPECT_TRUE(CheckPathOwners(root_ / "", geteuid()).empty());
+  EXPECT_TRUE(CheckPathOwners("/", geteuid()).empty());
+}
+
+TEST_F(CacheCheck, ReportsADirectoryOnThePathOthersCanWrite) {
+  fs::create_directories(root_ / "open/mine");
+  fs::permissions(root_ / "open", fs::perms::all);
+  const auto findings = CheckPathOwners(root_ / "open/mine", geteuid());
+  ASSERT_EQ(findings.size(), 1u) << testing::PrintToString(findings);
+  EXPECT_TRUE(
+      Contains(findings, "others can write " + (root_ / "open").string()));
+
+  // The root itself, and with only the group bit.
+  fs::permissions(root_ / "open", fs::perms::owner_all | fs::perms::group_all);
+  EXPECT_EQ(CheckPathOwners(root_ / "open", geteuid()).size(), 1u);
+
+  // Like /tmp: others cannot rename what is ours.
+  fs::permissions(root_ / "open", fs::perms::all | fs::perms::sticky_bit);
+  EXPECT_TRUE(CheckPathOwners(root_ / "open/mine", geteuid()).empty());
+}
+
+TEST_F(CacheCheck, ReportsADirectoryOnThePathOfAnotherUser) {
+  // To another user, everything here of ours is a stranger's.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root may own any of it";
+  }
+  EXPECT_TRUE(Contains(
+      CheckPathOwners(root_, geteuid() + 1),
+      root_.string() + " is owned by uid " + std::to_string(geteuid())));
+}
+
+TEST_F(CacheCheck, ChecksWhereALinkOnThePathLeads) {
+  fs::create_directories(root_ / "open/mine");
+  fs::create_directories(root_ / "shut");
+  // Relative, with "..", and absolute.
+  fs::create_symlink("../open", root_ / "shut/rel");
+  fs::create_symlink(root_ / "open", root_ / "abs");
+  EXPECT_TRUE(CheckPathOwners(root_ / "shut/rel/mine", geteuid()).empty());
+  EXPECT_TRUE(CheckPathOwners(root_ / "abs/mine", geteuid()).empty());
+  fs::permissions(root_ / "open", fs::perms::all);
+  EXPECT_EQ(CheckPathOwners(root_ / "shut/rel/mine", geteuid()).size(), 1u);
+  EXPECT_EQ(CheckPathOwners(root_ / "abs/mine", geteuid()).size(), 1u);
+
+  fs::create_symlink("loop", root_ / "loop");
+  EXPECT_TRUE(
+      Contains(CheckPathOwners(root_ / "loop", geteuid()), "cannot follow"));
+  EXPECT_TRUE(
+      Contains(CheckPathOwners(root_ / "absent", geteuid()), "cannot check"));
+  EXPECT_TRUE(Contains(CheckPathOwners("relative", geteuid()), "absolute"));
+}
+
+TEST_F(CacheCheckDeathTest, ACacheOthersCouldReplaceIsNotUsedOrPurged) {
+  CleanRun("binary");
+  fs::permissions(root_, fs::perms::all);
+  for (const auto state :
+       {CacheDirState::kWritable, CacheDirState::kReadOnly}) {
+    for (const auto policy : {CachePolicy::kPurge, CachePolicy::kDisable}) {
+      EXPECT_EXIT(CheckAndExit(policy, state),
+                  testing::ExitedWithCode(kCacheNotUsed), "")
+          << ihs::security::CachePolicyName(policy);
+    }
+    EXPECT_EXIT(CheckAndExit(CachePolicy::kExit, state),
+                testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(CheckAndExit(CachePolicy::kAbort, state),
+                testing::KilledBySignal(SIGABRT), "");
+  }
+  // Neither the cache nor its record was touched.
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_TRUE(fs::exists(engine_ / kCacheManifest));
+  EXPECT_EXIT(CheckAndExit(CachePolicy::kLog, CacheDirState::kWritable),
+              testing::ExitedWithCode(kCacheUsed), "");
 }
 
 TEST_F(CacheCheckDeathTest, AReadOnlyCacheWithoutARecordIsNotUsed) {
