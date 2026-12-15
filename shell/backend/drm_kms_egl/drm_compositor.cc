@@ -3635,7 +3635,8 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   // Notes left by a present that returned without committing (a skipped
   // frame, a failed commit) belong to a frame that never reached the display.
   presentation_.Discard();
-  if (paused_.load(std::memory_order_acquire)) {
+  if (paused_.load(std::memory_order_acquire) ||
+      unplugged_.load(std::memory_order_acquire)) {
     return true;
   }
   // A revoked lease takes every output it held (#1008). Acked the same way:

@@ -234,12 +234,13 @@ void App::WireReactor([[maybe_unused]] IDisplay& display) {
                                       const homescreen::OutputInfo& output) {
       ihs::log::info("[App] output '{}' on {} {}", output.name, device,
                      EventName(event));
-      if (event == homescreen::OutputEvent::kRemoved) {
-        return;
-      }
       for (const auto& view : m_views) {
         if (view && view->GetIDisplay() == d) {
-          view->OnAdditionalOutputChanged(output.name, device);
+          if (event == homescreen::OutputEvent::kRemoved) {
+            view->OnAdditionalOutputRemoved(output.name, device);
+          } else {
+            view->OnAdditionalOutputChanged(output.name, device);
+          }
         }
       }
     });
@@ -611,7 +612,10 @@ void App::OnDisplayOutputsChanged(IDisplay* display,
     // is bound to, so the transition below reads kNone for it; its mode is
     // the backend's to re-pick (#856). Back after an unplug counts too: it
     // may return at a different mode.
-    if (event != homescreen::OutputEvent::kRemoved) {
+    // Gone, it stops being presented to until it is back (#1009).
+    if (event == homescreen::OutputEvent::kRemoved) {
+      view->OnAdditionalOutputRemoved(output_name);
+    } else {
       view->OnAdditionalOutputChanged(output_name);
     }
     const std::optional<homescreen::OutputRef> current = view->BoundOutputRef();

@@ -1814,6 +1814,32 @@ TEST_P(DrmBackendVkmsDual, PauseAndResumeReachTheSecondary) {
   EXPECT_FALSE(secondary_->paused());
 }
 
+// #1009: a gone secondary drops its frames, through a session resume too,
+// until it is back.
+TEST_P(DrmBackendVkmsDual, AGoneSecondaryIsParkedUntilItIsBack) {
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(card_.connectors[0], ""));
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(card_.connectors[1],
+                                                   "/dev/dri/card99"));
+  EXPECT_EQ(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""),
+            std::optional<int64_t>(1));
+  EXPECT_TRUE(secondary_->unplugged());
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""));
+
+  backend_->OnSessionPaused();
+  backend_->OnSessionResumed(display_->SharedDevice()->fd());
+  EXPECT_TRUE(secondary_->unplugged()) << "a resume does not bring it back";
+  EXPECT_FALSE(secondary_->paused());
+
+  const auto back =
+      backend_->OnAdditionalOutputReturned(card_.connectors[1], "");
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->view_id, 1);
+  EXPECT_EQ(back->width, render_w_);
+  EXPECT_EQ(back->height, render_h_);
+  EXPECT_FALSE(secondary_->unplugged());
+  EXPECT_FALSE(backend_->OnAdditionalOutputReturned(card_.connectors[1], ""));
+}
+
 // A reconfigure naming a connector that is not an additional output, or one
 // whose mode did not move, changes nothing.
 TEST_P(DrmBackendVkmsDual, AReconfigureWithNothingToAdoptIsIgnored) {
@@ -2113,6 +2139,28 @@ TEST_F(DrmBackendVkmsCrossCard, AResumeReachesOnlyTheOutputsOnItsCard) {
   EXPECT_TRUE(other->paused()) << "this card's resume reached another card's";
 }
 
+// Gone and back on another card, matched by card as a reconfigure is (#1009).
+TEST_F(DrmBackendVkmsCrossCard, AGoneOutputIsMatchedByCard) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  DrmCompositor* other = backend_->CompositorForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(other_.connector, ""));
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputRemoved(other_.connector, card_.path));
+  EXPECT_FALSE(other->unplugged());
+  EXPECT_EQ(backend_->OnAdditionalOutputRemoved(other_.connector, other_.path),
+            std::optional<int64_t>(1));
+  EXPECT_TRUE(other->unplugged());
+  EXPECT_FALSE(backend_->OnAdditionalOutputReturned(other_.connector, ""));
+  const auto back =
+      backend_->OnAdditionalOutputReturned(other_.connector, other_.path);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->view_id, 1);
+  EXPECT_EQ(back->width, other_.mode_w);
+  EXPECT_EQ(back->height, other_.mode_h);
+  EXPECT_FALSE(other->unplugged());
+}
+
 TEST(DrmBackendVkmsDualRefusal, AnAngleThatIsNotAQuarterTurnIsRefused) {
   const VkmsDualCard card = FindVkmsDual();
   if (card.path.empty()) {
@@ -2351,6 +2399,21 @@ TEST_P(DrmBackendVkmsDual, APausedSecondaryHoldsItsFrameUntilResume) {
   backend_->OnSessionResumed(display_->SharedDevice()->fd());
   PresentQuadrants(render_w_, render_h_, kBlue);
   const drm::capture::Image image = CaptureSecondary("resumed");
+  ASSERT_GT(image.width(), 0u);
+  EXPECT_EQ(At(image, image.width() / 4, image.height() / 4), kBlue);
+  EXPECT_EQ(At(image, 3 * image.width() / 4, 3 * image.height() / 4), kBlue);
+}
+
+// #1009: a frame presented while the secondary's connector is gone does not
+// reach it; the first one after it is back does, through a modeset.
+TEST_P(DrmBackendVkmsDual, AGoneSecondaryHoldsItsFrameUntilItIsBack) {
+  PresentQuadrants(render_w_, render_h_);
+  ASSERT_TRUE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""));
+  PresentQuadrants(render_w_, render_h_, kBlue);
+  ExpectQuadrants(CaptureSecondary());
+  ASSERT_TRUE(backend_->OnAdditionalOutputReturned(card_.connectors[1], ""));
+  PresentQuadrants(render_w_, render_h_, kBlue);
+  const drm::capture::Image image = CaptureSecondary("back");
   ASSERT_GT(image.width(), 0u);
   EXPECT_EQ(At(image, image.width() / 4, image.height() / 4), kBlue);
   EXPECT_EQ(At(image, 3 * image.width() / 4, 3 * image.height() / 4), kBlue);

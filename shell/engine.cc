@@ -841,6 +841,18 @@ void Engine::SendViewFocus(const int64_t view_id, const bool focused) {
       });
 }
 
+bool Engine::ScheduleFrame() {
+  if (!m_running || m_flutter_engine == nullptr || !m_platform_task_runner) {
+    return false;
+  }
+  m_platform_task_runner->Post([this] {
+    if (m_flutter_engine != nullptr) {
+      LibFlutterEngine->ScheduleFrame(m_flutter_engine);
+    }
+  });
+  return true;
+}
+
 FlutterEngineResult Engine::RemoveView(const int64_t view_id) {
   if (!m_running) {
     return kInternalInconsistency;

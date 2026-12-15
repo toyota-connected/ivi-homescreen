@@ -173,6 +173,13 @@ class Engine {
   void SendViewFocus(int64_t view_id, bool focused);
 
   /**
+   * @brief Ask the engine for a frame, posted to its platform thread. For an
+   * output back from an unplug: an idle app asks for none of its own.
+   * @return false when the engine is not running
+   */
+  bool ScheduleFrame();
+
+  /**
    * @brief Views added beside the implicit one and not since removed. 0 says
    * the implicit view is the only one, which is what a platform view created
    * now is taken to be shown in (#979). Any thread.

@@ -316,6 +316,13 @@ class DrmBackend : public Backend, public IFlipSink {
   std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
       std::string_view connector_name,
       std::string_view device) override;
+  // See Backend (#1009). Its compositor drops presents while it is gone.
+  std::optional<int64_t> OnAdditionalOutputRemoved(
+      std::string_view connector_name,
+      std::string_view device) override;
+  std::optional<ViewOutputSpec> OnAdditionalOutputReturned(
+      std::string_view connector_name,
+      std::string_view device) override;
   // The same for a mode already in hand (a test, or a runtime mode switch).
   std::optional<ViewOutputSpec> RequestAdditionalOutputMode(
       int64_t view_id,
@@ -987,6 +994,11 @@ class DrmBackend : public Backend, public IFlipSink {
     uint32_t height_mm;
   };
   [[nodiscard]] static ViewOutputSpec SpecFor(const ExtraOutput& o);
+  // The additional output on @p connector_name of @p device (empty: this
+  // backend's card), or null.
+  [[nodiscard]] ExtraOutput* FindAdditionalOutput(
+      std::string_view connector_name,
+      std::string_view device);
   std::vector<ExtraOutput> extra_outputs_;
   // CRTCs already claimed (primary + each AddOutput) so additional outputs pick
   // a distinct one. Seeded with the primary CRTC after InitDrm.

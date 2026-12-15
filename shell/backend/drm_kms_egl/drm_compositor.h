@@ -243,6 +243,17 @@ class DrmCompositor : public IFlipSink {
 
   void SetPaused(bool paused);
   void OnResume();
+
+  // An additional output whose connector is gone (#1009): its presents are
+  // dropped until it is back. Separate from paused_, which a session resume
+  // clears for every output, gone or not. On return the caller runs
+  // OnResume() first, so the next commit is a full modeset.
+  void SetUnplugged(bool unplugged) {
+    unplugged_.store(unplugged, std::memory_order_release);
+  }
+  [[nodiscard]] bool unplugged() const {
+    return unplugged_.load(std::memory_order_acquire);
+  }
   [[nodiscard]] bool paused() const {
     return paused_.load(std::memory_order_acquire);
   }
@@ -1263,6 +1274,7 @@ class DrmCompositor : public IFlipSink {
   // by the Present* entry points on the rasterizer thread; written on
   // DrmSession's dispatch thread — must be atomic.
   std::atomic<bool> paused_{false};
+  std::atomic<bool> unplugged_{false};
 
   // RequestOutputMode's latch, consumed at the top of PresentLayers.
   struct PendingOutputMode {

@@ -2277,9 +2277,16 @@ void VulkanDrmBackend::OnSessionResumed(const std::string_view device,
   }
 }
 
-void VulkanDrmBackend::ResumeOutput(const int new_fd) {
-  ihs::log::info("[VulkanDrmBackend] session resumed (VT switch-in, fd={})",
-                 new_fd);
+void VulkanDrmBackend::ResumeOutput(const int new_fd, const bool after_unplug) {
+  if (after_unplug) {
+    ihs::log::info(
+        "[VulkanDrmBackend] output '{}' (view {}) is back; its next commit "
+        "is a modeset",
+        scanout_connector_name_, view_id_);
+  } else {
+    ihs::log::info("[VulkanDrmBackend] session resumed (VT switch-in, fd={})",
+                   new_fd);
+  }
   CompositorState* c = compositor_.get();
   if (c == nullptr) {
     // No slot state to reset, so nothing to order the flag behind -- but it
@@ -4196,6 +4203,11 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   // Notes a previous present left without committing were for a frame that
   // never reached the display.
   compositor_->presentation.Discard();
+  // An additional output whose connector is gone: nothing to show it on. The
+  // frame's store goes back with the engine's collect, unscanned (#1009).
+  if (unplugged_.load(std::memory_order_acquire)) {
+    return true;
+  }
   // Lease revoked: the leased KMS objects are gone from this fd's view, so
   // every atomic commit naming them fails -- and a failed commit produces no
   // PAGE_FLIP_EVENT, so the flip path would churn rather than settle. Park the
@@ -5585,6 +5597,65 @@ VulkanDrmBackend::OnAdditionalOutputReconfigured(
       return o->OnOutputReconfigured() ? std::optional(o->SpecForView())
                                        : std::nullopt;
     }
+  }
+  return std::nullopt;
+}
+
+std::optional<int64_t> VulkanDrmBackend::OnAdditionalOutputRemoved(
+    const std::string_view connector_name,
+    const std::string_view device) {
+  for (auto& o : extra_outputs_) {
+    const bool on_card =
+        device.empty() ? !o->other_card_
+                       : o->other_card_ && homescreen::DrmSession::SameDevice(
+                                               device, o->drm_device_);
+    if (!on_card || o->scanout_connector_name_ != connector_name) {
+      continue;
+    }
+    if (o->unplugged_.exchange(true, std::memory_order_acq_rel)) {
+      return std::nullopt;  // already parked
+    }
+    ihs::log::info(
+        "[VulkanDrmBackend] output '{}' (view {}) went away; dropping its "
+        "frames until it is back",
+        o->scanout_connector_name_, o->view_id_);
+    return o->view_id_;
+  }
+  return std::nullopt;
+}
+
+std::optional<Backend::ViewOutputSpec>
+VulkanDrmBackend::OnAdditionalOutputReturned(
+    const std::string_view connector_name,
+    const std::string_view device) {
+  for (auto& o : extra_outputs_) {
+    const bool on_card =
+        device.empty() ? !o->other_card_
+                       : o->other_card_ && homescreen::DrmSession::SameDevice(
+                                               device, o->drm_device_);
+    if (!on_card || o->scanout_connector_name_ != connector_name ||
+        !o->unplugged_.load(std::memory_order_acquire) || !o->compositor_) {
+      continue;
+    }
+    const int fd = o->compositor_->device.fd();
+    drmModeConnector* connector =
+        drmModeGetConnector(fd, o->scanout_connector_id_);
+    const bool connected = connector != nullptr &&
+                           connector->connection == DRM_MODE_CONNECTED &&
+                           connector->count_modes > 0;
+    if (connector != nullptr) {
+      drmModeFreeConnector(connector);
+    }
+    if (!connected) {
+      return std::nullopt;  // still gone; its next event may bring it
+    }
+    // Whatever the CRTC was left doing, the next commit re-establishes it, as
+    // after a session resume; then the gate opens.
+    o->ResumeOutput(fd, /*after_unplug=*/true);
+    o->unplugged_.store(false, std::memory_order_release);
+    // The mode it comes back at, picked as a reconfigure picks it.
+    o->OnOutputReconfigured();
+    return o->SpecForView();
   }
   return std::nullopt;
 }
