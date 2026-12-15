@@ -1,2 +1,0 @@
-/usr/bin/ar qc libwayland-cxx-scanner-lib.a "CMakeFiles/wayland-cxx-scanner-lib.dir/xml_parser.cpp.o" "CMakeFiles/wayland-cxx-scanner-lib.dir/name_transform.cpp.o" "CMakeFiles/wayland-cxx-scanner-lib.dir/codegen_c.cpp.o" "CMakeFiles/wayland-cxx-scanner-lib.dir/codegen_client_cxx.cpp.o" "CMakeFiles/wayland-cxx-scanner-lib.dir/codegen_server_cxx.cpp.o" "CMakeFiles/wayland-cxx-scanner-lib.dir/codegen_interface_tables.cpp.o"
-/usr/bin/ranlib libwayland-cxx-scanner-lib.a
