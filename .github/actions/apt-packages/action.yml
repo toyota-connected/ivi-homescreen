@@ -184,6 +184,20 @@ runs:
           sed 's/^/  /' "${mirrors}"
         fi
 
+        # The runner image also carries Microsoft's own repository, which no
+        # job here installs from. apt-get update fails when any one source
+        # does, and packages.microsoft.com answered 403 on 2026-12-14 and
+        # 2026-12-15 for longer than the retries last. Set its source files
+        # aside; apt skips a .disabled file without a word.
+        for source in /etc/apt/sources.list.d/*.list \
+          /etc/apt/sources.list.d/*.sources; do
+          if [ -f "${source}" ] &&
+            grep -q '^[^#]*://packages\.microsoft\.com[:/]' "${source}"; then
+            ${sudo} mv "${source}" "${source}.disabled"
+            echo "apt source not used here, set aside: ${source}"
+          fi
+        done
+
         # The index is refreshed here, every time, and that is load-bearing.
         # The runner image ships a stale one, and once Ubuntu supersedes a
         # revision the old .deb leaves the mirror -- so installing against the
