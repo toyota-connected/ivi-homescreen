@@ -113,6 +113,10 @@ miss an update.
 | `kalman.cv` | Constant velocity, `[e, n, v_e, v_n]`; linear | GNSS position | `q=<value>` process-noise density; default `1.0` |
 | `kalman.ctrv` | Constant turn rate and velocity EKF, `[e, n, ψ, v, ω]`; follows an arc, so a turning vehicle does not lag the corner | GNSS position, and ground speed when the source reports it; yaw rate from a source that provides one | `qa=<σ>` acceleration, m/s², default `2.0`; `qw=<σ>` yaw acceleration, rad/s², default `0.15` |
 
+`kalman.ctrv` starts as a constant-velocity filter and switches to its own model
+once the fixes give a course, since one position gives no heading to linearize
+about. It goes back to that when it loses the heading.
+
 Both run in a local east/north tangent plane in meters, anchored at the first
 fix and re-anchored past 10 km, on fixed-size matrix code with no Eigen. Both
 share the same robustness rules:
@@ -120,7 +124,9 @@ share the same robustness rules:
 - a chi-square gate rejects an outlier, and a persistent run of rejections
   resets the filter to the raw fix
 - `dt` comes from `CLOCK_MONOTONIC`, so a wall-clock or GPS-time step cannot
-  corrupt the state; out-of-order measurements are dropped
+  corrupt the state; out-of-order measurements are dropped, except that
+  `kalman.ctrv` uses one up to 0.5 s older than the newest, unless it is a fix
+  older than the last fix
 - `estimate(t)` predicts forward to the read time, and the reported sigma grows
   while coasting
 
@@ -312,8 +318,8 @@ position noise. Each test uses its own track and seed, so compare within a row.
 | `filter_test` | 10 s outage | passthrough gap error 34.5 m, `kalman.cv` 14.1 m |
 | `kalman_cv_test` | Straight | raw 12.2 m, `kalman.cv` 6.2 m; speed 12.6 m/s (truth 12.0) |
 | `kalman_cv_test` | 500 m outlier spike | estimate moved 0.00 m (gated) |
-| `kalman_ctrv_test` | Turn | `kalman.ctrv` 5.0 m, `kalman.cv` 11.7 m |
-| `kalman_ctrv_test` | Straight | `kalman.ctrv` 7.6 m |
+| `kalman_ctrv_test` | Turn | `kalman.ctrv` 6.0 m, `kalman.cv` 11.7 m |
+| `kalman_ctrv_test` | Straight | `kalman.ctrv` 7.0 m |
 
 ---
 

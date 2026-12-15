@@ -13,7 +13,8 @@
 // piece, so it is finite-differenced against the predict function. The rest are
 // behavioral: seeding, beating the raw fixes, beating the constant-velocity
 // filter on a turn (the reason CTRV exists), the scalar speed/yaw-rate updates
-// a CAN source drives, and a growing covariance while coasting.
+// a CAN source drives, a growing covariance while coasting, every course
+// tracked, driving off after standing, and late fixes.
 
 #include "kalman_ctrv.hpp"
 
@@ -285,6 +286,200 @@ void TestCoastingGrowsSigma() {
   ops.destroy(inst);
 }
 
+// Drives @truth through the filter with the fixes noisy at @sigma_m, and the
+// true speed after each when @with_speed, as the Manager submits it. Returns
+// the RMSE from @settle_s on, or a large number when the filter gave none.
+double DriveRmse(const std::vector<TruthSample>& truth,
+                 double sigma_m,
+                 bool with_speed,
+                 double settle_s,
+                 uint64_t seed,
+                 IhsPosition* last = nullptr) {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  void* inst = ops.create(nullptr, nullptr);
+  Rng rng(seed);
+  const auto fixes = AddNoise(truth, sigma_m, rng);
+  double sum = 0.0;
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < fixes.size(); ++i) {
+    const uint64_t t = fixes[i].t_ns;
+    const IhsMeasurement m = PosMeas(fixes[i].lat, fixes[i].lon, 3.0, t);
+    ops.update(inst, &m);
+    if (with_speed) {
+      const IhsMeasurement s = ScalarMeas(
+          IHS_MEAS_SPEED, std::hypot(truth[i].v_e, truth[i].v_n), 0.25, t);
+      ops.update(inst, &s);
+    }
+    IhsPosition out{};
+    if (ops.estimate(inst, t, &out) == 1 && t >= SecToNs(settle_s)) {
+      const double d = MetersBetween(out.latitude, out.longitude, truth[i].lat,
+                                     truth[i].lon, kLat0);
+      sum += d * d;
+      ++n;
+    }
+    if (last != nullptr) {
+      *last = out;
+    }
+  }
+  ops.destroy(inst);
+  return n == 0 ? 1.0e9 : std::sqrt(sum / static_cast<double>(n));
+}
+
+double BearingError(double a_deg, double b_deg) {
+  return std::fabs(std::remainder(a_deg - b_deg, 360.0));
+}
+
+// #1036: every course is tracked, not only those near east, with and without
+// the speed the Manager submits, straight and turning.
+void TestEveryCourse() {
+  for (const bool with_speed : {false, true}) {
+    double worst = 0.0;
+    double worst_bearing = 0.0;
+    double worst_turn = 0.0;
+    for (int course = 0; course < 360; course += 45) {
+      for (const double v : {12.0, 30.0}) {
+        const double rad = course * 3.14159265358979323846 / 180.0;
+        const auto straight = ihs::location::test::StraightTrack(
+            kLat0, kLon0, v * std::sin(rad), v * std::cos(rad), 60, 1.0);
+        IhsPosition last{};
+        worst = std::fmax(worst,
+                          DriveRmse(straight, 0.0, with_speed, 15.0, 1, &last));
+        worst_bearing = std::fmax(worst_bearing,
+                                  last.has_bearing != 0
+                                      ? BearingError(last.bearing_deg, course)
+                                      : 180.0);
+        for (uint64_t seed = 1; seed <= 5; ++seed) {
+          worst = std::fmax(worst,
+                            DriveRmse(straight, 3.0, with_speed, 15.0, seed));
+          const auto turning = ihs::location::test::ConstantTurnTrack(
+              kLat0, kLon0, v, /*yaw_rate_dps=*/6.0, course, 120, 0.5);
+          worst_turn = std::fmax(
+              worst_turn, DriveRmse(turning, 3.0, with_speed, 15.0, seed));
+        }
+      }
+    }
+    std::printf(
+        "courses  : %s speed, worst rmse straight=%.2f m turning=%.2f m, "
+        "bearing off by %.2f deg\n",
+        with_speed ? "with" : "no", worst, worst_turn, worst_bearing);
+    Check(worst < 8.0, "every straight course is tracked");
+    Check(worst_turn < 8.0, "a turn from every course is tracked");
+    Check(worst_bearing < 2.0, "every course is reported as the bearing");
+  }
+}
+
+// Standing, then driving off; and stopping, then leaving another way.
+void TestStandingStart() {
+  for (const bool with_speed : {false, true}) {
+    double worst = 0.0;
+    for (int course = 0; course < 360; course += 45) {
+      const double rad = course * 3.14159265358979323846 / 180.0;
+      std::vector<TruthSample> truth;
+      double e = 0.0;
+      double n = 0.0;
+      for (int t = 0; t < 120; ++t) {
+        // Stands 20 s, drives to 50 s, stands to 80 s, leaves the way it came.
+        const double v = (t >= 20 && t < 50) ? 12.0 : (t >= 80 ? -12.0 : 0.0);
+        TruthSample s;
+        s.t_ns = SecToNs(t);
+        s.lat = kLat0 + n / ihs::location::test::MetersPerDegLat();
+        s.lon = kLon0 + e / ihs::location::test::MetersPerDegLon(kLat0);
+        s.v_e = v * std::sin(rad);
+        s.v_n = v * std::cos(rad);
+        truth.push_back(s);
+        e += s.v_e;
+        n += s.v_n;
+      }
+      IhsPosition last{};
+      for (uint64_t seed = 1; seed <= 5; ++seed) {
+        DriveRmse(truth, 3.0, with_speed, 0.0, seed, &last);
+        worst = std::fmax(
+            worst, MetersBetween(last.latitude, last.longitude,
+                                 truth.back().lat, truth.back().lon, kLat0));
+      }
+    }
+    std::printf("standing : %s speed, worst end error %.2f m\n",
+                with_speed ? "with" : "no", worst);
+    Check(worst < 15.0, "driving off after standing is tracked");
+  }
+}
+
+// The gate works while the course is still unknown, on the second fix.
+void TestOutlierBeforeCourse() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  void* inst = ops.create(nullptr, nullptr);
+  const IhsMeasurement seed = PosMeas(kLat0, kLon0, 5.0, SecToNs(0.0));
+  ops.update(inst, &seed);
+  const IhsMeasurement spike =
+      PosMeas(kLat0 + 500.0 / ihs::location::test::MetersPerDegLat(), kLon0,
+              5.0, SecToNs(1.0));
+  ops.update(inst, &spike);
+  IhsPosition out{};
+  ops.estimate(inst, SecToNs(1.0), &out);
+  Check(MetersBetween(out.latitude, out.longitude, kLat0, kLon0, kLat0) < 20.0,
+        "an outlier before the course is known is gated out");
+  ops.destroy(inst);
+}
+
+// A speed that is not a number is ignored, before and after the course is
+// known.
+void TestNonFiniteSpeed() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  void* inst = ops.create(nullptr, nullptr);
+  const auto truth =
+      ihs::location::test::StraightTrack(kLat0, kLon0, 0.0, 12.0, 20, 1.0);
+  for (const auto& s : truth) {
+    const IhsMeasurement m = PosMeas(s.lat, s.lon, 3.0, s.t_ns);
+    ops.update(inst, &m);
+    const IhsMeasurement v =
+        ScalarMeas(IHS_MEAS_SPEED, std::nan(""), 0.25, s.t_ns);
+    ops.update(inst, &v);
+  }
+  IhsPosition out{};
+  ops.estimate(inst, truth.back().t_ns, &out);
+  // Written so that NaN fails.
+  Check(MetersBetween(out.latitude, out.longitude, truth.back().lat,
+                      truth.back().lon, kLat0) < 5.0,
+        "a speed that is not a number is ignored");
+  ops.destroy(inst);
+}
+
+// A fix stamped a little before a speed sample already applied is used, at its
+// own time; one older than a fix already used, or much older, is not.
+void TestLateFix() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  const auto truth =
+      ihs::location::test::StraightTrack(kLat0, kLon0, 0.0, 20.0, 60, 1.0);
+  for (const double late : {0.001, 0.4}) {
+    void* inst = ops.create(nullptr, nullptr);
+    for (const auto& s : truth) {
+      const IhsMeasurement v =
+          ScalarMeas(IHS_MEAS_SPEED, 20.0, 0.25, s.t_ns + SecToNs(late));
+      ops.update(inst, &v);
+      const IhsMeasurement m = PosMeas(s.lat, s.lon, 3.0, s.t_ns);
+      ops.update(inst, &m);
+    }
+    IhsPosition out{};
+    const uint64_t t = truth.back().t_ns + SecToNs(late);
+    ops.estimate(inst, t, &out);
+    const double north = (out.latitude - truth.back().lat) *
+                         ihs::location::test::MetersPerDegLat();
+    std::printf("late     : fixes %.0f ms late, %.2f m off\n", late * 1e3,
+                north - 20.0 * late);
+    Check(std::fabs(north - 20.0 * late) < 1.0, "a late fix is used in place");
+    // 30 m off, older than the last fix by 100 ms.
+    const IhsMeasurement old =
+        PosMeas(truth.back().lat, truth.back().lon + 0.0004, 3.0,
+                truth.back().t_ns - SecToNs(0.1));
+    ops.update(inst, &old);
+    IhsPosition after{};
+    ops.estimate(inst, t, &after);
+    Check(after.longitude == out.longitude,
+          "a fix older than the last one is dropped");
+    ops.destroy(inst);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -296,6 +491,11 @@ int main() {
   TestYawRateCurvesPrediction();
   TestOutlierRejection();
   TestCoastingGrowsSigma();
+  TestEveryCourse();
+  TestStandingStart();
+  TestOutlierBeforeCourse();
+  TestNonFiniteSpeed();
+  TestLateFix();
 
   if (g_failures == 0) {
     std::printf("kalman_ctrv_test: all %d checks passed\n", g_tests);

@@ -33,10 +33,17 @@ namespace ihs::location {
 // the requested time, so a UI-rate poll gets a fresh position that curves
 // correctly between fixes.
 //
+// The heading is not guessed at the start. Until the fixes give a course the
+// filter tracks position and velocity with a linear constant-velocity model,
+// then hands its state and covariance to CTRV; it goes back to that when the
+// heading is lost, as after a long stand with no yaw rate.
+//
 // The same robustness as kalman.cv: a per-measurement chi-square gate rejects
 // outliers and a persistent run resets to the raw fix; CLOCK_MONOTONIC drives
-// dt; out-of-order measurements are dropped; the tangent plane re-anchors past
-// ~10 km. A 5x5 fixed-size matrix implementation, no Eigen.
+// dt; the tangent plane re-anchors past ~10 km. A fix older than the last one
+// is dropped, and so is anything over 0.5 s older than the newest measurement;
+// less than that is used, as separate sources do not deliver in step. A 5x5
+// fixed-size matrix implementation, no Eigen.
 //
 // config (optional, may be NULL/empty): "qa=<value>" sets the longitudinal
 // acceleration process noise as a 1-sigma in m/s^2 (default 2) and "qw=<value>"
