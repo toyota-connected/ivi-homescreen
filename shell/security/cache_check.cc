@@ -47,9 +47,6 @@ constexpr char kManifestHeader[] = "ihs-cache-manifest 1";
 constexpr size_t kMaxEntries = 100000;
 constexpr int kMaxDepth = 32;
 constexpr size_t kMaxManifestBytes = 16 * 1024 * 1024;
-// A shipped cache is a few MB; this bounds what is hashed before the engine
-// starts.
-constexpr uint64_t kMaxHashBytes = 256 * 1024 * 1024;
 
 bool IsOurs(const std::string_view name) {
   return name == kCacheManifest || name == kCacheManifestTmp ||
@@ -223,42 +220,60 @@ bool NextNumber(std::string_view& text, T& out, const int base = 10) {
   return true;
 }
 
-// The text of one of our records in @p dir_fd, nullopt when there is none.
-// O_NONBLOCK so a FIFO put there cannot hang the open.
-std::optional<std::string> ReadRecord(const int dir_fd,
-                                      const char* name,
-                                      const uid_t owner,
-                                      const bool allow_root) {
+struct RecordText {
+  bool present = false;
+  std::string text;
+  // Why a record that is present cannot be used; empty when it can.
+  std::string problem;
+};
+
+// Reads one of our records in @p dir_fd.  O_NONBLOCK so a FIFO put there
+// cannot hang the open.
+RecordText ReadRecord(const int dir_fd,
+                      const char* name,
+                      const uid_t owner,
+                      const bool allow_root) {
+  RecordText record;
   const int fd =
       ::openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0 && errno != ENOENT) {
-    return "?";
-  }
   if (fd < 0) {
-    return std::nullopt;
+    const int error = errno;
+    record.present = error != ENOENT;
+    if (error == ELOOP) {
+      record.problem = "is a symbolic link";
+    } else if (record.present) {
+      record.problem = std::string("cannot be read: ") + std::strerror(error);
+    }
+    return record;
   }
-  std::string text;
+  record.present = true;
   struct stat st{};
-  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-      (st.st_uid == owner || (allow_root && st.st_uid == 0)) &&
-      (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
-      static_cast<size_t>(st.st_size) <= kMaxManifestBytes) {
-    text.resize(static_cast<size_t>(st.st_size));
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    record.problem = "is not a file";
+  } else if (st.st_uid != owner && !(allow_root && st.st_uid == 0)) {
+    record.problem = "is owned by uid " + std::to_string(st.st_uid);
+  } else if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    record.problem = "can be written by others";
+  } else if (static_cast<size_t>(st.st_size) > kMaxManifestBytes) {
+    record.problem = "is too large";
+  } else {
+    record.text.resize(static_cast<size_t>(st.st_size));
     size_t got = 0;
-    while (got < text.size()) {
-      const ssize_t n = ::read(fd, text.data() + got, text.size() - got);
+    while (got < record.text.size()) {
+      const ssize_t n =
+          ::read(fd, record.text.data() + got, record.text.size() - got);
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
       if (n <= 0) {
+        record.problem = "cannot be read in full";
         break;
       }
       got += static_cast<size_t>(n);
     }
-    text.resize(got);
-  } else {
-    // Not ours, or not a file: present, but nothing we can trust.
-    text = "?";
   }
   ::close(fd);
-  return text;
+  return record;
 }
 
 // A shell that was just killed can hold its lock for a moment after it is
@@ -279,35 +294,40 @@ bool TakeLock(const int fd) {
   return false;
 }
 
-// The SHA-256 of a file below @p dir_fd, nullopt when it cannot be read or is
-// larger than @p budget, which it is taken from.
+// The SHA-256 of a file below @p dir_fd.  nullopt, with the reason in
+// @p problem, when it cannot be read or has grown past @p size since the walk.
 std::optional<std::string> HashFile(const int dir_fd,
                                     const std::string& path,
-                                    uint64_t& budget) {
+                                    uint64_t size,
+                                    std::string& problem) {
   const int fd = ::openat(dir_fd, path.c_str(),
                           O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) {
+    problem = std::strerror(errno);
     return std::nullopt;
   }
   Sha256 hash;
   std::vector<char> buffer(size_t{64} * 1024);
-  bool ok = false;
-  for (;;) {
+  bool done = false;
+  while (!done) {
     const ssize_t n = ::read(fd, buffer.data(), buffer.size());
     if (n < 0 && errno == EINTR) {
       continue;
     }
-    if (n == 0) {
-      ok = true;
-    }
-    if (n <= 0 || static_cast<uint64_t>(n) > budget) {
+    if (n < 0) {
+      problem = std::strerror(errno);
       break;
     }
-    budget -= static_cast<uint64_t>(n);
+    if (static_cast<uint64_t>(n) > size) {
+      problem = "it is growing";
+      break;
+    }
+    size -= static_cast<uint64_t>(n);
     hash.Update(buffer.data(), static_cast<size_t>(n));
+    done = n == 0;
   }
   ::close(fd);
-  if (!ok) {
+  if (!done) {
     return std::nullopt;
   }
   return hash.HexDigest();
@@ -485,9 +505,18 @@ std::optional<CacheSums> ParseSums(const std::string_view text) {
 
 std::vector<std::string> CompareToSums(const CacheSums& recorded,
                                        const CacheTree& tree,
-                                       const int dir_fd) {
+                                       const int dir_fd,
+                                       const uint64_t max_bytes) {
   std::vector<std::string> findings;
-  uint64_t budget = kMaxHashBytes;
+  uint64_t total = 0;
+  for (const auto& [path, entry] : tree) {
+    total += entry.size;
+  }
+  if (total > max_bytes) {
+    findings.push_back("too large to check: " + std::to_string(total) +
+                       " bytes, and the limit is " + std::to_string(max_bytes));
+    return findings;
+  }
   for (const auto& [path, entry] : tree) {
     if (entry.type != 'f') {
       continue;
@@ -497,9 +526,14 @@ std::vector<std::string> CompareToSums(const CacheSums& recorded,
       findings.push_back("not in the shipped record: " + path);
       continue;
     }
-    const auto digest = HashFile(dir_fd, path, budget);
+    std::string problem;
+    const auto digest = HashFile(dir_fd, path, entry.size, problem);
     if (!digest) {
-      findings.push_back("cannot be read, or too large to check: " + path);
+      std::string finding = "cannot be read (";
+      finding += problem;
+      finding += "): ";
+      finding += path;
+      findings.push_back(std::move(finding));
     } else if (*digest != it->second) {
       findings.push_back("does not match the shipped record: " + path);
     }
@@ -618,21 +652,23 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
   }
 
   auto scan = ScanCacheDir(dir_fd_, euid, false);
-  const auto manifest_text = ReadRecord(dir_fd_, kCacheManifest, euid, false);
+  const auto manifest = ReadRecord(dir_fd_, kCacheManifest, euid, false);
   // From here a run that does not reach RecordCleanShutdown leaves no
   // manifest behind.
-  if (manifest_text && ::unlinkat(dir_fd_, kCacheManifest, 0) != 0) {
+  if (manifest.present && ::unlinkat(dir_fd_, kCacheManifest, 0) != 0) {
     scan.findings.emplace_back("cannot remove the manifest");
   }
 
   std::string unverified;
   auto findings = std::move(scan.findings);
-  if (!manifest_text) {
+  if (!manifest.present) {
     // Only the directory itself means there is nothing to verify.
     if (scan.tree.size() > 1) {
       unverified = "no record of a clean shutdown";
     }
-  } else if (const auto recorded = ParseManifest(*manifest_text)) {
+  } else if (!manifest.problem.empty()) {
+    findings.push_back("the manifest " + manifest.problem);
+  } else if (const auto recorded = ParseManifest(manifest.text)) {
     const auto changes = CompareToManifest(*recorded, scan.tree);
     findings.insert(findings.end(), changes.begin(), changes.end());
   } else {
@@ -656,10 +692,11 @@ void CacheGuard::CheckReadOnly(const CachePolicy policy) {
   int fd =
       ::open(dir_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) {
-    if (errno != ENOENT) {
+    const int error = errno;
+    if (error != ENOENT) {
       Act(policy,
-          {dir_.string() + " cannot be opened, is not a directory, or is a "
-                           "symbolic link"},
+          {dir_.string() +
+           " cannot be opened as a directory: " + std::strerror(error)},
           {});
     }
     return;
@@ -667,18 +704,20 @@ void CacheGuard::CheckReadOnly(const CachePolicy policy) {
   auto scan = ScanCacheDir(fd, euid, true);
   auto findings = std::move(scan.findings);
   std::string unverified;
-  if (const auto text = ReadRecord(fd, kCacheSums, euid, true); !text) {
+  const auto record = ReadRecord(fd, kCacheSums, euid, true);
+  if (!record.present) {
     // Only directories means there is nothing to verify.
     if (std::any_of(scan.tree.begin(), scan.tree.end(),
                     [](const auto& item) { return item.second.type == 'f'; })) {
       unverified = std::string("it is read-only and has no ") + kCacheSums;
     }
-  } else if (const auto recorded = ParseSums(*text)) {
+  } else if (!record.problem.empty()) {
+    findings.push_back(std::string(kCacheSums) + " " + record.problem);
+  } else if (const auto recorded = ParseSums(record.text)) {
     const auto changes = CompareToSums(*recorded, scan.tree, fd);
     findings.insert(findings.end(), changes.begin(), changes.end());
   } else {
-    findings.push_back(std::string(kCacheSums) +
-                       " is not sha256sum output, or others can write it");
+    findings.push_back(std::string(kCacheSums) + " is not sha256sum output");
   }
   CloseFd(fd);
   const auto us = std::chrono::duration_cast<std::chrono::microseconds>(

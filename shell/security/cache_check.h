@@ -49,6 +49,9 @@ inline constexpr char kCacheLock[] = ".ihs-lock";
 // file.  Inodes and ctimes change when files are copied into an image, so it
 // holds content hashes instead.
 inline constexpr char kCacheSums[] = ".ihs-sha256sums";
+// A shipped cache is a few MB; this bounds what is hashed before the engine
+// starts.
+inline constexpr uint64_t kMaxHashBytes = 256 * 1024 * 1024;
 
 struct CacheEntry {
   char type = 'f';  // 'd' directory, 'f' regular file
@@ -101,10 +104,12 @@ using CacheSums = std::map<std::string, std::string>;
 std::optional<CacheSums> ParseSums(std::string_view text);
 
 // Hashes every file in @p tree, read below @p dir_fd, and returns one finding
-// per file added, removed or changed since @p recorded.
+// per file added, removed or changed since @p recorded.  A tree larger than
+// @p max_bytes is one finding, and nothing in it is read.
 std::vector<std::string> CompareToSums(const CacheSums& recorded,
                                        const CacheTree& tree,
-                                       int dir_fd);
+                                       int dir_fd,
+                                       uint64_t max_bytes = kMaxHashBytes);
 
 // Removes everything in the engine directory except the lock, and makes the
 // directory 0700.  A path that is not a directory is replaced with an empty

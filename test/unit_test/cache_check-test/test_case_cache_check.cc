@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -126,13 +127,27 @@ class CacheCheck : public testing::Test {
     Write(engine_ / kCacheSums, HashOf("more") + "  ./v1/skia/other\n" +
                                     HashOf("binary") + "  ./v1/skia/program\n");
   }
-  // Starts a shell on the read-only cache in a child; whether its engines
-  // would run without the cache is the exit code.
-  static int DisabledAfter(const CachePolicy policy, const CacheDir& root) {
-    {
-      const CacheGuard guard(With(policy), root);
+  // Runs the check on the read-only cache and exits with one of the codes
+  // below.  Neither is EXIT_FAILURE, which is how the exit policy ends.
+  static constexpr int kCacheUsed = 42;
+  static constexpr int kCacheNotUsed = 43;
+  [[noreturn]] void CheckReadOnlyAndExit(const CachePolicy policy) const {
+    const CacheGuard guard(With(policy), Root(CacheDirState::kReadOnly));
+    std::_Exit(ihs::EngineCacheDisabled() ? kCacheNotUsed : kCacheUsed);
+  }
+  [[nodiscard]] std::vector<std::string> CompareToShipped(
+      const uint64_t max_bytes = ihs::security::kMaxHashBytes) const {
+    std::ifstream in(engine_ / kCacheSums);
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    const auto sums = ParseSums(text);
+    if (!sums) {
+      return {"unreadable record"};
     }
-    return ihs::EngineCacheDisabled() ? 1 : 0;
+    const int fd = open(engine_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    auto findings = CompareToSums(*sums, Scan().tree, fd, max_bytes);
+    close(fd);
+    return findings;
   }
   [[nodiscard]] CacheScan Scan() const {
     return ScanCacheDir(engine_, geteuid(), false);
@@ -366,28 +381,38 @@ TEST(CacheSums, ReadsWhatSha256sumPrints) {
 
 TEST_F(CacheCheck, FlagsFilesThatDifferFromTheShippedRecord) {
   ShipRecord();
-  const auto compare = [this] {
-    const int fd = open(engine_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    std::ifstream in(engine_ / kCacheSums);
-    const std::string text((std::istreambuf_iterator<char>(in)),
-                           std::istreambuf_iterator<char>());
-    const auto sums = ParseSums(text);
-    EXPECT_TRUE(sums.has_value());
-    auto findings = CompareToSums(*sums, Scan().tree, fd);
-    close(fd);
-    return findings;
-  };
-  EXPECT_TRUE(compare().empty());
+  EXPECT_TRUE(CompareToShipped().empty());
   EngineWrites("BINARY");  // the same size
   Write(engine_ / "v1/skia/new", "x");
   fs::remove(engine_ / "v1/skia/other");
-  const auto findings = compare();
+  const auto findings = CompareToShipped();
   EXPECT_TRUE(
       Contains(findings, "does not match the shipped record: v1/skia/program"));
   EXPECT_TRUE(Contains(findings, "not in the shipped record: v1/skia/new"));
   EXPECT_TRUE(
       Contains(findings, "in the shipped record but missing: v1/skia/other"));
   EXPECT_EQ(findings.size(), 3u) << testing::PrintToString(findings);
+}
+
+TEST_F(CacheCheck, ACacheOverTheLimitIsOneFindingAndIsNotRead) {
+  ShipRecord();
+  // "binary" and "more".
+  EXPECT_TRUE(CompareToShipped(10).empty());
+  EngineWrites("BINARY");  // would not match, had it been hashed
+  const auto findings = CompareToShipped(9);
+  ASSERT_EQ(findings.size(), 1u) << testing::PrintToString(findings);
+  EXPECT_EQ(findings[0], "too large to check: 10 bytes, and the limit is 9");
+}
+
+TEST_F(CacheCheck, SaysWhyAFileCannotBeRead) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root can read anything";
+  }
+  ShipRecord();
+  fs::permissions(engine_ / "v1/skia/program", fs::perms::none);
+  EXPECT_EQ(CompareToShipped(),
+            std::vector<std::string>{
+                "cannot be read (Permission denied): v1/skia/program"});
 }
 
 TEST_F(CacheCheck, AReadOnlyCacheThatMatchesItsRecordIsUsed) {
@@ -471,40 +496,58 @@ TEST_F(CacheCheckDeathTest, DisablePolicyTakesTheCacheFromTheEngine) {
 }
 
 TEST_F(CacheCheckDeathTest, AReadOnlyCacheWithoutARecordIsNotUsed) {
-  const auto root = Root(CacheDirState::kReadOnly);
-  // Unverified, not tampered: exit does not stop the shell.
-  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kExit, root)),
-              testing::ExitedWithCode(1), "");
-  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge, root)),
-              testing::ExitedWithCode(1), "");
-  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kLog, root)),
-              testing::ExitedWithCode(0), "");
+  // Unverified, not tampered: exit and abort do not stop the shell.
+  for (const auto policy : {CachePolicy::kPurge, CachePolicy::kDisable,
+                            CachePolicy::kExit, CachePolicy::kAbort}) {
+    EXPECT_EXIT(CheckReadOnlyAndExit(policy),
+                testing::ExitedWithCode(kCacheNotUsed), "")
+        << ihs::security::CachePolicyName(policy);
+  }
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kLog),
+              testing::ExitedWithCode(kCacheUsed), "");
   EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
 }
 
 TEST_F(CacheCheckDeathTest, ATamperedReadOnlyCacheIsNotUsedOrPurged) {
   ShipRecord();
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(kCacheUsed), "");
   EngineWrites("tamper");
-  const auto root = Root(CacheDirState::kReadOnly);
-  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge, root)),
-              testing::ExitedWithCode(1), "");
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kPurge),
+              testing::ExitedWithCode(kCacheNotUsed), "");
   EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
-  EXPECT_EXIT(
-      {
-        const CacheGuard guard(With(CachePolicy::kExit), root);
-        std::_Exit(0);
-      },
-      testing::ExitedWithCode(EXIT_FAILURE), "");
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kAbort),
+              testing::KilledBySignal(SIGABRT), "");
 }
 
-TEST_F(CacheCheckDeathTest, ARecordOthersCanWriteIsNotTrusted) {
+TEST_F(CacheCheckDeathTest, ARecordThatCannotBeTrustedIsAFinding) {
+  // Each is a finding, so exit stops; a missing record would not.
+  const auto record = engine_ / kCacheSums;
   ShipRecord();
-  fs::permissions(engine_ / kCacheSums, fs::perms::owner_read |
-                                            fs::perms::owner_write |
-                                            fs::perms::others_write);
-  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge,
-                                       Root(CacheDirState::kReadOnly))),
-              testing::ExitedWithCode(1), "");
+  fs::permissions(record, fs::perms::owner_read | fs::perms::owner_write |
+                              fs::perms::others_write);
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
+
+  // A link, even to a good record.
+  fs::permissions(record, fs::perms::owner_read | fs::perms::owner_write);
+  fs::rename(record, root_ / "sums");
+  fs::create_symlink(root_ / "sums", record);
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
+
+  // A FIFO must not hang the open.
+  fs::remove(record);
+  ASSERT_EQ(mkfifo(record.c_str(), 0600), 0);
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
+
+  fs::remove(record);
+  Write(record, "not a record\n");
+  EXPECT_EXIT(CheckReadOnlyAndExit(CachePolicy::kExit),
+              testing::ExitedWithCode(EXIT_FAILURE), "");
 }
 
 }  // namespace
