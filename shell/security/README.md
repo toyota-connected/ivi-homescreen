@@ -82,7 +82,7 @@ An `LD_PRELOAD`ed engine, which libflutter_engine supports for development, is r
 
 ## Engine cache tampering (#1024)
 
-The engine keeps a persistent cache of compiled shaders and program binaries under `<cache root>/flutter_engine/`, and hands it to the GPU driver on the next start. The cache root is `IVI_CACHE_PATH` when set, otherwise the config home, which is `$HOME` itself when `XDG_CONFIG_HOME` is unset. A modified cache feeds the driver input the shell never produced.
+The engine keeps a persistent cache of compiled shaders and program binaries under `<cache root>/flutter_engine/`, and hands it to the GPU driver on the next start. The cache root is `IVI_CACHE_PATH` when set, otherwise `$XDG_CONFIG_HOME/.config/homescreen`, or `~/.homescreen` when that is unset. A modified cache feeds the driver input the shell never produced.
 
 ```toml
 [security]
@@ -94,6 +94,7 @@ On a clean shutdown the shell records every entry under `flutter_engine/` (inode
 - An entry added, removed or changed since the last clean shutdown. A user other than root cannot set ctime, so any write shows up.
 - A symbolic link, or anything other than a file or directory.
 - An entry not owned by the shell's user, or one others can write and reach. A directory without group or other search permission closes off everything below it.
+- A directory on the way to the cache root, or the root itself, that is owned by someone other than root or the shell's user, or that others can write. They could put another `flutter_engine/` in place after the check. Links on the way are followed and checked the same way. A sticky directory such as `/tmp` passes. `purge` runs without a persistent cache here, like `disable`, and deletes nothing.
 
 | Policy | On a finding |
 |---|---|
@@ -128,7 +129,7 @@ A cache warmed at build time and shipped in the image cannot use that record: in
 )
 ```
 
-The last two lines matter. The engine creates its directories `0700` and its files `0600`, so a cache warmed by another user is one the shell cannot read, and `exit` would then stop it at every start. The directories above `flutter_engine/` must let the shell's user through as well.
+The last two lines matter. The engine creates its directories `0700` and its files `0600`, so a cache warmed by another user is one the shell cannot read, and `exit` would then stop it at every start. The directories above `flutter_engine/` must let the shell's user through as well, belong to root or that user, and not be writable by others.
 
 When the shell finds it cannot write to the cache root, it hashes every file and compares. It reports a file that differs, is missing, or is not in the record, along with the ownership and mode findings above. Every entry must be readable by the shell. Entries and the record itself must be owned by root or the shell's user, with nothing others can write.
 
@@ -143,5 +144,6 @@ The record catches a partial update, a corrupt image or a file changed on its ow
 
 - Anyone running as the shell's user can rewrite the record along with the cache. A record signed with a key the platform holds would close that, and is not done yet.
 - The record covers the time between runs, not changes made while the shell runs.
-- Compositor surface plugins keep caches in directories the app chooses at run time, so they are not checked.
+- Plugins that keep a cache of their own, in a directory the app passes to them, are not checked.
+- Other users are told apart by uid and mode bits. In a user namespace, a directory whose owner is not mapped shows as owned by `nobody` and is reported.
 - Driver caches outside the cache root, such as Mesa's under `~/.cache`, are not checked. The platform can move or disable them with `MESA_SHADER_CACHE_DIR` and similar variables.

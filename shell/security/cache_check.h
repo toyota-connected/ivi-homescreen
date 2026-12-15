@@ -35,7 +35,7 @@
 // shutdown the shell records every entry there (inode, size, ctime, mode,
 // owner) in a manifest; at the next start it compares the directory with it.
 // Only that directory is read, written or purged: the cache root is the config
-// home, which may be $HOME itself.
+// home, which other things may share.
 namespace ihs::security {
 
 // The engine's directory under the cache root (common/graphics/
@@ -88,6 +88,14 @@ CacheScan ScanCacheDir(const std::filesystem::path& dir,
                        uid_t owner,
                        bool allow_root);
 
+// Walks @p path from / and returns a finding for each directory or link on the
+// way that someone other than @p owner or root could use to put something
+// else at @p path: one they own, or a directory they can write.  A sticky
+// directory such as /tmp passes, since others cannot rename or remove what is
+// not theirs there.  Links are followed, and where they lead is checked too.
+std::vector<std::string> CheckPathOwners(const std::filesystem::path& path,
+                                         uid_t owner);
+
 std::string FormatManifest(const CacheTree& tree);
 // nullopt when @p text is not a manifest this version wrote.
 std::optional<CacheTree> ParseManifest(std::string_view text);
@@ -117,10 +125,11 @@ std::vector<std::string> CompareToSums(const CacheSums& recorded,
 bool PurgeCacheDir(const std::filesystem::path& dir);
 
 // Checks the engine cache under @p root before any engine starts, and applies
-// config.cache_policy to what it finds.  A writable cache is locked for the
-// life of the guard; a second shell sharing it leaves it alone and, unless
-// the policy is log, runs without a persistent cache.  Its manifest is
-// removed: a run that does not reach RecordCleanShutdown leaves
+// config.cache_policy to what it finds.  A root that others could swap is not
+// used or purged: a purge would not stop it from happening again.  A writable
+// cache is locked for the life of the guard; a second shell sharing it leaves
+// it alone and, unless the policy is log, runs without a persistent cache.  Its
+// manifest is removed: a run that does not reach RecordCleanShutdown leaves
 // none, and the next start treats the cache as unverified, not tampered.
 // A read-only cache is compared with the kCacheSums shipped in it instead, and
 // is never written; without one it is unverified too.

@@ -384,6 +384,65 @@ CacheScan ScanCacheDir(const std::filesystem::path& dir,
   return scan;
 }
 
+std::vector<std::string> CheckPathOwners(const std::filesystem::path& path,
+                                         const uid_t owner) {
+  // As many as the kernel follows in one path.
+  constexpr int kMaxLinks = 40;
+  std::vector<std::string> findings;
+  if (!path.is_absolute()) {
+    findings.push_back("not an absolute path: " + path.string());
+    return findings;
+  }
+  // The components still to visit, the next one last.
+  std::vector<std::filesystem::path> todo;
+  const auto push = [&todo](const std::filesystem::path& more) {
+    const auto relative = more.relative_path();
+    const std::vector<std::filesystem::path> parts(relative.begin(),
+                                                   relative.end());
+    todo.insert(todo.end(), parts.rbegin(), parts.rend());
+  };
+  push(path);
+  std::filesystem::path at = "/";
+  int links = 0;
+  for (;;) {
+    struct stat st{};
+    if (::lstat(at.c_str(), &st) != 0) {
+      const int error = errno;
+      findings.push_back("cannot check " + at.string() + ": " +
+                         std::strerror(error));
+      return findings;
+    }
+    if (st.st_uid != owner && st.st_uid != 0) {
+      findings.push_back(at.string() + " is owned by uid " +
+                         std::to_string(st.st_uid) +
+                         ", who could replace the cache");
+    }
+    if (S_ISLNK(st.st_mode)) {
+      std::error_code ec;
+      const auto target = std::filesystem::read_symlink(at, ec);
+      if (ec || ++links > kMaxLinks) {
+        findings.push_back("cannot follow " + at.string());
+        return findings;
+      }
+      push(target);
+      at = target.is_absolute() ? std::filesystem::path("/") : at.parent_path();
+    } else if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
+               (st.st_mode & S_ISVTX) == 0) {
+      findings.push_back("others can write " + at.string() +
+                         ", so they could replace the cache");
+    }
+    // An empty component is a trailing slash.
+    while (!todo.empty() && (todo.back().empty() || todo.back() == ".")) {
+      todo.pop_back();
+    }
+    if (todo.empty()) {
+      return findings;
+    }
+    at = todo.back() == ".." ? at.parent_path() : at / todo.back();
+    todo.pop_back();
+  }
+}
+
 std::string FormatManifest(const CacheTree& tree) {
   std::string out = std::string(kManifestHeader) + "\n";
   char line[128];
@@ -621,6 +680,17 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
   const auto start = std::chrono::steady_clock::now();
   dir_ = root.path / kEngineCacheDir;
   const uid_t euid = ::geteuid();
+
+  // Every check below is on what is there now.  It holds only while nobody
+  // else can put another directory in its place.
+  if (const auto findings = CheckPathOwners(root.path, euid);
+      !findings.empty()) {
+    Act(policy == CachePolicy::kPurge ? CachePolicy::kDisable : policy,
+        findings, {});
+    if (policy != CachePolicy::kLog) {
+      return;
+    }
+  }
 
   read_only_ = root.state == CacheDirState::kReadOnly;
   if (read_only_) {
