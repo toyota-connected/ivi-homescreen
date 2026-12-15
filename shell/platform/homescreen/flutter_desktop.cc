@@ -5,14 +5,12 @@
 #include "flutter_desktop_plugin_registrar.h"
 #include "flutter_desktop_texture_registrar.h"
 #include "logging/logging.h"
-#include "messenger_wait.h"
 #include "texture_span.h"
 
 #include "flutter_homescreen.h"
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -167,156 +165,110 @@ FlutterDesktopWindowRef FlutterDesktopPluginRegistrarGetWindow(
   return controller->view_wrapper.get();
 }
 
-// Posts a send to the platform thread.  The channel and message are copied:
-// the caller stops waiting once teardown detaches the engine (see
-// WaitForPostedSend), and its buffers may be gone by the time this runs.  The
-// engine is read from the messenger when the task runs, not when it is posted,
-// so a send that runs after teardown detached it sends nothing; the handle
-// captured at post time may by then belong to a shut-down engine.
-static std::future<bool> PostMessengerSendWithReply(
-    FlutterDesktopMessengerRef messenger,
-    FlutterDesktopEngineState* engine,
-    const char* channel,
-    const uint8_t* message,
-    const size_t message_size,
-    const FlutterDesktopBinaryReply reply,
-    void* user_data) {
-  const auto promise(std::make_shared<std::promise<bool>>());
-  auto promise_future(promise->get_future());
-  messenger->AddRef();
-  std::shared_ptr<FlutterDesktopMessenger> keep(
-      messenger, [](FlutterDesktopMessenger* m) { m->Release(); });
-  post(*engine->platform_task_runner->GetStrandContext(),
-       [keep = std::move(keep), promise, channel_copy = std::string(channel),
-        data = std::vector<uint8_t>(message, message + message_size), reply,
-        user_data]() {
-         FLUTTER_API_SYMBOL(FlutterEngine) flutter_engine = nullptr;
-         {
-           std::scoped_lock lock(keep->GetMutex());
-           if (const auto* e = keep->GetEngine(); e != nullptr) {
-             flutter_engine = e->flutter_engine;
-           }
-         }
-         if (flutter_engine == nullptr) {
-           promise->set_value(false);
-           return;
-         }
-         FlutterPlatformMessageResponseHandle* response_handle = nullptr;
-         if (reply != nullptr && user_data != nullptr) {
-           const FlutterEngineResult result =
-               LibFlutterEngine->PlatformMessageCreateResponseHandle(
-                   flutter_engine, reply, user_data, &response_handle);
-           if (result != kSuccess) {
-             ihs::log::error("Failed to create response handle");
-             promise->set_value(false);
-             return;
-           }
-         }
+// Hands a message to the engine.  Platform thread only.  On success |reply|, if
+// given, is called once with |user_data|; on failure it is not.
+static bool SendToEngine(FLUTTER_API_SYMBOL(FlutterEngine) flutter_engine,
+                         const char* channel,
+                         const uint8_t* message,
+                         const size_t message_size,
+                         const FlutterDesktopBinaryReply reply,
+                         void* user_data) {
+  FlutterPlatformMessageResponseHandle* response_handle = nullptr;
+  if (reply != nullptr && user_data != nullptr) {
+    const FlutterEngineResult result =
+        LibFlutterEngine->PlatformMessageCreateResponseHandle(
+            flutter_engine, reply, user_data, &response_handle);
+    if (result != kSuccess) {
+      ihs::log::error("Failed to create response handle");
+      return false;
+    }
+  }
 
-         const FlutterPlatformMessage platform_message = {
-             sizeof(FlutterPlatformMessage),
-             channel_copy.c_str(),
-             data.data(),
-             data.size(),
-             response_handle,
-         };
-         const FlutterEngineResult message_result =
-             LibFlutterEngine->SendPlatformMessage(flutter_engine,
-                                                   &platform_message);
+  const FlutterPlatformMessage platform_message = {
+      sizeof(FlutterPlatformMessage),
+      channel,
+      message,
+      message_size,
+      response_handle,
+  };
+  const FlutterEngineResult message_result =
+      LibFlutterEngine->SendPlatformMessage(flutter_engine, &platform_message);
 
-         if (response_handle != nullptr) {
-           LibFlutterEngine->PlatformMessageReleaseResponseHandle(
-               flutter_engine, response_handle);
-         }
-
-         promise->set_value(message_result == kSuccess);
-       });
-  return promise_future;
+  if (response_handle != nullptr) {
+    LibFlutterEngine->PlatformMessageReleaseResponseHandle(flutter_engine,
+                                                           response_handle);
+  }
+  return message_result == kSuccess;
 }
 
+// On the platform thread this sends at once and returns the result.  From any
+// other thread it posts the send and returns true, meaning queued: the caller
+// never waits for the platform thread, which may itself be waiting for a lock
+// the caller holds, or for the caller's thread to stop.
+//
+// A true return means the caller must leave |user_data| to |reply|.  If a
+// queued send then fails, |reply| is called with an empty message, which is
+// also what Dart's side sends when no handler is set.  If teardown detaches
+// the engine first, the send is dropped and |reply| is never called, since the
+// plugin it belongs to may be gone; whatever |user_data| owns is leaked.
+//
+// Queued sends run in the order they were posted.  There is no limit on how
+// many can be queued while the platform thread is busy, and a send made on the
+// platform thread, or a response to a message, can overtake them.
 bool FlutterDesktopMessengerSendWithReply(FlutterDesktopMessengerRef messenger,
                                           const char* channel,
                                           const uint8_t* message,
                                           const size_t message_size,
                                           const FlutterDesktopBinaryReply reply,
                                           void* user_data) {
-  // The singleton plugin_common_glib::MainLoop outlives the engine; its
-  // glib thread can dispatch a pending gst bus message to OnBusMessage
-  // on a freed VideoPlayer after teardown, which lands here via
-  // EventSink::Success → BinaryMessenger::Send. ~FlutterView calls
-  // SetEngine(nullptr) on the messenger before m_state destructs; we
-  // bail on null engine here so that late callbacks don't deref freed
-  // state. The lock is held only for the read — releasing it before
-  // f.wait() below, otherwise SetEngine(nullptr) and the wait deadlock
-  // each other (wait can't complete during shutdown).  A send posted from
-  // another thread is waited for only until teardown detaches the engine.
-  FlutterDesktopEngineState* engine = nullptr;
+  // A plugin's thread can call this after teardown has begun: the glib main
+  // loop, for one, outlives the engine.  ~FlutterView detaches the engine
+  // under this lock before it frees the engine state or the task runner, so
+  // both are used only while holding it.
+  FLUTTER_API_SYMBOL(FlutterEngine) flutter_engine = nullptr;
   {
     std::scoped_lock lock(messenger->GetMutex());
-    engine = messenger->GetEngine();
-  }
-  if (engine == nullptr || engine->platform_task_runner == nullptr) {
-    return false;
-  }
-  if (const auto task_runner = engine->platform_task_runner;
-      task_runner->IsThreadEqual(pthread_self())) {
-    FlutterPlatformMessageResponseHandle* response_handle = nullptr;
-    if (reply != nullptr && user_data != nullptr) {
-      const FlutterEngineResult result =
-          LibFlutterEngine->PlatformMessageCreateResponseHandle(
-              messenger->GetEngine()->flutter_engine, reply, user_data,
-              &response_handle);
-      if (result != kSuccess) {
-        ihs::log::error("Failed to create response handle");
-        return false;
-      }
+    const FlutterDesktopEngineState* engine = messenger->GetEngine();
+    if (engine == nullptr || engine->platform_task_runner == nullptr) {
+      return false;
     }
-
-    const FlutterPlatformMessage platform_message = {
-        sizeof(FlutterPlatformMessage),
-        channel,
-        message,
-        message_size,
-        response_handle,
-    };
-
-    const FlutterEngineResult message_result =
-        LibFlutterEngine->SendPlatformMessage(
-            messenger->GetEngine()->flutter_engine, &platform_message);
-
-    if (response_handle != nullptr) {
-      LibFlutterEngine->PlatformMessageReleaseResponseHandle(
-          messenger->GetEngine()->flutter_engine, response_handle);
+    if (!engine->platform_task_runner->IsThreadEqual(pthread_self())) {
+      messenger->AddRef();
+      std::shared_ptr<FlutterDesktopMessenger> keep(
+          messenger, [](FlutterDesktopMessenger* m) { m->Release(); });
+      // Posting only queues the task, so it cannot need the lock held here.
+      asio::post(
+          *engine->platform_task_runner->GetStrandContext(),
+          [keep = std::move(keep), channel_copy = std::string(channel),
+           data = std::vector<uint8_t>(message, message + message_size), reply,
+           user_data]() {
+            // Read now, not when posted: the engine may be detached since.
+            FLUTTER_API_SYMBOL(FlutterEngine) attached = nullptr;
+            {
+              std::scoped_lock task_lock(keep->GetMutex());
+              if (const auto* e = keep->GetEngine(); e != nullptr) {
+                attached = e->flutter_engine;
+              }
+            }
+            if (attached == nullptr) {
+              return;
+            }
+            if (!SendToEngine(attached, channel_copy.c_str(), data.data(),
+                              data.size(), reply, user_data)) {
+              ihs::log::error("A queued message on {} could not be sent",
+                              channel_copy);
+              if (reply != nullptr && user_data != nullptr) {
+                reply(nullptr, 0, user_data);
+              }
+            }
+          });
+      return true;
     }
-
-    return message_result == kSuccess;
+    flutter_engine = engine->flutter_engine;
   }
-
-  // Off the platform thread: post.  The posted task owns copies of the
-  // channel and the message, so a send that wants no reply (an EventSink's
-  // events, for one) returns as soon as it is posted.  Waiting for it here
-  // deadlocks whenever the platform thread is itself waiting on the sender:
-  // a plugin that holds a lock while it sends, and whose platform-thread
-  // handler takes that lock (video_player_linux's event stream cancel at
-  // dispose), or a streaming thread that sends while the platform thread
-  // stops its pipeline.  The posts run in order on the platform thread, so
-  // the messages keep their order.
-  auto f = PostMessengerSendWithReply(messenger, engine, channel, message,
-                                      message_size, reply, user_data);
-  if (reply == nullptr) {
-    return true;
-  }
-  // A reply was asked for: wait for the result -- but not past teardown.
-  // ~FlutterView detaches the engine before it stops the engine; from then
-  // on the platform thread is busy tearing down and may never run the post,
-  // and a caller blocked here stalls everything waiting on it in turn.
-  return WaitForPostedSend(
-      f,
-      [messenger] {
-        std::scoped_lock lock(messenger->GetMutex());
-        return messenger->GetEngine() == nullptr;
-      },
-      std::chrono::milliseconds(20));
+  // Not under the lock: the engine may call back into the messenger.
+  return SendToEngine(flutter_engine, channel, message, message_size, reply,
+                      user_data);
 }
 
 bool FlutterDesktopMessengerSend(FlutterDesktopMessengerRef messenger,
