@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -35,6 +36,7 @@
 
 #include "logging/logger.hpp"
 #include "logging/logging.h"
+#include "security/sha256.h"
 
 namespace ihs::security {
 
@@ -48,7 +50,7 @@ constexpr size_t kMaxManifestBytes = 16 * 1024 * 1024;
 
 bool IsOurs(const std::string_view name) {
   return name == kCacheManifest || name == kCacheManifestTmp ||
-         name == kCacheLock;
+         name == kCacheLock || name == kCacheSums;
 }
 
 void CloseFd(int& fd) {
@@ -218,32 +220,60 @@ bool NextNumber(std::string_view& text, T& out, const int base = 10) {
   return true;
 }
 
-std::optional<std::string> ReadManifest(const int dir_fd, const uid_t owner) {
-  const int fd =
-      ::openat(dir_fd, kCacheManifest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) {
-    return std::nullopt;
-  }
+struct RecordText {
+  bool present = false;
   std::string text;
+  // Why a record that is present cannot be used; empty when it can.
+  std::string problem;
+};
+
+// Reads one of our records in @p dir_fd.  O_NONBLOCK so a FIFO put there
+// cannot hang the open.
+RecordText ReadRecord(const int dir_fd,
+                      const char* name,
+                      const uid_t owner,
+                      const bool allow_root) {
+  RecordText record;
+  const int fd =
+      ::openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    const int error = errno;
+    record.present = error != ENOENT;
+    if (error == ELOOP) {
+      record.problem = "is a symbolic link";
+    } else if (record.present) {
+      record.problem = std::string("cannot be read: ") + std::strerror(error);
+    }
+    return record;
+  }
+  record.present = true;
   struct stat st{};
-  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == owner &&
-      static_cast<size_t>(st.st_size) <= kMaxManifestBytes) {
-    text.resize(static_cast<size_t>(st.st_size));
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    record.problem = "is not a file";
+  } else if (st.st_uid != owner && !(allow_root && st.st_uid == 0)) {
+    record.problem = "is owned by uid " + std::to_string(st.st_uid);
+  } else if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    record.problem = "can be written by others";
+  } else if (static_cast<size_t>(st.st_size) > kMaxManifestBytes) {
+    record.problem = "is too large";
+  } else {
+    record.text.resize(static_cast<size_t>(st.st_size));
     size_t got = 0;
-    while (got < text.size()) {
-      const ssize_t n = ::read(fd, text.data() + got, text.size() - got);
+    while (got < record.text.size()) {
+      const ssize_t n =
+          ::read(fd, record.text.data() + got, record.text.size() - got);
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
       if (n <= 0) {
+        record.problem = "cannot be read in full";
         break;
       }
       got += static_cast<size_t>(n);
     }
-    text.resize(got);
-  } else {
-    // Not ours, or not a file: present, but nothing we can trust.
-    text = "?";
   }
   ::close(fd);
-  return text;
+  return record;
 }
 
 // A shell that was just killed can hold its lock for a moment after it is
@@ -262,6 +292,45 @@ bool TakeLock(const int fd) {
     std::this_thread::sleep_for(kWait);
   }
   return false;
+}
+
+// The SHA-256 of a file below @p dir_fd.  nullopt, with the reason in
+// @p problem, when it cannot be read or has grown past @p size since the walk.
+std::optional<std::string> HashFile(const int dir_fd,
+                                    const std::string& path,
+                                    uint64_t size,
+                                    std::string& problem) {
+  const int fd = ::openat(dir_fd, path.c_str(),
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    problem = std::strerror(errno);
+    return std::nullopt;
+  }
+  Sha256 hash;
+  std::vector<char> buffer(size_t{64} * 1024);
+  bool done = false;
+  while (!done) {
+    const ssize_t n = ::read(fd, buffer.data(), buffer.size());
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n < 0) {
+      problem = std::strerror(errno);
+      break;
+    }
+    if (static_cast<uint64_t>(n) > size) {
+      problem = "it is growing";
+      break;
+    }
+    size -= static_cast<uint64_t>(n);
+    hash.Update(buffer.data(), static_cast<size_t>(n));
+    done = n == 0;
+  }
+  ::close(fd);
+  if (!done) {
+    return std::nullopt;
+  }
+  return hash.HexDigest();
 }
 
 bool WriteAll(const int fd, const std::string& text) {
@@ -409,6 +478,75 @@ std::vector<std::string> CompareToManifest(const CacheTree& recorded,
   return findings;
 }
 
+std::optional<CacheSums> ParseSums(const std::string_view text) {
+  constexpr size_t kHexSize = 64;
+  std::istringstream in{std::string(text)};
+  std::string line;
+  CacheSums sums;
+  while (std::getline(in, line)) {
+    // "<hex>  <path>", or "<hex> *<path>" for sha256sum --binary.
+    if (line.size() <= kHexSize + 2 ||
+        line.find_first_not_of("0123456789abcdef") != kHexSize ||
+        line[kHexSize] != ' ' ||
+        (line[kHexSize + 1] != ' ' && line[kHexSize + 1] != '*')) {
+      return std::nullopt;
+    }
+    std::string path = line.substr(kHexSize + 2);
+    if (path.compare(0, 2, "./") == 0) {
+      path.erase(0, 2);
+    }
+    if (path.empty() ||
+        !sums.emplace(std::move(path), line.substr(0, kHexSize)).second) {
+      return std::nullopt;
+    }
+  }
+  return sums;
+}
+
+std::vector<std::string> CompareToSums(const CacheSums& recorded,
+                                       const CacheTree& tree,
+                                       const int dir_fd,
+                                       const uint64_t max_bytes) {
+  std::vector<std::string> findings;
+  uint64_t total = 0;
+  for (const auto& [path, entry] : tree) {
+    total += entry.size;
+  }
+  if (total > max_bytes) {
+    findings.push_back("too large to check: " + std::to_string(total) +
+                       " bytes, and the limit is " + std::to_string(max_bytes));
+    return findings;
+  }
+  for (const auto& [path, entry] : tree) {
+    if (entry.type != 'f') {
+      continue;
+    }
+    const auto it = recorded.find(path);
+    if (it == recorded.end()) {
+      findings.push_back("not in the shipped record: " + path);
+      continue;
+    }
+    std::string problem;
+    const auto digest = HashFile(dir_fd, path, entry.size, problem);
+    if (!digest) {
+      std::string finding = "cannot be read (";
+      finding += problem;
+      finding += "): ";
+      finding += path;
+      findings.push_back(std::move(finding));
+    } else if (*digest != it->second) {
+      findings.push_back("does not match the shipped record: " + path);
+    }
+  }
+  for (const auto& [path, digest] : recorded) {
+    const auto it = tree.find(path);
+    if (it == tree.end() || it->second.type != 'f') {
+      findings.push_back("in the shipped record but missing: " + path);
+    }
+  }
+  return findings;
+}
+
 bool PurgeCacheDir(const std::filesystem::path& dir) {
   std::error_code ec;
   const auto status = std::filesystem::symlink_status(dir, ec);
@@ -486,14 +624,7 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
 
   read_only_ = root.state == CacheDirState::kReadOnly;
   if (read_only_) {
-    // Shipped in the image: nothing to lock or record, and the files belong to
-    // whoever built it.  Check who can change them.
-    std::error_code ec;
-    if (!std::filesystem::exists(std::filesystem::symlink_status(dir_, ec))) {
-      return;
-    }
-    const auto scan = ScanCacheDir(dir_, euid, true);
-    Act(policy, scan.findings, false);
+    CheckReadOnly(policy);
     return;
   }
 
@@ -502,7 +633,7 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
     Act(policy,
         {dir_.string() + " is not a directory the shell can lock, or is a "
                          "symbolic link"},
-        false);
+        {});
     return;
   }
   if (!TakeLock(lock_fd_)) {
@@ -521,19 +652,23 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
   }
 
   auto scan = ScanCacheDir(dir_fd_, euid, false);
-  const auto manifest_text = ReadManifest(dir_fd_, euid);
+  const auto manifest = ReadRecord(dir_fd_, kCacheManifest, euid, false);
   // From here a run that does not reach RecordCleanShutdown leaves no
   // manifest behind.
-  if (manifest_text && ::unlinkat(dir_fd_, kCacheManifest, 0) != 0) {
+  if (manifest.present && ::unlinkat(dir_fd_, kCacheManifest, 0) != 0) {
     scan.findings.emplace_back("cannot remove the manifest");
   }
 
-  bool unverified = false;
+  std::string unverified;
   auto findings = std::move(scan.findings);
-  if (!manifest_text) {
+  if (!manifest.present) {
     // Only the directory itself means there is nothing to verify.
-    unverified = scan.tree.size() > 1;
-  } else if (const auto recorded = ParseManifest(*manifest_text)) {
+    if (scan.tree.size() > 1) {
+      unverified = "no record of a clean shutdown";
+    }
+  } else if (!manifest.problem.empty()) {
+    findings.push_back("the manifest " + manifest.problem);
+  } else if (const auto recorded = ParseManifest(manifest.text)) {
     const auto changes = CompareToManifest(*recorded, scan.tree);
     findings.insert(findings.end(), changes.begin(), changes.end());
   } else {
@@ -549,22 +684,65 @@ void CacheGuard::Check(const SecurityConfig& config, const CacheDir& root) {
                  dir_.string(), us, scan.tree.size());
 }
 
+void CacheGuard::CheckReadOnly(const CachePolicy policy) {
+  // Shipped in the image: nothing to lock, and the files belong to whoever
+  // built it.  Check who can change them, then what is in them.
+  const auto start = std::chrono::steady_clock::now();
+  const uid_t euid = ::geteuid();
+  int fd =
+      ::open(dir_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    const int error = errno;
+    if (error != ENOENT) {
+      Act(policy,
+          {dir_.string() +
+           " cannot be opened as a directory: " + std::strerror(error)},
+          {});
+    }
+    return;
+  }
+  auto scan = ScanCacheDir(fd, euid, true);
+  auto findings = std::move(scan.findings);
+  std::string unverified;
+  const auto record = ReadRecord(fd, kCacheSums, euid, true);
+  if (!record.present) {
+    // Only directories means there is nothing to verify.
+    if (std::any_of(scan.tree.begin(), scan.tree.end(),
+                    [](const auto& item) { return item.second.type == 'f'; })) {
+      unverified = std::string("it is read-only and has no ") + kCacheSums;
+    }
+  } else if (!record.problem.empty()) {
+    findings.push_back(std::string(kCacheSums) + " " + record.problem);
+  } else if (const auto recorded = ParseSums(record.text)) {
+    const auto changes = CompareToSums(*recorded, scan.tree, fd);
+    findings.insert(findings.end(), changes.begin(), changes.end());
+  } else {
+    findings.push_back(std::string(kCacheSums) + " is not sha256sum output");
+  }
+  CloseFd(fd);
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  ihs::log::info("[security] cache: checked read-only {} in {} us ({} entries)",
+                 dir_.string(), us, scan.tree.size());
+  Act(policy, findings, unverified);
+}
+
 void CacheGuard::Act(const CachePolicy policy,
                      const std::vector<std::string>& findings,
-                     const bool unverified) {
-  if (findings.empty() && !unverified) {
+                     const std::string& unverified) {
+  if (findings.empty() && unverified.empty()) {
     return;
   }
   CachePolicy action = policy;
   if (findings.empty()) {
-    // No record of a clean shutdown: the first run with the check, or the last
-    // run crashed or was killed.  That is not evidence of tampering, so it
-    // never stops the shell -- a crash would otherwise keep it from starting
-    // again -- but the cache cannot be vouched for either.
-    ihs::log::warn(
-        "[security] cache: {} cannot be verified: no record of a clean "
-        "shutdown",
-        dir_.string());
+    // No record to compare with: the first run with the check, the last run
+    // crashed or was killed, or the image shipped a cache without one.  That is
+    // not evidence of tampering, so it never stops the shell -- a crash would
+    // otherwise keep it from starting again -- but the cache cannot be vouched
+    // for either.
+    ihs::log::warn("[security] cache: {} cannot be verified: {}", dir_.string(),
+                   unverified);
     if (action == CachePolicy::kExit || action == CachePolicy::kAbort) {
       action = CachePolicy::kPurge;
     }

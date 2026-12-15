@@ -110,7 +110,34 @@ The check takes one `lstat` per entry: about 0.1 to 0.3 ms for a typical cache. 
 
 The shell takes a lock in `flutter_engine/` for as long as it runs. A second shell sharing the cache cannot vouch for it: it logs a warning, leaves the cache alone and, unless the policy is `log`, runs without a persistent cache. Give each shell its own `IVI_CACHE_PATH`.
 
-A cache shipped read-only in the image has no record to compare with. Its entries must be owned by root or the shell's user, with nothing others can write; dm-verity or a signed image is what protects its contents.
+### A cache shipped read-only
+
+A cache warmed at build time and shipped in the image cannot use that record: inodes and ctimes change when files are copied. Ship `flutter_engine/.ihs-sha256sums` with it instead, which is plain `sha256sum` output. In the image recipe, as root, once the cache is in place:
+
+```sh
+(
+  set -e
+  cd "$CACHE_ROOT/flutter_engine"
+  rm -f .ihs-*
+  sums=$(mktemp)
+  find . -type f -exec sha256sum {} + > "$sums"
+  cp "$sums" .ihs-sha256sums
+  rm -f "$sums"
+  chown -R root:root .
+  chmod -R u=rwX,go=rX .
+)
+```
+
+The last two lines matter. The engine creates its directories `0700` and its files `0600`, so a cache warmed by another user is one the shell cannot read, and `exit` would then stop it at every start. The directories above `flutter_engine/` must let the shell's user through as well.
+
+When the shell finds it cannot write to the cache root, it hashes every file and compares. It reports a file that differs, is missing, or is not in the record, along with the ownership and mode findings above. Every entry must be readable by the shell. Entries and the record itself must be owned by root or the shell's user, with nothing others can write.
+
+- The shell never writes to or purges a read-only cache. `purge` runs without a persistent cache instead, like `disable`.
+- A read-only cache with no record is unverified. The engines run without it unless the policy is `log`.
+- Every file is read at each start, so the cost grows with the cache: about 17 ms per MB on a Raspberry Pi 4. A cache larger than 256 MB in total is a finding, whatever the record says, so `exit` and `abort` stop the shell.
+- The record is read only when the shell cannot write to the cache root. On a writable mount (a development image, `remount,rw` or an overlay) the shell treats the cache as its own: it finds no `.ihs-manifest`, and `purge`, `exit` and `abort` delete the cache, the shipped record included.
+
+The record catches a partial update, a corrupt image or a file changed on its own. It is not signed, so whoever can rewrite the cache can rewrite it too; dm-verity or a signed image is what protects the contents.
 
 ### Limits
 

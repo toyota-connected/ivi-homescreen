@@ -556,6 +556,7 @@ if (BUILD_SECURITY_HARDENING)
             security/cache_check.cc
             security/preload_check.cc
             security/security_config.cc
+            security/sha256.cc
             security/tracer_check.cc)
 endif ()
 
