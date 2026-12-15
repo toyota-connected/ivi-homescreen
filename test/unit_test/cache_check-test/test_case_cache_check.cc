@@ -16,6 +16,7 @@
 
 #include "security/cache_check.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -23,12 +24,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "cache_dir.h"
+#include "security/sha256.h"
 
 namespace {
 
@@ -40,14 +43,18 @@ using ihs::security::CachePolicy;
 using ihs::security::CacheScan;
 using ihs::security::CacheTree;
 using ihs::security::CompareToManifest;
+using ihs::security::CompareToSums;
 using ihs::security::FormatManifest;
 using ihs::security::kCacheLock;
 using ihs::security::kCacheManifest;
+using ihs::security::kCacheSums;
 using ihs::security::kEngineCacheDir;
 using ihs::security::ParseManifest;
+using ihs::security::ParseSums;
 using ihs::security::PurgeCacheDir;
 using ihs::security::ScanCacheDir;
 using ihs::security::SecurityConfig;
+using ihs::security::Sha256;
 
 bool Contains(const std::vector<std::string>& findings,
               const std::string& text) {
@@ -59,6 +66,12 @@ bool Contains(const std::vector<std::string>& findings,
 
 void Write(const fs::path& path, const std::string& text) {
   std::ofstream(path, std::ios::binary) << text;
+}
+
+std::string HashOf(const std::string& text) {
+  Sha256 hash;
+  hash.Update(text.data(), text.size());
+  return hash.HexDigest();
 }
 
 // A cache root of our own with an engine directory holding two files, the
@@ -107,6 +120,19 @@ class CacheCheck : public testing::Test {
   void EngineWrites(const std::string& text) const {
     fs::create_directories(engine_ / "v1/skia");
     Write(engine_ / "v1/skia/program", text);
+  }
+  // What an image recipe ships: sha256sum over the files SetUp wrote.
+  void ShipRecord() const {
+    Write(engine_ / kCacheSums, HashOf("more") + "  ./v1/skia/other\n" +
+                                    HashOf("binary") + "  ./v1/skia/program\n");
+  }
+  // Starts a shell on the read-only cache in a child; whether its engines
+  // would run without the cache is the exit code.
+  static int DisabledAfter(const CachePolicy policy, const CacheDir& root) {
+    {
+      const CacheGuard guard(With(policy), root);
+    }
+    return ihs::EngineCacheDisabled() ? 1 : 0;
   }
   [[nodiscard]] CacheScan Scan() const {
     return ScanCacheDir(engine_, geteuid(), false);
@@ -296,16 +322,91 @@ TEST_F(CacheCheck, ASecondShellLeavesALockedCacheAlone) {
   EXPECT_FALSE(ihs::EngineCacheDisabled());
 }
 
-TEST_F(CacheCheck, AReadOnlyCacheIsCheckedForWhoCanChangeIt) {
-  // Shipped in the image: no manifest, no lock, nothing written.
+TEST(Sha256, MatchesThePublishedVectors) {
+  EXPECT_EQ(HashOf(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  EXPECT_EQ(HashOf("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  EXPECT_EQ(HashOf("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  EXPECT_EQ(HashOf(std::string(1000000, 'a')),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+TEST(Sha256, DoesNotDependOnHowTheInputIsSplit) {
+  const std::string text(300, 'x');
+  const auto whole = HashOf(text);
+  for (const size_t step : {1u, 7u, 63u, 64u, 65u, 128u}) {
+    Sha256 hash;
+    for (size_t i = 0; i < text.size(); i += step) {
+      hash.Update(text.data() + i, std::min(step, text.size() - i));
+    }
+    EXPECT_EQ(hash.HexDigest(), whole) << step;
+  }
+}
+
+TEST(CacheSums, ReadsWhatSha256sumPrints) {
+  const std::string hex = HashOf("x");
+  const auto sums =
+      ParseSums(hex + "  ./a/b\n" + hex + " *c\n" + hex + "  with space\n");
+  ASSERT_TRUE(sums.has_value());
+  EXPECT_EQ(sums->size(), 3u);
+  EXPECT_EQ(sums->count("a/b"), 1u);
+  EXPECT_EQ(sums->count("c"), 1u);
+  EXPECT_EQ(sums->count("with space"), 1u);
+
+  EXPECT_FALSE(ParseSums("?").has_value());
+  EXPECT_FALSE(ParseSums(hex + "\n").has_value());
+  EXPECT_FALSE(ParseSums(hex.substr(1) + "  a\n").has_value());
+  EXPECT_FALSE(ParseSums(hex + "0  a\n").has_value());
+  EXPECT_FALSE(ParseSums(hex + "  a\n" + hex + "  ./a\n").has_value());
+  // sha256sum marks a name it had to escape with a leading backslash.
+  EXPECT_FALSE(ParseSums("\\" + hex + "  a\\nb\n").has_value());
+}
+
+TEST_F(CacheCheck, FlagsFilesThatDifferFromTheShippedRecord) {
+  ShipRecord();
+  const auto compare = [this] {
+    const int fd = open(engine_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    std::ifstream in(engine_ / kCacheSums);
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    const auto sums = ParseSums(text);
+    EXPECT_TRUE(sums.has_value());
+    auto findings = CompareToSums(*sums, Scan().tree, fd);
+    close(fd);
+    return findings;
+  };
+  EXPECT_TRUE(compare().empty());
+  EngineWrites("BINARY");  // the same size
+  Write(engine_ / "v1/skia/new", "x");
+  fs::remove(engine_ / "v1/skia/other");
+  const auto findings = compare();
+  EXPECT_TRUE(
+      Contains(findings, "does not match the shipped record: v1/skia/program"));
+  EXPECT_TRUE(Contains(findings, "not in the shipped record: v1/skia/new"));
+  EXPECT_TRUE(
+      Contains(findings, "in the shipped record but missing: v1/skia/other"));
+  EXPECT_EQ(findings.size(), 3u) << testing::PrintToString(findings);
+}
+
+TEST_F(CacheCheck, AReadOnlyCacheThatMatchesItsRecordIsUsed) {
+  ShipRecord();
   fs::permissions(engine_, fs::perms::owner_read | fs::perms::owner_exec);
   {
-    CacheGuard guard(With(CachePolicy::kPurge), Root(CacheDirState::kReadOnly));
+    CacheGuard guard(With(CachePolicy::kExit), Root(CacheDirState::kReadOnly));
     guard.RecordCleanShutdown();
   }
   EXPECT_FALSE(fs::exists(engine_ / kCacheLock));
   EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
   EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_FALSE(ihs::EngineCacheDisabled());
+}
+
+TEST_F(CacheCheck, AnEmptyReadOnlyCacheNeedsNoRecord) {
+  fs::remove_all(engine_ / "v1");
+  const CacheGuard guard(With(CachePolicy::kExit),
+                         Root(CacheDirState::kReadOnly));
   EXPECT_FALSE(ihs::EngineCacheDisabled());
 }
 
@@ -367,6 +468,43 @@ TEST_F(CacheCheckDeathTest, DisablePolicyTakesTheCacheFromTheEngine) {
       testing::ExitedWithCode(0), "");
   EXPECT_FALSE(fs::exists(engine_ / kCacheManifest));
   EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+TEST_F(CacheCheckDeathTest, AReadOnlyCacheWithoutARecordIsNotUsed) {
+  const auto root = Root(CacheDirState::kReadOnly);
+  // Unverified, not tampered: exit does not stop the shell.
+  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kExit, root)),
+              testing::ExitedWithCode(1), "");
+  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge, root)),
+              testing::ExitedWithCode(1), "");
+  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kLog, root)),
+              testing::ExitedWithCode(0), "");
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+}
+
+TEST_F(CacheCheckDeathTest, ATamperedReadOnlyCacheIsNotUsedOrPurged) {
+  ShipRecord();
+  EngineWrites("tamper");
+  const auto root = Root(CacheDirState::kReadOnly);
+  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge, root)),
+              testing::ExitedWithCode(1), "");
+  EXPECT_TRUE(fs::exists(engine_ / "v1/skia/program"));
+  EXPECT_EXIT(
+      {
+        const CacheGuard guard(With(CachePolicy::kExit), root);
+        std::_Exit(0);
+      },
+      testing::ExitedWithCode(EXIT_FAILURE), "");
+}
+
+TEST_F(CacheCheckDeathTest, ARecordOthersCanWriteIsNotTrusted) {
+  ShipRecord();
+  fs::permissions(engine_ / kCacheSums, fs::perms::owner_read |
+                                            fs::perms::owner_write |
+                                            fs::perms::others_write);
+  EXPECT_EXIT(std::_Exit(DisabledAfter(CachePolicy::kPurge,
+                                       Root(CacheDirState::kReadOnly))),
+              testing::ExitedWithCode(1), "");
 }
 
 }  // namespace

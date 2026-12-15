@@ -45,6 +45,10 @@ inline constexpr char kEngineCacheDir[] = "flutter_engine";
 inline constexpr char kCacheManifest[] = ".ihs-manifest";
 inline constexpr char kCacheManifestTmp[] = ".ihs-manifest.tmp";
 inline constexpr char kCacheLock[] = ".ihs-lock";
+// The record shipped with a read-only cache: sha256sum output, one line per
+// file.  Inodes and ctimes change when files are copied into an image, so it
+// holds content hashes instead.
+inline constexpr char kCacheSums[] = ".ihs-sha256sums";
 
 struct CacheEntry {
   char type = 'f';  // 'd' directory, 'f' regular file
@@ -89,6 +93,19 @@ std::optional<CacheTree> ParseManifest(std::string_view text);
 std::vector<std::string> CompareToManifest(const CacheTree& recorded,
                                            const CacheTree& now);
 
+// Path to SHA-256 in lower-case hex.
+using CacheSums = std::map<std::string, std::string>;
+
+// Reads what `find . -type f | xargs sha256sum` prints, with or without the
+// leading "./".  nullopt when a line is anything else or a path repeats.
+std::optional<CacheSums> ParseSums(std::string_view text);
+
+// Hashes every file in @p tree, read below @p dir_fd, and returns one finding
+// per file added, removed or changed since @p recorded.
+std::vector<std::string> CompareToSums(const CacheSums& recorded,
+                                       const CacheTree& tree,
+                                       int dir_fd);
+
 // Removes everything in the engine directory except the lock, and makes the
 // directory 0700.  A path that is not a directory is replaced with an empty
 // one.  False if anything is left.
@@ -100,6 +117,8 @@ bool PurgeCacheDir(const std::filesystem::path& dir);
 // the policy is log, runs without a persistent cache.  Its manifest is
 // removed: a run that does not reach RecordCleanShutdown leaves
 // none, and the next start treats the cache as unverified, not tampered.
+// A read-only cache is compared with the kCacheSums shipped in it instead, and
+// is never written; without one it is unverified too.
 class CacheGuard {
  public:
   CacheGuard(const SecurityConfig& config, const CacheDir& root);
@@ -113,9 +132,11 @@ class CacheGuard {
 
  private:
   void Check(const SecurityConfig& config, const CacheDir& root);
+  void CheckReadOnly(CachePolicy policy);
+  // @p unverified says why the cache cannot be vouched for; empty when it can.
   void Act(CachePolicy policy,
            const std::vector<std::string>& findings,
-           bool unverified);
+           const std::string& unverified);
   bool OpenAndLock();
 
   std::filesystem::path dir_;
