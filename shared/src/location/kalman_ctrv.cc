@@ -36,7 +36,6 @@ constexpr double kOmegaEps = 1.0e-4;  // rad/s
 constexpr double kDefaultSigmaA = 2.0;   // m/s^2
 constexpr double kDefaultSigmaW = 0.15;  // rad/s^2
 // Seed variances for the states a single position cannot observe.
-constexpr double kInitHeadingVar = kPi * kPi;   // rad^2 (heading unknown)
 constexpr double kInitSpeedVar = 50.0 * 50.0;   // (m/s)^2
 constexpr double kInitYawRateVar = 1.0 * 1.0;   // (rad/s)^2
 constexpr double kDefaultPosVar = 10.0 * 10.0;  // m^2
@@ -46,6 +45,21 @@ constexpr double kChi2Gate1Dof = 10.828;
 constexpr int kMaxConsecutiveRejects = 3;
 constexpr double kReanchorMeters = 10000.0;
 constexpr double kMinSpeedForBearing = 0.5;
+// The course is known, and CTRV can take over, once its 1-sigma is below this.
+// With a measured speed the bound is looser: the speed says it is moving, and
+// cannot be what is wrong about the course.
+constexpr double kMaxCourseSigma = 0.25;          // rad
+constexpr double kMaxCourseSigmaMeasured = 0.40;  // rad
+// Too slow for a course: below this a measured speed is standing still.
+constexpr double kMinSpeedForCourse = 1.0;  // m/s
+// Past this heading variance CTRV's linearization says nothing; find the
+// course again.
+constexpr double kLostHeadingVar = 1.0;  // rad^2
+// A measurement this much older than the newest is still used: separate
+// sources do not deliver in step.
+constexpr double kMaxLateness = 0.5;  // s
+// How long a speed sample vouches for the speed.
+constexpr double kSpeedMaxAge = 2.0;  // s
 
 double MetersPerDegLon(double lat_deg) {
   // Clamp near the poles (cos -> 0) so the meters<->degrees divisor stays
@@ -114,7 +128,57 @@ double ParseNamed(const char* config, const char* key, double fallback) {
              : fallback;
 }
 
+// Position and velocity along one axis, constant velocity, with their 2x2
+// covariance.
+struct Axis {
+  double p = 0.0;
+  double v = 0.0;
+  double ppp = 0.0;
+  double ppv = 0.0;
+  double pvv = 0.0;
+
+  // @qa is the acceleration variance.
+  void Predict(double dt, double qa) {
+    const double h = 0.5 * dt * dt;
+    p += v * dt;
+    ppp += dt * (2.0 * ppv + dt * pvv) + qa * h * h;
+    ppv += dt * pvv + qa * h * dt;
+    pvv += qa * dt * dt;
+  }
+  void CorrectPosition(double y, double r) {
+    const double s = ppp + r;
+    const double kp = ppp / s;
+    const double kv = ppv / s;
+    p += kp * y;
+    v += kv * y;
+    pvv -= kv * ppv;
+    ppv *= 1.0 - kp;
+    ppp *= 1.0 - kp;
+  }
+  void CorrectVelocity(double measured, double r) {
+    const double s = pvv + r;
+    if (!(s > 0.0)) {
+      return;
+    }
+    const double kp = ppv / s;
+    const double kv = pvv / s;
+    const double y = measured - v;
+    p += kp * y;
+    v += kv * y;
+    ppp -= kp * ppv;
+    ppv *= 1.0 - kv;
+    pvv *= 1.0 - kv;
+  }
+};
+
 // Constant-turn-rate-and-velocity extended Kalman filter.
+//
+// CTRV is linearized about its heading, and one position gives none. Started
+// on a guess, the first speed measurement makes it confident of motion along
+// the guess, and on most courses it then rejects the fixes that say otherwise.
+// So the filter begins by finding the course: position and velocity on two
+// independent axes, which is linear and needs no heading. When the velocity
+// points somewhere, its state and covariance become CTRV's.
 class KalmanCtrv {
  public:
   // @qa_var / @qw_var are the acceleration / yaw-acceleration noise variances
@@ -149,6 +213,10 @@ class KalmanCtrv {
     if (dt < 0.0) {
       dt = 0.0;
     }
+    if (!course_known_) {
+      EstimateFindingCourse(t_monotonic_ns, dt, out);
+      return 1;
+    }
     Vec5 x = x_;
     Mat5 p = p_;
     PredictInto(x_, p_, dt, x, p);
@@ -158,19 +226,8 @@ class KalmanCtrv {
     out.mode = last_mode_;
     const double v = x[3];
     out.speed_mps = std::fabs(v);
-    const double ve = v * std::cos(x[2]);
-    const double vn = v * std::sin(x[2]);
-    if (out.speed_mps > kMinSpeedForBearing) {
-      double course = std::atan2(ve, vn) * 180.0 / kPi;  // clockwise from north
-      if (course < 0.0) {
-        course += 360.0;
-      }
-      out.bearing_deg = course;
-      out.has_bearing = 1;
-    } else {
-      out.bearing_deg = 0.0;
-      out.has_bearing = 0;
-    }
+    SetBearing(v * std::cos(x[2]), v * std::sin(x[2]),
+               out.speed_mps > kMinSpeedForBearing, out);
     out.t_monotonic_ns = t_monotonic_ns;
     out.sigma_e_m = std::sqrt(p[0][0] > 0.0 ? p[0][0] : 0.0);
     out.sigma_n_m = std::sqrt(p[1][1] > 0.0 ? p[1][1] : 0.0);
@@ -287,21 +344,147 @@ class KalmanCtrv {
     p_out = pn;
   }
 
-  void Predict(double dt) { PredictInto(x_, p_, dt, x_, p_); }
+  // Moves the state, whichever it is, forward by dt.
+  void Advance(double dt, uint64_t t_ns) {
+    if (dt <= 0.0) {
+      return;
+    }
+    if (course_known_) {
+      PredictInto(x_, p_, dt, x_, p_);
+      if (p_[2][2] > kLostHeadingVar) {
+        LoseCourse();
+      }
+    } else {
+      east_.Predict(dt, qa_);
+      north_.Predict(dt, qa_);
+    }
+    last_t_ns_ = t_ns;
+  }
+
+  static void SetBearing(double ve, double vn, bool moving, IhsPosition& out) {
+    double course = 0.0;
+    if (moving) {
+      course = std::atan2(ve, vn) * 180.0 / kPi;  // clockwise from north
+      if (course < 0.0) {
+        course += 360.0;
+      }
+    }
+    out.bearing_deg = course;
+    out.has_bearing = moving ? 1 : 0;
+  }
+
+  [[nodiscard]] bool SpeedIsFresh(uint64_t t_ns) const {
+    return have_speed_ &&
+           std::fabs(static_cast<double>(static_cast<int64_t>(t_ns) -
+                                         static_cast<int64_t>(speed_t_ns_)) *
+                     1e-9) <= kSpeedMaxAge;
+  }
+
+  // Estimate() while the course is not known.
+  void EstimateFindingCourse(uint64_t t_ns, double dt, IhsPosition& out) const {
+    Axis e = east_;
+    Axis n = north_;
+    e.Predict(dt, qa_);
+    n.Predict(dt, qa_);
+    out.latitude = anchor_lat_ + n.p / kMetersPerDegLat;
+    out.longitude = anchor_lon_ + e.p / MetersPerDegLon(anchor_lat_);
+    out.mode = last_mode_;
+    const double v = std::hypot(e.v, n.v);
+    const double var_v = 0.5 * (e.pvv + n.pvv);
+    const bool measured = SpeedIsFresh(t_ns);
+    out.speed_mps = measured ? speed_ : v;
+    SetBearing(e.v, n.v, std::fmin(v, out.speed_mps) > kMinSpeedForBearing,
+               out);
+    out.t_monotonic_ns = t_ns;
+    out.sigma_e_m = std::sqrt(std::fmax(e.ppp, 0.0));
+    out.sigma_n_m = std::sqrt(std::fmax(n.ppp, 0.0));
+    out.sigma_v_mps = std::sqrt(
+        std::fmax(measured ? speed_var_ + qa_ * dt * dt : var_v, 0.0));
+  }
+
+  // Hands over to CTRV once the velocity gives a course.
+  void FindCourse() {
+    const double ve = east_.v;
+    const double vn = north_.v;
+    const double v2 = ve * ve + vn * vn;
+    const bool measured = SpeedIsFresh(last_t_ns_);
+    if (measured && speed_ < kMinSpeedForCourse) {
+      return;
+    }
+    if (v2 < kMinSpeedForCourse * kMinSpeedForCourse) {
+      return;
+    }
+    const double var_psi =
+        (vn * vn * east_.pvv + ve * ve * north_.pvv) / (v2 * v2);
+    const double limit = measured ? kMaxCourseSigmaMeasured : kMaxCourseSigma;
+    if (var_psi > limit * limit) {
+      return;
+    }
+    const double v = std::sqrt(v2);
+    x_ = {east_.p, north_.p, std::atan2(vn, ve), v, 0.0};
+    // J P J^T, J the derivative of (px, py, psi, v) by (px, py, ve, vn).
+    const double psi_e = -vn / v2;
+    const double psi_n = ve / v2;
+    const double v_e = ve / v;
+    const double v_n = vn / v;
+    p_ = Zero5();
+    p_[0][0] = east_.ppp;
+    p_[1][1] = north_.ppp;
+    p_[0][2] = p_[2][0] = psi_e * east_.ppv;
+    p_[1][2] = p_[2][1] = psi_n * north_.ppv;
+    p_[0][3] = p_[3][0] = v_e * east_.ppv;
+    p_[1][3] = p_[3][1] = v_n * north_.ppv;
+    p_[2][2] = var_psi;
+    p_[2][3] = p_[3][2] = psi_e * v_e * east_.pvv + psi_n * v_n * north_.pvv;
+    p_[3][3] = v_e * v_e * east_.pvv + v_n * v_n * north_.pvv;
+    p_[4][4] = kInitYawRateVar;
+    course_known_ = true;
+    if (measured) {
+      CorrectScalar(/*state=*/3, speed_, speed_var_);
+    }
+  }
+
+  // The heading has drifted too far to linearize about, as after standing with
+  // no fix saying which way it points: back to finding it.
+  void LoseCourse() {
+    const double c = std::cos(x_[2]);
+    const double s = std::sin(x_[2]);
+    const double v = x_[3];
+    const double across = v * v * p_[2][2];
+    east_ = {x_[0], v * c, p_[0][0], 0.0, c * c * p_[3][3] + s * s * across};
+    north_ = {x_[1], v * s, p_[1][1], 0.0, s * s * p_[3][3] + c * c * across};
+    course_known_ = false;
+  }
 
   void Seed(double lat, double lon, double var_e, double var_n, uint64_t t_ns) {
     anchor_lat_ = lat;
     anchor_lon_ = lon;
-    x_ = {0.0, 0.0, 0.0, 0.0, 0.0};
-    p_ = Zero5();
-    p_[0][0] = var_e;
-    p_[1][1] = var_n;
-    p_[2][2] = kInitHeadingVar;
-    p_[3][3] = kInitSpeedVar;
-    p_[4][4] = kInitYawRateVar;
+    east_ = {0.0, 0.0, var_e, 0.0, kInitSpeedVar};
+    north_ = {0.0, 0.0, var_n, 0.0, kInitSpeedVar};
+    course_known_ = false;
     last_t_ns_ = t_ns;
+    last_fix_t_ns_ = t_ns;
     have_state_ = true;
     consecutive_rejects_ = 0;
+  }
+
+  // Gates a fix on its normalized innovation squared. A persistent run of
+  // rejections starts over from the fix.
+  bool Rejected(double nis,
+                const IhsMeasurement& m,
+                double var_e,
+                double var_n,
+                int mode) {
+    if (nis <= kChi2Gate2Dof) {
+      consecutive_rejects_ = 0;
+      last_mode_ = mode;  // measurement accepted
+      return false;
+    }
+    if (++consecutive_rejects_ >= kMaxConsecutiveRejects) {
+      Seed(m.value[0], m.value[1], var_e, var_n, m.t_monotonic_ns);
+      last_mode_ = mode;  // reset adopts the measurement
+    }
+    return true;
   }
 
   void UpdatePosition(const IhsMeasurement& m) {
@@ -323,16 +506,33 @@ class KalmanCtrv {
       return;
     }
     const double dt = SecondsSince(m.t_monotonic_ns);
-    if (dt < 0.0) {
-      return;  // out of order: drop
+    if (dt < -kMaxLateness || m.t_monotonic_ns < last_fix_t_ns_) {
+      return;  // too old, or older than a fix already used: drop
     }
-    Predict(dt);
-    last_t_ns_ = m.t_monotonic_ns;
+    last_fix_t_ns_ = m.t_monotonic_ns;
+    Advance(dt, m.t_monotonic_ns);
 
     const double z_e = (lon - anchor_lon_) * MetersPerDegLon(anchor_lat_);
     const double z_n = (lat - anchor_lat_) * kMetersPerDegLat;
-    const double y_e = z_e - x_[0];
-    const double y_n = z_n - x_[1];
+    // A late fix is compared with where the state was at its time.
+    const double late = dt < 0.0 ? dt : 0.0;
+    if (!course_known_) {
+      const double y_e = z_e - (east_.p + east_.v * late);
+      const double y_n = z_n - (north_.p + north_.v * late);
+      const double nis =
+          y_e * y_e / (east_.ppp + var_e) + y_n * y_n / (north_.ppp + var_n);
+      if (Rejected(nis, m, var_e, var_n, mode)) {
+        return;
+      }
+      east_.CorrectPosition(y_e, var_e);
+      north_.CorrectPosition(y_n, var_n);
+      FindCourse();
+      ReanchorIfFar();
+      return;
+    }
+    const Vec5 at = PredictState(x_, late);
+    const double y_e = z_e - at[0];
+    const double y_n = z_n - at[1];
     // S = H P H^T + R (top-left 2x2 of P plus R), H = [I2 | 0].
     const double s00 = p_[0][0] + var_e;
     const double s01 = p_[0][1];
@@ -349,15 +549,9 @@ class KalmanCtrv {
     const double si11 = s00 * inv;
     const double nis =
         y_e * (si00 * y_e + si01 * y_n) + y_n * (si10 * y_e + si11 * y_n);
-    if (nis > kChi2Gate2Dof) {
-      if (++consecutive_rejects_ >= kMaxConsecutiveRejects) {
-        Seed(lat, lon, var_e, var_n, m.t_monotonic_ns);
-        last_mode_ = mode;  // reset adopts the measurement
-      }
+    if (Rejected(nis, m, var_e, var_n, mode)) {
       return;
     }
-    consecutive_rejects_ = 0;
-    last_mode_ = mode;  // measurement accepted
 
     // K = P H^T S^-1 (P H^T is the first two columns of P).
     std::array<std::array<double, 2>, 5> k{};
@@ -387,13 +581,29 @@ class KalmanCtrv {
       return;  // no position anchor yet; a scalar alone cannot seed a fix
     }
     const double dt = SecondsSince(m.t_monotonic_ns);
-    if (dt < 0.0) {
+    if (dt < -kMaxLateness || !std::isfinite(m.value[0])) {
       return;
     }
-    Predict(dt);
-    last_t_ns_ = m.t_monotonic_ns;
+    Advance(dt, m.t_monotonic_ns);
+    if (state == 3) {
+      speed_ = std::fabs(m.value[0]);
+      speed_var_ = r;
+      speed_t_ns_ = m.t_monotonic_ns;
+      have_speed_ = true;
+    }
+    if (course_known_) {
+      CorrectScalar(state, m.value[0], r);
+    } else if (state == 3 && speed_ < kMinSpeedForCourse) {
+      // Standing: no velocity on either axis, whatever the course. More than
+      // that a speed does not say before there is a course.
+      const double still = speed_ * speed_ + r;
+      east_.CorrectVelocity(0.0, still);
+      north_.CorrectVelocity(0.0, still);
+    }
+  }
 
-    const double y = m.value[0] - x_[state];
+  void CorrectScalar(std::size_t state, double measured, double r) {
+    const double y = measured - x_[state];
     const double s = p_[state][state] + r;
     if (!(s > 0.0)) {
       return;
@@ -430,23 +640,35 @@ class KalmanCtrv {
   }
 
   void ReanchorIfFar() {
-    if (std::sqrt(x_[0] * x_[0] + x_[1] * x_[1]) <= kReanchorMeters) {
+    double& e = course_known_ ? x_[0] : east_.p;
+    double& n = course_known_ ? x_[1] : north_.p;
+    if (std::hypot(e, n) <= kReanchorMeters) {
       return;
     }
     const double old_anchor_lat = anchor_lat_;
-    anchor_lat_ += x_[1] / kMetersPerDegLat;
-    anchor_lon_ += x_[0] / MetersPerDegLon(old_anchor_lat);
-    x_[0] = 0.0;
-    x_[1] = 0.0;
+    anchor_lat_ += n / kMetersPerDegLat;
+    anchor_lon_ += e / MetersPerDegLon(old_anchor_lat);
+    e = 0.0;
+    n = 0.0;
   }
 
   double qa_;
   double qw_;
   Vec5 x_{{0.0, 0.0, 0.0, 0.0, 0.0}};
   Mat5 p_ = Zero5();
+  // x_ and p_ are the state when the course is known, these until then.
+  bool course_known_ = false;
+  Axis east_;
+  Axis north_;
+  // The last ground speed sample, for use when the course is found.
+  double speed_ = 0.0;
+  double speed_var_ = 0.0;
+  uint64_t speed_t_ns_ = 0;
+  bool have_speed_ = false;
   double anchor_lat_ = 0.0;
   double anchor_lon_ = 0.0;
   uint64_t last_t_ns_ = 0;
+  uint64_t last_fix_t_ns_ = 0;
   int last_mode_ = 2;
   bool have_state_ = false;
   int consecutive_rejects_ = 0;
