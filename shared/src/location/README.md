@@ -111,11 +111,12 @@ miss an update.
 | Key | Model and state | Corrects from | `filter_config` |
 |---|---|---|---|
 | `kalman.cv` | Constant velocity, `[e, n, v_e, v_n]`; linear | GNSS position | `q=<value>` process-noise density; default `1.0` |
-| `kalman.ctrv` | Constant turn rate and velocity EKF, `[e, n, ψ, v, ω]`; follows an arc, so a turning vehicle does not lag the corner | GNSS position, and ground speed when the source reports it; yaw rate from a source that provides one | `qa=<σ>` acceleration, m/s², default `2.0`; `qw=<σ>` yaw acceleration, rad/s², default `0.15` |
+| `kalman.ctrv` | Constant turn rate and velocity EKF, `[e, n, ψ, v, ω]`; follows an arc, so a turning vehicle does not lag the corner | GNSS position, and ground speed and course when the source reports them; yaw rate from a source that provides one | `qa=<σ>` acceleration, m/s², default `2.0`; `qw=<σ>` yaw acceleration, rad/s², default `0.15` |
 
 `kalman.ctrv` starts as a constant-velocity filter and switches to its own model
 once the fixes give a course, since one position gives no heading to linearize
-about. It goes back to that when it loses the heading.
+about. It goes back to that when it loses the heading. A reported course counts
+from 1 m/s, the less the slower: below that a receiver's course is noise.
 
 Both run in a local east/north tangent plane in meters, anchored at the first
 fix and re-anchored past 10 km, on fixed-size matrix code with no Eigen. Both
@@ -320,14 +321,19 @@ position noise. Each test uses its own track and seed, so compare within a row.
 | `kalman_cv_test` | 500 m outlier spike | estimate moved 0.00 m (gated) |
 | `kalman_ctrv_test` | Turn | `kalman.ctrv` 6.0 m, `kalman.cv` 11.7 m |
 | `kalman_ctrv_test` | Straight | `kalman.ctrv` 7.0 m |
+| `kalman_ctrv_test`, 3 m noise | Course on a straight, worst of 40 runs | 1.0 deg with the reported course, 18.9 deg without |
 
 ---
 
 ## Known limitations
 
-- A built-in source feeds a filter position and ground speed only.
-  `kalman.ctrv`'s yaw-rate update needs a CAN or gyro source registered and
-  named in `ihs_location_start_options()`; no built-in source produces one.
+- A built-in source feeds a filter position, ground speed and course only.
+  `kalman.ctrv`'s yaw-rate update needs another source registered and named in
+  `ihs_location_start_options()`, such as
+  [ihs_vss_location](https://github.com/toyota-connected/ihs_vss_location),
+  which takes it from a KUKSA databroker.
+- The error gpsd gives for a course (`epd`) is not read. `kalman.ctrv` assumes
+  one that grows as the speed falls.
 - Source keys bind once at start. A source registered later is not picked up by
   a running service.
 - gpsd `config` takes a numeric IPv4 address; host names are not resolved.

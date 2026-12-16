@@ -52,6 +52,10 @@ constexpr double kMaxCourseSigma = 0.25;          // rad
 constexpr double kMaxCourseSigmaMeasured = 0.40;  // rad
 // Too slow for a course: below this a measured speed is standing still.
 constexpr double kMinSpeedForCourse = 1.0;  // m/s
+// The error of a measured course that comes without one: a receiver's velocity
+// error across the course, over the speed, and a floor for its lag in a turn.
+constexpr double kCourseVelocitySigma = 0.5;             // m/s
+constexpr double kCourseSigmaFloor = 2.0 * kPi / 180.0;  // rad
 // Past this heading variance CTRV's linearization says nothing; find the
 // course again.
 constexpr double kLostHeadingVar = 1.0;  // rad^2
@@ -178,7 +182,8 @@ struct Axis {
 // the guess, and on most courses it then rejects the fixes that say otherwise.
 // So the filter begins by finding the course: position and velocity on two
 // independent axes, which is linear and needs no heading. When the velocity
-// points somewhere, its state and covariance become CTRV's.
+// points somewhere, its state and covariance become CTRV's. A measured
+// course and speed are such a velocity.
 class KalmanCtrv {
  public:
   // @qa_var / @qw_var are the acceleration / yaw-acceleration noise variances
@@ -198,6 +203,11 @@ class KalmanCtrv {
       case IHS_MEAS_SPEED:
         if (m.value_count >= 1) {
           UpdateScalar(m, /*state=*/3, FiniteVarianceOr(m.variance[0], 1.0));
+        }
+        break;
+      case IHS_MEAS_HEADING:
+        if (m.value_count >= 1) {
+          UpdateCourse(m);
         }
         break;
       default:
@@ -602,8 +612,72 @@ class KalmanCtrv {
     }
   }
 
+  // A course over ground, degrees clockwise from north.
+  void UpdateCourse(const IhsMeasurement& m) {
+    if (!have_state_) {
+      return;
+    }
+    const double dt = SecondsSince(m.t_monotonic_ns);
+    if (dt < -kMaxLateness || !std::isfinite(m.value[0])) {
+      return;
+    }
+    Advance(dt, m.t_monotonic_ns);
+    const double course = kPi / 2.0 - m.value[0] * kPi / 180.0;
+    if (!course_known_) {
+      if (SpeedIsFresh(last_t_ns_) && speed_ >= kMinSpeedForCourse) {
+        CorrectVelocity(course, CourseVariance(m, speed_));
+      }
+      return;
+    }
+    // Standing still, a receiver's course is noise.
+    const double v = x_[3];
+    if (std::fabs(v) < kMinSpeedForCourse) {
+      return;
+    }
+    // Compared with where the state was headed at its time. In reverse the
+    // vehicle moves opposite to where it points.
+    double at = x_[2] + x_[4] * std::fmin(dt, 0.0);
+    if (v < 0.0) {
+      at += kPi;
+    }
+    CorrectBy(/*state=*/2, std::remainder(course - at, 2.0 * kPi),
+              CourseVariance(m, std::fabs(v)));
+  }
+
+  // The variance of a measured course, rad^2, at @speed.
+  static double CourseVariance(const IhsMeasurement& m, double speed) {
+    const double across = kCourseVelocitySigma / std::fmax(speed, 0.1);
+    const double assumed =
+        across * across + kCourseSigmaFloor * kCourseSigmaFloor;
+    constexpr double kRadPerDeg = kPi / 180.0;
+    return FiniteVarianceOr(m.variance[0] * kRadPerDeg * kRadPerDeg, assumed);
+  }
+
+  // While finding the course: a measured course and speed are a velocity. The
+  // next fix that agrees hands over, never one course alone.
+  void CorrectVelocity(double course, double var_psi) {
+    const double c = std::cos(course);
+    const double s = std::sin(course);
+    const double across = speed_ * speed_ * var_psi;
+    const double r_e = (c * c * speed_var_) + (s * s * across);
+    const double r_n = (s * s * speed_var_) + (c * c * across);
+    const double y_e = (speed_ * c) - east_.v;
+    const double y_n = (speed_ * s) - north_.v;
+    const double nis =
+        (y_e * y_e / (east_.pvv + r_e)) + (y_n * y_n / (north_.pvv + r_n));
+    if (!(nis <= kChi2Gate2Dof)) {
+      return;  // an outlier (no reset: position drives the fix)
+    }
+    east_.CorrectVelocity(speed_ * c, r_e);
+    north_.CorrectVelocity(speed_ * s, r_n);
+  }
+
   void CorrectScalar(std::size_t state, double measured, double r) {
-    const double y = measured - x_[state];
+    CorrectBy(state, measured - x_[state], r);
+  }
+
+  // Corrects by an innovation @y on one state.
+  void CorrectBy(std::size_t state, double y, double r) {
     const double s = p_[state][state] + r;
     if (!(s > 0.0)) {
       return;
