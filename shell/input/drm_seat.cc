@@ -288,6 +288,21 @@ void DrmSeat::ApplyPendingViewChanges() {
     if (!change.extent && it->present) {
       ReleaseRegionInput(index);
     }
+    if (const auto focus = focused_.find(change.state);
+        !change.extent && focus != focused_.end() && focus->second == index) {
+      // Its view cannot be typed into unseen: the first one still there gets
+      // the keyboard, or with none, the next one pressed.
+      const auto next = std::find_if(
+          regions_.begin(), regions_.end(), [&](const ViewRegion& r) {
+            return r.state == change.state && r.present && &r != &*it;
+          });
+      if (next != regions_.end()) {
+        FocusRegion(*next);
+      } else {
+        SendViewFocus(*it, false);
+        focused_.erase(focus);
+      }
+    }
     // The layout can shift under the pointer; it stays where it is on the
     // output it is on.
     const ViewRegion& active = regions_[active_region_];
@@ -503,6 +518,36 @@ void DrmSeat::DispatchToRegion(const ViewRegion& region,
                    LibFlutterEngine->SendPointerEvent(
                        engine_handle, batch.data(), batch.size());
                  });
+}
+
+void DrmSeat::FocusRegion(const ViewRegion& region) {
+  const auto index = static_cast<size_t>(&region - regions_.data());
+  const auto views = std::count_if(
+      regions_.begin(), regions_.end(),
+      [&](const ViewRegion& r) { return r.state == region.state; });
+  if (views < 2) {
+    return;
+  }
+  const auto [it, first] = focused_.try_emplace(region.state, index);
+  if (!first) {
+    if (it->second == index) {
+      return;
+    }
+    SendViewFocus(regions_[it->second], false);
+    it->second = index;
+  }
+  SendViewFocus(region, true);
+}
+
+void DrmSeat::SendViewFocus(const ViewRegion& region,
+                            const bool focused) const {
+  if (focus_sink_) {
+    focus_sink_(region.view_id, focused);
+    return;
+  }
+  if (region.state != nullptr && region.state->engine != nullptr) {
+    region.state->engine->SendViewFocus(region.view_id, focused);
+  }
 }
 
 bool DrmSeat::Start() {
@@ -1269,6 +1314,10 @@ void DrmSeat::HandlePointerButton(const drm::input::PointerButtonEvent& ev) {
   const ViewRegion& region = regions_[target_idx];
   const FlutterPointerEvent pe = MouseEvent(region, phase);
 
+  // Ahead of the press, so that what it taps can take focus within the view.
+  if (phase == kDown) {
+    FocusRegion(region);
+  }
   DispatchToRegion(region, &pe, 1);
 
   // The grab ends when the last button releases. If the cursor drifted onto a
@@ -1317,7 +1366,7 @@ void DrmSeat::FlushTouchBatch() const {
   touch_batch_ts_ = 0;
 }
 
-void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) const {
+void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) {
   if (ev.type == drm::input::TouchEvent::Type::Frame) {
     // Frame marker: everything since the previous marker is one hardware
     // scan — hand it to the engine as one batch.
@@ -1429,6 +1478,9 @@ void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) const {
     FlushTouchBatch();
   }
   touch_batch_region_ = region;
+  if (phase == kDown) {
+    FocusRegion(*region);
+  }
   // One stamp for the whole frame. The contacts of a touch frame are one
   // hardware scan and are logically simultaneous, so stamping each as it is
   // walked hands the engine ten fingers whose times differ by however long

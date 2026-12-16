@@ -2879,6 +2879,69 @@ TEST_F(VulkanDrmVkmsDualCursor, ItIsDrawnWhereThePointerIsAndGoesWithIt) {
   input.gl_cursor->Hide();
   EXPECT_EQ(Frame(), without) << "still shown once hidden";
 }
+
+#if BUILD_HUD
+// Enabled after the output is added, as the shell does it.
+TEST_F(VulkanDrmVkmsDualCursor, TheHudIsOnTheSecondOutputToo) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  ihs::hud::HudConfig config;
+  config.bg_alpha = 0.0f;
+  backend_->SetHudConfig(config, true);
+  std::vector<uint32_t> frame;
+  for (int i = 0; i < 3; ++i) {  // imgui sizes the window on its first frames
+    frame = Frame();
+  }
+  if (frame.empty()) {
+    GTEST_SKIP() << "the CRTC cannot be read back from this Vulkan device; "
+                    "VK_DRIVER_FILES=<lavapipe ICD> runs this case";
+  }
+  // Its text is white, in the top-left corner, on a store nothing painted.
+  const uint32_t width = card_.mode_w[1];
+  size_t white = 0;
+  for (size_t i = 0; i < frame.size(); ++i) {
+    if ((frame[i] & 0x00FFFFFFu) == 0x00FFFFFFu) {
+      ++white;
+      EXPECT_LT(i % width, width / 2);
+      EXPECT_LT(i / width, card_.mode_h[1] / 2);
+    }
+  }
+  EXPECT_GT(white, 50u) << "no HUD";
+}
+
+TEST_F(VulkanDrmVkmsDualCursor, TheCursorIsOverTheHud) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  ihs::hud::HudConfig config;
+  config.bg_alpha = 1.0f;
+  // Text in red, so that white is only the arrow.
+  config.text_g = 0.0f;
+  config.text_b = 0.0f;
+  backend_->SetHudConfig(config, true);
+  const homescreen::ViewInput input = backend_->InputForView(1);
+  ASSERT_NE(input.gl_cursor, nullptr);
+  const uint32_t width = card_.mode_w[1];
+  const auto white = [&](const std::vector<uint32_t>& frame) {
+    size_t n = 0;
+    for (uint32_t y = 30; y < 94; ++y) {
+      for (uint32_t x = 30; x < 94; ++x) {
+        n += (frame[static_cast<size_t>(y) * width + x] & 0x00FFFFFFu) ==
+             0x00FFFFFFu;
+      }
+    }
+    return n;
+  };
+  std::vector<uint32_t> frame;
+  for (int i = 0; i < 3; ++i) {
+    frame = Frame();
+  }
+  if (frame.empty()) {
+    GTEST_SKIP() << "the CRTC cannot be read back from this Vulkan device; "
+                    "VK_DRIVER_FILES=<lavapipe ICD> runs this case";
+  }
+  const size_t before = white(frame);
+  input.gl_cursor->SetPosition(30, 30);
+  EXPECT_GT(white(Frame()), before + 50) << "the HUD covers the arrow";
+}
+#endif
 #endif  // IHS_TEST_HAVE_CAPTURE
 
 TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,9 @@ class DrmSeatRouting : public ::testing::Test {
         [this](const FlutterPointerEvent* e, const size_t n) {
           got_.insert(got_.end(), e, e + n);
         });
+    seat_.SetFocusSinkForTest([this](const int64_t view, const bool focused) {
+      focus_.emplace_back(view, focused, got_.size());
+    });
     seat_.SetViewport(1000, 800);
     seat_.SetGlCursor(&cursor_[0]);
     seat_.SetRegionTouchDevice("panel-a");
@@ -126,6 +130,9 @@ class DrmSeatRouting : public ::testing::Test {
   FlutterDesktopViewControllerState state_{};
   DrmSeat seat_{1000, 800};
   std::vector<FlutterPointerEvent> got_;
+  // View, focused, and how many pointer events of the Send() came before.
+  using Focus = std::tuple<int64_t, bool, size_t>;
+  std::vector<Focus> focus_;
 };
 
 TEST_F(DrmSeatRouting, ThePointerCrossesToTheViewOnTheRight) {
@@ -338,6 +345,63 @@ TEST_F(DrmSeatRouting, AResizedOutputIsClampedToItsNewExtent) {
   const auto e = Send({Move(5000, -200)});
   ASSERT_FALSE(e.empty());
   Expect(e.back(), 1, kHover, 299, 200);
+}
+
+TEST_F(DrmSeatRouting, AClickFocusesItsViewBeforeThePressReachesIt) {
+  seat_.AddViewInput(Extra(1));
+  Commit();
+  Send({Move(600, -100)});
+  EXPECT_TRUE(focus_.empty()) << "hovering is not focus";
+  Send({Button(true), Button(false)});
+  EXPECT_EQ(focus_, (std::vector<Focus>{{1, true, 0}}));
+  focus_.clear();
+  Send({Button(true), Button(false)});
+  EXPECT_TRUE(focus_.empty()) << "it had focus already";
+  Send({Move(-600, 0)});
+  Send({Button(true), Button(false)});
+  EXPECT_EQ(focus_, (std::vector<Focus>{{1, false, 0}, {0, true, 0}}));
+}
+
+TEST_F(DrmSeatRouting, ATouchFocusesItsPanelsView) {
+  auto in = Extra(1);
+  in.touch_device = "panel-b";
+  seat_.AddViewInput(std::move(in));
+  Commit();
+  Send({Touch(TouchEvent::Type::Down, "panel-a", 0, 0.5, 0.5),
+        TouchFrame("panel-a")});
+  Send({Touch(TouchEvent::Type::Down, "panel-b", 0, 0.5, 0.5),
+        TouchFrame("panel-b"),
+        Touch(TouchEvent::Type::Motion, "panel-a", 0, 0.6, 0.5),
+        TouchFrame("panel-a")});
+  EXPECT_EQ(focus_,
+            (std::vector<Focus>{{0, true, 0}, {0, false, 0}, {1, true, 0}}))
+      << "a finger that only moves takes no focus";
+}
+
+TEST_F(DrmSeatRouting, AnEngineWithOneViewIsToldNothing) {
+  Commit();
+  Send({Button(true), Button(false)});
+  EXPECT_TRUE(focus_.empty());
+}
+
+TEST_F(DrmSeatRouting, FocusLeavesAnOutputThatIsUnplugged) {
+  seat_.AddViewInput(Extra(1));
+  Commit();
+  Send({Move(600, -100), Button(true), Button(false)});
+  focus_.clear();
+  seat_.OnViewOutputChanged(&state_, 1, std::nullopt);
+  Send({});
+  ASSERT_EQ(focus_.size(), 2u);
+  EXPECT_EQ(std::get<0>(focus_[0]), 1);
+  EXPECT_FALSE(std::get<1>(focus_[0]));
+  EXPECT_EQ(std::get<0>(focus_[1]), 0);
+  EXPECT_TRUE(std::get<1>(focus_[1]));
+  focus_.clear();
+  seat_.OnViewOutputChanged(&state_, 0, std::nullopt);
+  Send({});
+  ASSERT_EQ(focus_.size(), 1u) << "none left to have it";
+  EXPECT_EQ(std::get<0>(focus_[0]), 0);
+  EXPECT_FALSE(std::get<1>(focus_[0]));
 }
 
 }  // namespace

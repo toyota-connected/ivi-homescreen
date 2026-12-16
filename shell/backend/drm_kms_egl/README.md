@@ -590,8 +590,11 @@ a plane where one can rotate and turns on the GPU where none can.
   [Multiple displays](../../configuration/README.md#multiple-displays)):
   on its CRTC's cursor plane where the legacy cursor ioctls can drive that,
   otherwise -- always, when it is rotated -- drawn into its frames, which are
-  then GL composited. It has no HUD. Platform views are registered with every output's
-  compositor, so one is drawn in whichever view's frame holds it, and its
+  then GL composited. A press or touch on its view gives that view focus
+  (`FlutterEngineSendViewFocusEvent`). With the debug HUD on it has a HUD of
+  its own, and every output's frames are GL composited, the first's included:
+  a frame scanned out as it is has nowhere to draw it. Platform views are registered
+  with every output's compositor, so one is drawn in whichever view's frame holds it, and its
   frames are reported presented at that output's flip (#965, ABI 1.29). Each
   additional output's flips are its view's clock for
   `ihs_pv_flutter_view_frame_clock` (#966, ABI 1.30); view 0's output drives

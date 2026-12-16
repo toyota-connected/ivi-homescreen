@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1050,30 +1051,40 @@ class DrmBackend : public Backend, public IFlipSink {
 #endif
 
 #if BUILD_HUD
-  // Debug HUD (imgui GL) drawn into FBO 0 before the swap on the GL-swap
-  // present path. (The plane-compositor path scans out planes directly and is
-  // not covered.) Created lazily on first present when IVI_HUD / [hud].enable
-  // is set.
-  std::unique_ptr<ihs::hud::GlHud> hud_;
+  // Debug HUD (imgui GL), one per output: its own present intervals, and its
+  // own imgui context, whose window is laid out for that output's size. View
+  // 0's is drawn into FBO 0 before the swap on the GL-swap present path, or by
+  // DrmCompositor into a frame it composites; an additional output's always by
+  // its compositor. Raster thread only.
+  struct HudOverlay {
+    std::unique_ptr<ihs::hud::GlHud> hud;  // created on the first present
+    bool init_failed{false};
+    uint64_t last_present_ns{0};
+    std::array<float, 60> interval_ms{};
+    uint32_t interval_head{0};
+    uint32_t interval_count{0};
+    // Roll the interval window and produce this frame's stats; @p dt_s out.
+    ihs::hud::HudStats NextStats(uint32_t vrefresh, float& dt_s);
+  };
+  std::map<int64_t, HudOverlay> huds_;  // by view id
   bool hud_enabled_{false};
   bool hud_checked_{false};
-  bool hud_init_failed_{false};
-  uint64_t hud_last_present_ns_{0};
-  std::array<float, 60> hud_interval_ms_{};
-  uint32_t hud_interval_head_{0};
-  uint32_t hud_interval_count_{0};
-  // Lazily create hud_ (env/config gated); returns true if it exists.
-  bool EnsureHud();
-  // Roll the present-interval window and produce this frame's stats; @dt_s out.
-  ihs::hud::HudStats ComputeHudStats(float& dt_s);
+  // View @p view_id's overlay, created on first use. Null when the HUD is off
+  // or cannot be had.
+  HudOverlay* EnsureHud(int64_t view_id);
   // GL-swap path: draw the HUD into FBO 0 before the buffer swap.
   void MaybeRenderHud(const FlutterLayer** layers, size_t count);
 
  public:
-  // Plane-compositor path: render the HUD into an offscreen RGBA texture and
-  // return its GL name (0 when disabled), so DrmCompositor can composite it
-  // onto its scanout buffer (with the same y-flip it uses for app layers).
-  unsigned int RenderHudTexture(uint32_t width, uint32_t height);
+  // Whether IVI_HUD or [view.hud] enable asks for the HUD.
+  bool HudEnabled();
+  // Render view @p view_id's HUD into an offscreen RGBA texture and return its
+  // GL name (0 when disabled), so its DrmCompositor can composite it onto its
+  // scanout buffer (with the same y-flip it uses for app layers).
+  unsigned int RenderHudTexture(int64_t view_id,
+                                uint32_t width,
+                                uint32_t height,
+                                uint32_t vrefresh);
 
  private:
 #endif
