@@ -601,8 +601,8 @@ into Vulkan as an explicit-modifier `VkImage` via
 image and the display scans the same memory. Still zero-copy; only the direction
 of the hand-off changes.
 
-**How it is chosen.** Not by a driver allowlist — the hardware answers for
-itself. Compositor setup already allocates one mode-sized backing store and
+**How it is chosen.** With one exception, not by a driver allowlist — the
+hardware answers for itself. Compositor setup already allocates one mode-sized backing store and
 tries to import it as a KMS framebuffer, to fail cleanly rather than discover a
 problem per-frame. That probe is the predicate: if it fails, the contiguous path
 is tried and adopted only if *its* probe scans in. A board where the ordinary
@@ -612,6 +612,17 @@ logged:
 ```
 [VulkanDrmBackend] the display cannot import the GPU's exported buffers;
                    scanning out of the 'linux,cma' contiguous heap instead
+```
+
+The exception is `vc4` on a display with no IOMMU (a Pi 4; a Pi 5 has one,
+which the backend reads from sysfs). Its answer to the probe means nothing: the
+kernel also accepts a GPU buffer that happens to be contiguous, or one it must
+first copy to memory the display can reach. Later buffers are then refused, or
+the screen stays black. The backend skips the probe there and logs:
+
+```
+[VulkanDrmBackend] the vc4 display has no IOMMU; scanning out of the
+                   'linux,cma' contiguous heap
 ```
 
 **Buffers are deliberately over-allocated by one page.** An importing driver may

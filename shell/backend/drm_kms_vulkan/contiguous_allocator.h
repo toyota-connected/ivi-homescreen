@@ -18,9 +18,24 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace drm_kms_vulkan {
+
+// Whether the display behind @p drm_fd has an IOMMU, from its device's
+// iommu_group in sysfs. nullopt when the device cannot be looked up.
+std::optional<bool> DisplayHasIommu(int drm_fd);
+
+// Whether scanout must come from contiguous memory without asking the display.
+// vc4 with no IOMMU (a Raspberry Pi 4) cannot be asked: the kernel takes a GPU
+// buffer that happens to be contiguous, and one it has to copy to where the
+// display can reach, and then scans out a copy that is never written again.
+// The import works, and the screen is black or the next buffer is refused
+// (#946, #955).
+bool NeedsContiguousScanout(std::string_view kms_driver,
+                            std::optional<bool> has_iommu);
 
 // A dma-heap that hands out physically contiguous buffers.
 //

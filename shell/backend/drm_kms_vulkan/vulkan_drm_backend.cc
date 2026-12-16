@@ -1407,10 +1407,13 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     const uint32_t probe_w = state->turn ? state->crtc_width : state->width;
     const uint32_t probe_h = state->turn ? state->crtc_height : state->height;
     // Without modifiers the GPU cannot export a scanout buffer at all, so go
-    // straight to the contiguous heap.
+    // straight to the contiguous heap. The same where the display's answer to
+    // the probe means nothing.
+    const bool needs_contiguous = drm_kms_vulkan::NeedsContiguousScanout(
+        kms_driver, drm_kms_vulkan::DisplayHasIommu(state->device.fd()));
     std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> probe;
     bool exported_scans_out = false;
-    if (has_drm_modifiers_) {
+    if (has_drm_modifiers_ && !needs_contiguous) {
       probe = drm_kms_vulkan::VulkanBackingStore::Create(
           physical_device_, device_, probe_w, probe_h, VK_FORMAT_B8G8R8A8_UNORM,
           state->fourcc, state->scanout_modifiers, probe_err);
@@ -1466,7 +1469,12 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
             "backend (drm_kms_egl) on this hardware";
         return false;
       }
-      if (has_drm_modifiers_) {
+      if (needs_contiguous) {
+        ihs::log::info(
+            "[VulkanDrmBackend] the {} display has no IOMMU; scanning out of "
+            "the '{}' contiguous heap",
+            kms_driver, contiguous->name());
+      } else if (has_drm_modifiers_) {
         ihs::log::info(
             "[VulkanDrmBackend] the display cannot import the GPU's exported "
             "buffers; scanning out of the '{}' contiguous heap instead",
