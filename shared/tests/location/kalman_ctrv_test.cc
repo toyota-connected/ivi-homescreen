@@ -480,6 +480,218 @@ void TestLateFix() {
   }
 }
 
+// A drive with the speed and the course of each fix, as the Manager submits
+// them: the course as a receiver has it, good to a degree.
+struct CourseRun {
+  double rms_deg = 180.0;    // from 5 s on
+  double first_deg = 180.0;  // at the third fix
+  double rmse_m = 1.0e9;
+};
+CourseRun DriveWithCourse(const std::vector<TruthSample>& truth,
+                          bool with_course,
+                          uint64_t seed,
+                          double course_offset_deg = 0.0) {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  void* inst = ops.create(nullptr, nullptr);
+  Rng rng(seed);
+  Rng course_rng(seed + 100);
+  const auto fixes = AddNoise(truth, 3.0, rng);
+  CourseRun run;
+  double sum_deg = 0.0;
+  double sum_m = 0.0;
+  int n = 0;
+  for (std::size_t i = 0; i < fixes.size(); ++i) {
+    const uint64_t t = fixes[i].t_ns;
+    const double course =
+        std::atan2(truth[i].v_e, truth[i].v_n) * 180.0 / 3.14159265358979323846;
+    const IhsMeasurement m = PosMeas(fixes[i].lat, fixes[i].lon, 3.0, t);
+    ops.update(inst, &m);
+    const IhsMeasurement s = ScalarMeas(
+        IHS_MEAS_SPEED, std::hypot(truth[i].v_e, truth[i].v_n), 0.04, t);
+    ops.update(inst, &s);
+    if (with_course) {
+      // As a receiver has it: 0 to 360.
+      const double track = std::fmod(
+          course + course_offset_deg + course_rng.Gaussian() + 720.0, 360.0);
+      const IhsMeasurement h = ScalarMeas(IHS_MEAS_HEADING, track, -1.0, t);
+      ops.update(inst, &h);
+    }
+    IhsPosition out{};
+    ops.estimate(inst, t, &out);
+    const double off =
+        out.has_bearing != 0 ? BearingError(out.bearing_deg, course) : 180.0;
+    if (i == 2) {
+      run.first_deg = off;
+    }
+    if (t >= SecToNs(5.0)) {
+      const double d = MetersBetween(out.latitude, out.longitude, truth[i].lat,
+                                     truth[i].lon, kLat0);
+      sum_deg += off * off;
+      sum_m += d * d;
+      ++n;
+    }
+  }
+  ops.destroy(inst);
+  if (n > 0) {
+    run.rms_deg = std::sqrt(sum_deg / n);
+    run.rmse_m = std::sqrt(sum_m / n);
+  }
+  return run;
+}
+
+// #1038: the course a source reports is used, on every course, straight and
+// turning through north either way.
+void TestReportedCourse() {
+  CourseRun worst{0.0, 0.0, 0.0};
+  CourseRun turn{0.0, 0.0, 0.0};
+  double without = 0.0;
+  for (int course = 0; course < 360; course += 45) {
+    const double rad = course * 3.14159265358979323846 / 180.0;
+    const auto straight = ihs::location::test::StraightTrack(
+        kLat0, kLon0, 12.0 * std::sin(rad), 12.0 * std::cos(rad), 60, 1.0);
+    for (uint64_t seed = 1; seed <= 5; ++seed) {
+      const CourseRun r = DriveWithCourse(straight, true, seed);
+      worst.rms_deg = std::fmax(worst.rms_deg, r.rms_deg);
+      worst.first_deg = std::fmax(worst.first_deg, r.first_deg);
+      worst.rmse_m = std::fmax(worst.rmse_m, r.rmse_m);
+      without =
+          std::fmax(without, DriveWithCourse(straight, false, seed).rms_deg);
+      for (const double dps : {6.0, -6.0}) {
+        const auto turning = ihs::location::test::ConstantTurnTrack(
+            kLat0, kLon0, 12.0, dps, course, 60, 1.0);
+        const CourseRun c = DriveWithCourse(turning, true, seed);
+        turn.rms_deg = std::fmax(turn.rms_deg, c.rms_deg);
+        turn.rmse_m = std::fmax(turn.rmse_m, c.rmse_m);
+      }
+    }
+  }
+  std::printf(
+      "course   : straight rms %.2f deg (%.2f without), third fix %.2f deg, "
+      "%.2f m; turning %.2f deg, %.2f m\n",
+      worst.rms_deg, without, worst.first_deg, worst.rmse_m, turn.rms_deg,
+      turn.rmse_m);
+  Check(worst.rms_deg < 3.0, "the reported course is followed");
+  Check(worst.first_deg < 5.0, "the reported course is known at once");
+  Check(worst.rmse_m < 5.0, "the position is as good with a course");
+  Check(turn.rms_deg < 5.0, "the reported course is followed in a turn");
+  Check(turn.rmse_m < 6.0, "the position follows the turn with a course");
+}
+
+// A course that is wrong from the start does not keep the filter from the
+// fixes; nor does one wrong sample later, a course that is not a number, or
+// the noise a receiver reports standing still.
+void TestWrongCourse() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  const auto truth =
+      ihs::location::test::StraightTrack(kLat0, kLon0, 12.0, 0.0, 60, 1.0);
+  for (const int wrong_until : {1, 3}) {
+    void* inst = ops.create(nullptr, nullptr);
+    double end_m = 1.0e9;
+    double end_deg = 180.0;
+    for (int i = 0; i < 30; ++i) {
+      const TruthSample& s = truth[static_cast<std::size_t>(i)];
+      const IhsMeasurement m = PosMeas(s.lat, s.lon, 3.0, s.t_ns);
+      ops.update(inst, &m);
+      const IhsMeasurement v = ScalarMeas(IHS_MEAS_SPEED, 12.0, 0.04, s.t_ns);
+      ops.update(inst, &v);
+      const double track =
+          i < wrong_until ? 270.0 : (i == 20 ? std::nan("") : 90.0);
+      const IhsMeasurement h =
+          ScalarMeas(IHS_MEAS_HEADING, track, -1.0, s.t_ns);
+      ops.update(inst, &h);
+      IhsPosition out{};
+      ops.estimate(inst, s.t_ns, &out);
+      end_m = MetersBetween(out.latitude, out.longitude, s.lat, s.lon, kLat0);
+      end_deg = BearingError(out.bearing_deg, 90.0);
+      if (i == 25) {  // one wrong sample, once settled
+        const IhsMeasurement bad =
+            ScalarMeas(IHS_MEAS_HEADING, 200.0, -1.0, s.t_ns);
+        ops.update(inst, &bad);
+        IhsPosition after{};
+        ops.estimate(inst, s.t_ns, &after);
+        Check(BearingError(after.bearing_deg, out.bearing_deg) < 1.0,
+              "one wrong course is gated out");
+      }
+    }
+    std::printf("wrong    : first %d courses backward, end %.2f m %.2f deg\n",
+                wrong_until, end_m, end_deg);
+    Check(end_m < 5.0 && end_deg < 5.0, "a wrong course at first is undone");
+    ops.destroy(inst);
+  }
+
+  // Standing, with a course that says anything; then off to the north.
+  void* inst = ops.create(nullptr, nullptr);
+  Rng rng(7);
+  double north = 0.0;
+  double moved = 0.0;
+  double off = 180.0;
+  for (int i = 0; i < 40; ++i) {
+    const uint64_t t = SecToNs(i);
+    const double speed = i < 20 ? 0.0 : 10.0;
+    const IhsMeasurement m = PosMeas(
+        kLat0 + north / ihs::location::test::MetersPerDegLat(), kLon0, 3.0, t);
+    ops.update(inst, &m);
+    const IhsMeasurement v = ScalarMeas(
+        IHS_MEAS_SPEED, speed + 0.2 * std::fabs(rng.Gaussian()), 0.04, t);
+    ops.update(inst, &v);
+    const double track =
+        speed > 0.0 ? 0.0 : std::fabs(std::fmod(rng.Gaussian() * 1e3, 360.0));
+    const IhsMeasurement h = ScalarMeas(IHS_MEAS_HEADING, track, -1.0, t);
+    ops.update(inst, &h);
+    IhsPosition out{};
+    ops.estimate(inst, t, &out);
+    if (i < 20) {
+      moved = std::fmax(moved, MetersBetween(out.latitude, out.longitude, kLat0,
+                                             kLon0, kLat0));
+    }
+    off = out.has_bearing != 0 ? BearingError(out.bearing_deg, 0.0) : 180.0;
+    north += speed;
+  }
+  std::printf("standing : moved %.2f m on a noisy course, then %.2f deg off\n",
+              moved, off);
+  Check(moved < 1.0, "a course while standing is ignored");
+  Check(off < 3.0, "the course is right after driving off");
+  ops.destroy(inst);
+}
+
+// Reversing with a speed that says so: the course is where the vehicle moves.
+void TestCourseInReverse() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  void* inst = ops.create(nullptr, nullptr);
+  double east = 0.0;
+  double v = 5.0;
+  IhsPosition out{};
+  for (int i = 0; i < 400; ++i) {
+    const double t = i * 0.1;
+    // East at 5 m/s, through 0, back west at 5 m/s; 1 m/s^2.
+    v = t < 15.0 ? 5.0 : std::fmax(-5.0, 5.0 - (t - 15.0));
+    east += v * 0.1;
+    const uint64_t t_ns = SecToNs(t + 0.1);
+    if (i % 10 == 9) {
+      const IhsMeasurement m = PosMeas(
+          kLat0, kLon0 + east / ihs::location::test::MetersPerDegLon(kLat0),
+          3.0, t_ns);
+      ops.update(inst, &m);
+    }
+    const IhsMeasurement s = ScalarMeas(IHS_MEAS_SPEED, v, 0.01, t_ns);
+    ops.update(inst, &s);
+    if (i % 10 == 9) {
+      const IhsMeasurement h =
+          ScalarMeas(IHS_MEAS_HEADING, v >= 0.0 ? 90.0 : 270.0, -1.0, t_ns);
+      ops.update(inst, &h);
+    }
+    ops.estimate(inst, t_ns, &out);
+  }
+  const double off_m = MetersBetween(
+      out.latitude, out.longitude, kLat0,
+      kLon0 + east / ihs::location::test::MetersPerDegLon(kLat0), kLat0);
+  std::printf("reverse  : %.2f m off, bearing %.1f deg\n", off_m,
+              out.bearing_deg);
+  Check(off_m < 3.0 && BearingError(out.bearing_deg, 270.0) < 5.0,
+        "reversing with a course is tracked");
+  ops.destroy(inst);
+}
+
 }  // namespace
 
 int main() {
@@ -496,6 +708,9 @@ int main() {
   TestOutlierBeforeCourse();
   TestNonFiniteSpeed();
   TestLateFix();
+  TestReportedCourse();
+  TestWrongCourse();
+  TestCourseInReverse();
 
   if (g_failures == 0) {
     std::printf("kalman_ctrv_test: all %d checks passed\n", g_tests);

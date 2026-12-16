@@ -137,6 +137,21 @@ void Manager::SubmitPositionFix(const Position& fix) {
         fix.sigma_v_mps >= 0.0 ? fix.sigma_v_mps * fix.sigma_v_mps : -1.0;
     OnMeasurement(s);
   }
+
+  // The source's course, when it reported one. A receiver takes it from its
+  // velocity, far better than a filter can from noisy positions. After the
+  // speed, which says how much a course is worth. No source reports its error:
+  // the filter knows best what to assume.
+  if (fix.has_bearing && std::isfinite(fix.bearing_deg)) {
+    IhsMeasurement h{};
+    h.struct_size = sizeof(h);
+    h.kind = IHS_MEAS_HEADING;
+    h.t_monotonic_ns = fix.t_monotonic_ns;
+    h.value_count = 1;
+    h.value[0] = fix.bearing_deg;
+    h.variance[0] = -1.0;
+    OnMeasurement(h);
+  }
 }
 
 void Manager::SetFixNotify(std::function<void()> notify) {

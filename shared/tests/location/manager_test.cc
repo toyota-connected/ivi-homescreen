@@ -114,6 +114,10 @@ struct FakeFilter {
   int speed_updates = 0;
   double last_speed = -1.0;
   double last_speed_variance = 0.0;
+  int course_updates = 0;
+  double last_course = -1.0;
+  double last_course_variance = 0.0;
+  bool course_after_speed = false;
 };
 
 // The most recently created fake filter, so a test can inspect what the Manager
@@ -140,6 +144,12 @@ void FakeFilterUpdate(void* inst, const IhsMeasurement* m) {
     f->last_speed = m->value[0];
     f->last_speed_variance = m->variance[0];
     ++f->speed_updates;
+  }
+  if (m->kind == IHS_MEAS_HEADING && m->value_count >= 1) {
+    f->last_course = m->value[0];
+    f->last_course_variance = m->variance[0];
+    ++f->course_updates;
+    f->course_after_speed = f->speed_updates == f->course_updates;
   }
   ++f->updates;
 }
@@ -398,11 +408,17 @@ int main() {
     fix.t_monotonic_ns = 1000;
     fix.speed_mps = 12.5;
     fix.sigma_v_mps = 2.0;
+    fix.bearing_deg = 271.0;
+    fix.has_bearing = true;
     m.SubmitPositionFix(fix);
     Check(f->position_updates == 1, "the position reached the filter");
     Check(f->speed_updates == 1, "the speed reached the filter too");
     Check(f->last_speed == 12.5, "speed value carried");
     Check(f->last_speed_variance == 4.0, "speed variance is sigma squared");
+    Check(f->course_updates == 1 && f->last_course == 271.0,
+          "the course reached the filter");
+    Check(f->course_after_speed, "the course follows the speed");
+    Check(f->last_course_variance < 0.0, "the course's error is unknown");
     Check(m.generation() == 1, "one generation per fix, not one per component");
 
     // A source that reported no speed submits the position alone.
@@ -414,6 +430,7 @@ int main() {
     m.SubmitPositionFix(no_speed);
     Check(f->position_updates == 2, "second position reached the filter");
     Check(f->speed_updates == 1, "no speed measurement when none was reported");
+    Check(f->course_updates == 1, "no course when none was reported");
     Check(m.generation() == 2, "the second fix bumps the generation once");
     m.Stop();
   }
