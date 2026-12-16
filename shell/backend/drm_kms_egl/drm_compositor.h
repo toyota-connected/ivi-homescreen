@@ -55,6 +55,7 @@
 #include "backend/drm_kms_egl/drm_output_context.h"
 #include "backend/drm_kms_egl/flip_sink.h"
 #include "backend/drm_plane_formats.h"
+#include "backend/drm_scanout_memory.h"
 #include "backend/wayland_egl/gl_caps.h"
 #include "backend/wayland_egl/gl_compositor.h"
 #include "view/display_rotation.h"
@@ -861,6 +862,8 @@ class DrmCompositor : public IFlipSink {
   size_t crtc_plane_count_{0};
   // What those planes scan out, for the producers' scanout hints.
   PlaneFormats plane_formats_;
+  // Which producers' buffers the display can scan out.
+  ScanoutMemory scanout_memory_;
   // Set while frames have more layers than PlaneBudget, so that is logged
   // once per run of such frames.
   bool plane_budget_exceeded_{false};

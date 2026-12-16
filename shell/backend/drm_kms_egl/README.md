@@ -253,6 +253,13 @@ reflected scanout faults the display IOMMU; C2 therefore force-selects
 the GL-composite sub-path on that driver (zero-copy direct-scanout is
 not usable there). vc4 and amdgpu are unaffected.
 
+On **vc4 with no IOMMU** (Raspberry Pi 4) the display reads only contiguous
+memory. The kernel may still accept a GPU buffer, and then the display shows a
+copy made at that moment: the view's picture stops and jumps between old
+frames (#954). A platform view goes to a plane there only when its buffers come
+from a CMA heap or a V4L2 device, as a video decoder's do, and is composited
+otherwise. The log says so once.
+
 ### Optional features detected at configure time
 
 - **libxcursor** missing → `HAVE_DRM_CURSOR` undefined, `drm_cursor.cc`

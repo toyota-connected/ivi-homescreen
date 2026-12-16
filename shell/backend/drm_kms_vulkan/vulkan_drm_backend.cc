@@ -1381,6 +1381,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
           if (res->crtcs[i] == target.crtc_id) {
             plane_formats_ = PlaneFormats(*reg, static_cast<uint32_t>(i),
                                           state->device.fd());
+            scanout_memory_ = ScanoutMemory(state->device.fd());
             break;
           }
         }
@@ -1412,8 +1413,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     // Without modifiers the GPU cannot export a scanout buffer at all, so go
     // straight to the contiguous heap. The same where the display's answer to
     // the probe means nothing.
-    const bool needs_contiguous = drm_kms_vulkan::NeedsContiguousScanout(
-        kms_driver, drm_kms_vulkan::DisplayHasIommu(state->device.fd()));
+    const bool needs_contiguous =
+        NeedsContiguousScanout(kms_driver, DisplayHasIommu(state->device.fd()));
     std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> probe;
     bool exported_scans_out = false;
     if (has_drm_modifiers_ && !needs_contiguous) {
@@ -3319,7 +3320,9 @@ bool VulkanDrmBackend::ReconcilePlatformViewLayers(
     // A bottom-up frame is never scanned out: a plane would show it upside
     // down, and reflecting it is not something every display controller does
     // safely. Hand the plane's copy back and let the blend sample it flipped.
-    if (have_db && db.bottom_up) {
+    // The same for a buffer the display would not read as the producer writes
+    // it (see ScanoutMemory).
+    if (have_db && (db.bottom_up || !scanout_memory_.Scans(db))) {
       surface->OnScanoutRelease(db.buffer_id);
       CloseDmabufFds(&db);
       return false;

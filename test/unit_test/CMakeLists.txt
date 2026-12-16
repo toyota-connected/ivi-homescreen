@@ -305,8 +305,11 @@ endif ()
 if (BUILD_BACKEND_DRM_LEASE_MANAGER)
     add_subdirectory(dlm_lease-test)
 endif ()
-# Input routing on the seat both DRM backends share.
 if (BUILD_BACKEND_DRM_KMS_EGL OR BUILD_BACKEND_DRM_KMS_VULKAN)
+    # What a display can scan out, by where the buffer is in memory (#946,
+    # #954, #955); no display needed.
+    add_subdirectory(drm_contiguous_scanout-test)
+    # Input routing on the seat both backends share.
     add_subdirectory(drm_seat-test)
 endif ()
 # The GL-composited platform-view release path, driven through a real
@@ -365,8 +368,6 @@ if (BUILD_BACKEND_DRM_KMS_VULKAN)
     add_subdirectory(drm_mode_divergence-test)
     # What --drm-rotation needs from a display (#838); pure, no display needed.
     add_subdirectory(drm_rotation_caps-test)
-    # When scanout skips the export probe (#946, #955); no display needed.
-    add_subdirectory(drm_contiguous_scanout-test)
 endif ()
 add_subdirectory(compositor_registry-test)
 add_subdirectory(platform_view_registry-test)

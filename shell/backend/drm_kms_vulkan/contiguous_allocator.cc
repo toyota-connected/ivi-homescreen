@@ -18,8 +18,6 @@
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -76,26 +74,6 @@ int HeapRank(const std::string& name) {
 }
 
 }  // namespace
-
-std::optional<bool> DisplayHasIommu(const int drm_fd) {
-  struct stat st{};
-  if (::fstat(drm_fd, &st) != 0 || !S_ISCHR(st.st_mode)) {
-    return std::nullopt;
-  }
-  const std::filesystem::path device =
-      "/sys/dev/char/" + std::to_string(major(st.st_rdev)) + ":" +
-      std::to_string(minor(st.st_rdev)) + "/device";
-  std::error_code ec;
-  if (!std::filesystem::exists(device, ec)) {
-    return std::nullopt;
-  }
-  return std::filesystem::exists(device / "iommu_group", ec);
-}
-
-bool NeedsContiguousScanout(const std::string_view kms_driver,
-                            const std::optional<bool> has_iommu) {
-  return kms_driver == "vc4" && has_iommu == false;
-}
 
 ContiguousAllocator::ContiguousAllocator(const int fd, std::string name)
     : fd_(fd), name_(std::move(name)) {}

@@ -557,6 +557,10 @@ depends on the **display** side:
   `LINEAR` `XRGB8888` and it is negotiated correctly) — the buffer's physical
   layout simply is not scannable. The backend detects that and allocates from a
   contiguous heap instead; see "Contiguous scanout" below.
+  The kernel sometimes accepts a GPU buffer all the same, and then the display
+  shows a copy made at that moment. So a platform view goes to a plane there
+  (`IVI_DRMVK_PLANE_LAYERS`) only when its buffers come from a CMA heap or a
+  V4L2 device, and is blended otherwise (#954).
 - **NanoPC-T6 / rk3588 (refuses).** A second failure mode, independent of
   contiguity: the `rockchip-drm` vop2 display *has* an IOMMU, but its planes
   want a tiled/compressed **AFBC** modifier and reject the `LINEAR` import at

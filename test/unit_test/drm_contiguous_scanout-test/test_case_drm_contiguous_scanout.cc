@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "backend/drm_kms_vulkan/contiguous_allocator.h"
+#include "backend/drm_scanout_memory.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -22,9 +22,6 @@
 #include <optional>
 
 #include "gtest/gtest.h"
-
-using drm_kms_vulkan::DisplayHasIommu;
-using drm_kms_vulkan::NeedsContiguousScanout;
 
 TEST(DrmContiguousScanout, OnlyVc4WithoutAnIommuSkipsTheProbe) {
   EXPECT_TRUE(NeedsContiguousScanout("vc4", false));  // Raspberry Pi 4
@@ -45,4 +42,39 @@ TEST(DrmContiguousScanout, AnFdWithNoDeviceHasNoAnswer) {
   // A character device, but a virtual one with no device behind it.
   EXPECT_EQ(DisplayHasIommu(fd), std::nullopt);
   ::close(fd);
+}
+
+TEST(DrmContiguousScanout, OnlyContiguousExportersCount) {
+  EXPECT_TRUE(ExporterIsContiguous("linux,cma"));
+  EXPECT_TRUE(ExporterIsContiguous("default_cma_region"));
+  EXPECT_TRUE(ExporterIsContiguous("reserved"));
+  EXPECT_TRUE(ExporterIsContiguous("videobuf2_dma_contig"));  // V4L2 decoders
+  EXPECT_FALSE(ExporterIsContiguous("drm"));                  // any GPU
+  EXPECT_FALSE(ExporterIsContiguous("system"));
+  EXPECT_FALSE(ExporterIsContiguous("videobuf2_dma_sg"));
+  EXPECT_FALSE(ExporterIsContiguous("videobuf2_vmalloc"));
+  EXPECT_FALSE(ExporterIsContiguous(""));
+}
+
+TEST(DrmContiguousScanout,
+     ABufferOfUnknownMemoryIsCompositedOnlyWhereItMatters) {
+  const int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ICompositorSurface::Dmabuf db;
+  db.fd[0] = fd;
+  db.plane_count = 1;
+
+  ScanoutMemory any;
+  EXPECT_FALSE(any.contiguous_only());
+  EXPECT_TRUE(any.Scans(db));
+
+  ScanoutMemory contiguous = ScanoutMemory::ContiguousOnly();
+  EXPECT_TRUE(contiguous.contiguous_only());
+  EXPECT_FALSE(contiguous.Scans(db));
+  EXPECT_FALSE(contiguous.Scans(db));  // remembered
+  ::close(fd);
+}
+
+TEST(DrmContiguousScanout, AnFdThatIsNoDisplayHasNoLimit) {
+  EXPECT_FALSE(ScanoutMemory(-1).contiguous_only());
 }
