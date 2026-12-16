@@ -48,6 +48,11 @@ class CursorSprite : public ICursorPositionSink, public ICursorShapeSink {
   // subtracted when drawn. Marks the cursor visible.
   void SetPosition(int32_t x, int32_t y) override;
 
+  // Input thread. Kept apart from SetVisible(), which the application's shape
+  // changes drive: one of those must not bring the cursor back to an output
+  // the pointer has left.
+  void Hide() override { away_.store(true, std::memory_order_release); }
+
   void SetVisible(bool visible) {
     visible_.store(visible, std::memory_order_release);
   }
@@ -101,6 +106,7 @@ class CursorSprite : public ICursorPositionSink, public ICursorShapeSink {
 
   const uint64_t idle_hide_ns_;
   std::atomic<bool> visible_{false};
+  std::atomic<bool> away_{false};
   std::atomic<uint64_t> last_motion_ns_{0};
 
   // SetShape()/SetImage() queue, filled on the platform thread under the

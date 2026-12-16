@@ -502,6 +502,13 @@ crosses between them as arranged, and a single cursor is shown on whichever
 display the pointer is over. `touch_device` binds a touch panel (by libinput
 device-name substring) to the view on its display.
 
+The same keys work in each `[[view.output]]` of one view, on the DRM backends:
+the additional outputs' views get the pointer and touch in their own
+coordinates. An output with neither `x` nor `y` goes to the right of the ones
+before it, so place every output or none. Touch from a panel no output names
+goes to the first view. While an output is unplugged the pointer cannot go to
+it, and the unplaced ones after it close up.
+
 > Breaking change vs. earlier releases: the flat `[window_activation_area]`
 > table, `view.window_type`, `view.shell`/`view.backend` strings, `view.vm_args`,
 > and the `view.drm_*`/`view.ivi_surface_id` keys were replaced by the nested

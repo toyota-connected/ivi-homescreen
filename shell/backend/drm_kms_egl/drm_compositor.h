@@ -66,6 +66,7 @@ class DrmOtherCard;
 class ICompositorSurface;
 namespace homescreen {
 class DrmCursor;
+class GlCursor;
 }  // namespace homescreen
 class GbmBackingStoreLayerSource;
 
@@ -301,6 +302,11 @@ class DrmCompositor : public IFlipSink {
   // (the default) keeps the self-committing path. The pointer is owned by
   // DrmBackend and outlives the compositor. Once, before the first present.
   void SetCursor(homescreen::DrmCursor* cursor);
+
+  // An additional output's cursor with no plane to go on: frames it shows on
+  // are composited, with it on top (PresentOwnComposite). The backend's, and
+  // set before the engine runs. The primary's is drawn by DrmBackend::Present.
+  void SetGlCursor(homescreen::GlCursor* cursor) { gl_cursor_ = cursor; }
 
   // Per-flip-complete work for the atomic plane path. Called by
   // DrmBackend::UnifiedPageFlipHandler on the platform task runner
@@ -890,6 +896,7 @@ class DrmCompositor : public IFlipSink {
   // Externally-owned HW cursor staged into each atomic commit (see
   // SetCursor). null = self-committing cursor path (the default).
   homescreen::DrmCursor* cursor_{nullptr};
+  homescreen::GlCursor* gl_cursor_{nullptr};
 
   // Stage the cursor into every real commit of scene_ (LayerScene's commit
   // hook), once its plane is up. scene_mu_ held; no-op without both.

@@ -141,7 +141,9 @@ bool GlCursor::EnsureGl() {
 
 void GlCursor::Draw(const uint32_t fb_w,
                     const uint32_t fb_h,
-                    const DisplayRotation* rotation) {
+                    const DisplayRotation* rotation,
+                    const GLuint fbo,
+                    const bool top_first) {
   if (!Visible()) {
     return;
   }
@@ -165,14 +167,15 @@ void GlCursor::Draw(const uint32_t fb_w,
   // the Flutter scene upright, so top-left pixel (0,0) maps to NDC (-1, +1).
   // A GPU-turned panel takes each corner through the turn first, which turns
   // the quad, and the sprite on it, with the picture.
-  auto ndc = [fw, fh, rotation](const float x, const float y) {
+  auto ndc = [fw, fh, rotation, top_first](const float x, const float y) {
     double px = x;
     double py = y;
     if (rotation != nullptr) {
       rotation->ToPanel(x, y, &px, &py);
     }
+    const float down = static_cast<float>(py) / fh * 2.0F - 1.0F;
     return std::array<float, 2>{static_cast<float>(px) / fw * 2.0F - 1.0F,
-                                1.0F - static_cast<float>(py) / fh * 2.0F};
+                                top_first ? down : -down};
   };
   const auto tl = ndc(x0, y0);
   const auto bl = ndc(x0, y1);
@@ -191,7 +194,7 @@ void GlCursor::Draw(const uint32_t fb_w,
   const ScopedGlState saved({a_pos_, a_uv_});
 
   // --- our draw ---
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glViewport(0, 0, static_cast<GLsizei>(fb_w), static_cast<GLsizei>(fb_h));
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_DEPTH_TEST);

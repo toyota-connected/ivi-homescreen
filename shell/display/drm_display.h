@@ -36,6 +36,7 @@
 #include "display/drm_output_provider.h"
 #include "display/idisplay.h"
 #include "input/iseat.h"
+#include "input/view_input.h"
 #include "input/wake_event_fd.h"
 
 namespace homescreen {
@@ -287,6 +288,16 @@ class DrmDisplay final : public IDisplay {
   // DrmSeat::SetRegionTouchDevice.
   void SetRegionTouchDevice(const std::string& name);
 
+  // Route input to an additional output of the view under construction, and
+  // show the cursor there. Call after the view's own setters, with
+  // SetCursorShapeSink among them, and before SetViewControllerState.
+  void AddViewInput(homescreen::ViewInput input);
+
+  void OnViewOutputChanged(
+      const FlutterDesktopViewControllerState* state,
+      int64_t view_id,
+      std::optional<std::pair<int32_t, int32_t>> extent) override;
+
   // Update the seat's cursor clamping rectangle to match the actual
   // backend framebuffer size. App::MakeDisplay constructs DrmDisplay
   // with the config's view.width/height (defaults 1024x768) — but
@@ -397,6 +408,9 @@ class DrmDisplay final : public IDisplay {
   // Active cursor sprite retargeting sink (set by FlutterView after the
   // backend creates its cursor). Owned by DrmBackend; null when no cursor.
   homescreen::ICursorShapeSink* shape_sink_ = nullptr;
+  // The additional outputs' cursors, which take every shape the first does:
+  // the pointer can be on any of them.
+  std::vector<homescreen::ICursorShapeSink*> extra_shape_sinks_;
 
   // Seat session must outlive seat_ (DrmSeat's libinput_opener captures
   // into the session's internal state). Declare it first so it's

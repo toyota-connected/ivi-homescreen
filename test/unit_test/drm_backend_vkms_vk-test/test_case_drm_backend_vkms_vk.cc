@@ -2793,6 +2793,94 @@ TEST_F(VulkanDrmVkmsDual, EachViewPresentsOnItsOwnOutput) {
   EXPECT_FALSE(PresentView(7, 64, 64)) << "a view no output shows";
 }
 
+#if IHS_TEST_HAVE_CAPTURE
+// #1006: the second output's cursor, drawn into its frame, is at the pointer's
+// place there and gone once the pointer leaves.
+class VulkanDrmVkmsDualCursor : public VulkanDrmVkmsDual {
+ protected:
+  void SetUp() override {
+    if (const char* prev = std::getenv(kCursor); prev != nullptr) {
+      saved_ = prev;
+    }
+    ::setenv(kCursor, "0", 1);
+    VulkanDrmVkmsDual::SetUp();
+  }
+  void TearDown() override {
+    VulkanDrmVkmsDual::TearDown();
+    if (saved_) {
+      ::setenv(kCursor, saved_->c_str(), 1);
+    } else {
+      ::unsetenv(kCursor);
+    }
+  }
+
+  // A frame on view 1, as its CRTC then shows it. Empty when it cannot be
+  // read back.
+  std::vector<uint32_t> Frame() const {
+    EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+    const drm::Device dev = drm::Device::from_fd(backend_->DrmFdForTest());
+    const auto shot = drm::capture::snapshot(
+        dev, backend_->OutputForViewForTest(1)->ScanoutCrtcForTest());
+    if (!shot) {
+      return {};
+    }
+    const auto px = shot.value().pixels();
+    return {px.begin(), px.end()};
+  }
+
+ private:
+  static constexpr const char* kCursor = "IVI_DRM_CURSOR";
+  std::optional<std::string> saved_;
+};
+
+TEST_F(VulkanDrmVkmsDualCursor, ItIsDrawnWhereThePointerIsAndGoesWithIt) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  const homescreen::ViewInput input = backend_->InputForView(1);
+  EXPECT_EQ(input.width, static_cast<int32_t>(card_.mode_w[1]));
+  EXPECT_EQ(input.height, static_cast<int32_t>(card_.mode_h[1]));
+  EXPECT_EQ(input.cursor, nullptr);
+  ASSERT_NE(input.gl_cursor, nullptr);
+  const std::vector<uint32_t> without = Frame();
+  if (without.empty()) {
+    GTEST_SKIP() << "the CRTC cannot be read back from this Vulkan device; "
+                    "VK_DRIVER_FILES=<lavapipe ICD> runs this case";
+  }
+  if (Frame() != without) {
+    GTEST_SKIP() << "an unpainted store does not read back the same twice";
+  }
+
+  constexpr uint32_t kX = 200;
+  constexpr uint32_t kY = 120;
+  input.gl_cursor->SetPosition(kX, kY);
+  const std::vector<uint32_t> with = Frame();
+  ASSERT_EQ(with.size(), without.size());
+  uint32_t min_x = UINT32_MAX;
+  uint32_t min_y = UINT32_MAX;
+  uint32_t max_x = 0;
+  uint32_t max_y = 0;
+  for (size_t i = 0; i < with.size(); ++i) {
+    if (with[i] != without[i]) {
+      const auto x = static_cast<uint32_t>(i % card_.mode_w[1]);
+      const auto y = static_cast<uint32_t>(i / card_.mode_w[1]);
+      min_x = std::min(min_x, x);
+      min_y = std::min(min_y, y);
+      max_x = std::max(max_x, x);
+      max_y = std::max(max_y, y);
+    }
+  }
+  ASSERT_NE(min_x, UINT32_MAX) << "no cursor in the frame";
+  // The arrow's outline is black, as an unpainted store is: up to two texels
+  // of it, at the embedded sprite's double size, do not show.
+  EXPECT_NEAR(min_x, kX, 4);
+  EXPECT_NEAR(min_y, kY, 4);
+  EXPECT_LT(max_x - min_x, 64u);
+  EXPECT_LT(max_y - min_y, 64u);
+
+  input.gl_cursor->Hide();
+  EXPECT_EQ(Frame(), without) << "still shown once hidden";
+}
+#endif  // IHS_TEST_HAVE_CAPTURE
+
 TEST_F(VulkanDrmVkmsDual, AVtSwitchReachesTheSecondOutput) {
   ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
   VulkanDrmBackend* second = backend_->OutputForViewForTest(1);

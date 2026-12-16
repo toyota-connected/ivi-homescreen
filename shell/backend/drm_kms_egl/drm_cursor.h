@@ -178,8 +178,9 @@ class DrmCursor final : public ICursorShapeSink {
   // state, so a multi-display seat can show exactly one cursor: hide the
   // sprite on the display the pointer left, show it on the one it entered.
   // Hide() commits FB_ID/CRTC_ID = 0; Show() re-commits at the last position.
-  // Both are no-ops if already in the requested state, and no-ops in staged
-  // mode (the compositor owns the plane there). Seat dispatch thread only.
+  // Both are no-ops if already in the requested state. In staged mode the
+  // compositor's next commit, or one of the cursor's own, carries the change.
+  // Seat dispatch thread only.
   void Hide();
   void Show();
 
@@ -198,6 +199,11 @@ class DrmCursor final : public ICursorShapeSink {
   // thread. Called at the head of Stage()/Move(); no-op when nothing is
   // queued.
   void ApplyPendingShape();
+
+  // Staged mode: there is something for the next Stage() to take.
+  void MarkDirty();
+  // Stage() while hidden: the plane off.
+  [[nodiscard]] bool StageOff(drm::AtomicRequest& req);
 
   explicit DrmCursor(std::unique_ptr<Impl> impl);
 };

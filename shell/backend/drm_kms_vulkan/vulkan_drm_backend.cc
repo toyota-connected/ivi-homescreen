@@ -1717,9 +1717,9 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   if (primary_ != nullptr) {
     // The primary's reader takes this output's flip events off the shared fd
     // and hands each to OnFlipEvent here by its user_data; the primary's
-    // flips pace the engine. No cursor: it is on the primary's CRTC. On
-    // another card the events arrive on that card's fd, so the first output
-    // there reads them, for every output on that card.
+    // flips pace the engine. On another card the events arrive on that card's
+    // fd, so the first output there reads them, for every output on that
+    // card.
     bool reads_own = other_card_;
     if (other_card_) {
       for (const auto& o : primary_->extra_outputs_) {
@@ -1741,6 +1741,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         reads_own
             ? "its own reader"
             : (other_card_ ? "that card's reader" : "the primary's reader"));
+    CreateCursor(target.connector_id, target.mode);
     return true;
   }
   vsync_.SetPeriodNs(period_ns);
@@ -1749,6 +1750,13 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
                        "DrmVkVsync");
   StartFlipReader();
 
+  CreateCursor(target.connector_id, target.mode);
+  return true;
+}
+
+void VulkanDrmBackend::CreateCursor(
+    [[maybe_unused]] const uint32_t connector_id,
+    [[maybe_unused]] const drmModeModeInfo& mode) {
 #if HAVE_DRM_CURSOR
   // Self-committing HW cursor on the scanout CRTC's cursor plane. It commits on
   // its own (driven by seat pointer motion), NOT staged into the per-frame
@@ -1760,9 +1768,14 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // size, not the (possibly rotation-swapped) render size. The seat transforms
   // pointer positions from render space into this panel space before placing
   // the sprite.
-  cursor_ = homescreen::DrmCursor::Create(
-      compositor_->device, target.crtc_id, target.connector_id, target.mode,
-      target.mode_width, target.mode_height, rotation_);
+  cursor_ = homescreen::DrmCursor::Create(compositor_->device, scanout_crtc_id_,
+                                          connector_id, mode, mode.hdisplay,
+                                          mode.vdisplay, rotation_);
+  if (cursor_ && primary_ != nullptr && cursor_->commits_atomically()) {
+    // An overlay, or blocking commits: an additional output draws its cursor
+    // into the frame instead, so it takes no plane from the others' layers.
+    cursor_.reset();
+  }
 #endif
 #if BUILD_COMPOSITOR
   // No plane to show a cursor on (no cursor plane, no free overlay -- an i.MX
@@ -1772,7 +1785,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     composited_cursor_ =
         homescreen::VulkanCursor::Create(physical_device_, device_);
     ihs::log::info(
-        "[VulkanDrmBackend] no HW cursor plane; {}",
+        "[VulkanDrmBackend] view {}: no HW cursor plane; {}", view_id_,
         composited_cursor_ ? "drawing the cursor into the frame" : "no cursor");
   }
 #elif HAVE_DRM_CURSOR
@@ -1780,7 +1793,6 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     ihs::log::info("[VulkanDrmBackend] no HW cursor (disabled or unavailable)");
   }
 #endif
-  return true;
 }
 
 FlutterVulkanImage VulkanDrmBackend::GetNextImageCb(
@@ -5581,6 +5593,28 @@ Backend::ViewOutputSpec VulkanDrmBackend::SpecForView() const {
                          scanout_height_mm_},
       period_ns > 0 ? 1e9 / static_cast<double>(period_ns) : 0.0,
       scanout_connector_name_};
+}
+
+homescreen::ViewInput VulkanDrmBackend::InputForView(
+    const int64_t view_id) const {
+  homescreen::ViewInput input;
+  input.view_id = view_id;
+  for (const auto& o : extra_outputs_) {
+    if (o->view_id_ != view_id) {
+      continue;
+    }
+    input.width = static_cast<int32_t>(o->width_);
+    input.height = static_cast<int32_t>(o->height_);
+    input.rotation = o->rotation_;
+    if (auto* hw = o->drm_cursor()) {
+      input.cursor = hw;
+      input.shape_sink = hw;
+    } else if (auto* drawn = o->composited_cursor()) {
+      input.gl_cursor = drawn;
+      input.shape_sink = drawn;
+    }
+  }
+  return input;
 }
 
 std::vector<Backend::ViewOutputSpec> VulkanDrmBackend::AdditionalViews() const {

@@ -50,6 +50,7 @@
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_egl/drm_other_card.h"
+#include "backend/drm_kms_egl/gl_cursor.h"
 #include "backend/drm_kms_egl/scene_layer_source_gl.h"
 #include "backend/wayland_egl/egl_backing_store.h"
 #include "display/drm_display.h"
@@ -2707,6 +2708,10 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
   // A buffer KMS scans out directly: top row first.
   (void)CompositeLayersTurned(comp.fbo, static_cast<GLint>(out_.height()),
                               /*top_first=*/true, rot, layers, count);
+  if (gl_cursor_ != nullptr) {
+    gl_cursor_->Draw(out_.width(), out_.height(), &rot, comp.fbo,
+                     /*top_first=*/true);
+  }
   glFinish();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -3668,6 +3673,11 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   // working state without silent retries hammering the kernel.
   if (fallback_latched_ || !planes_available_) {
     return PresentViaGlFallback(layers, layer_count);
+  }
+
+  // A plane scans a store out as it is, with nowhere to draw the cursor.
+  if (gl_cursor_ != nullptr && gl_cursor_->Showing()) {
+    return PresentOwnComposite(layers, layer_count);
   }
 
   // Framed configs use a dedicated primary-BG + overlay-content path

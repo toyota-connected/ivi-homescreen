@@ -30,7 +30,8 @@ namespace homescreen {
 // LCDIF, which has a single primary plane) or no XCursor theme is available.
 // The sprite (CursorSprite) is uploaded as a GLES2 texture and drawn as a
 // blended quad into the window framebuffer (FBO 0) at the end of each Present,
-// on top of the rendered Flutter scene.
+// on top of the rendered Flutter scene. An additional output's is drawn into
+// that output's own scanout buffer (DrmCompositor::PresentOwnComposite).
 //
 // Threading: as CursorSprite. Draw()/Destroy() run on the rasterizer thread
 // with the EGL context current -- Draw() from the backend's Present() just
@@ -46,9 +47,16 @@ class GlCursor final : public CursorSprite {
   // @p rotation: FBO 0 is a panel the frame was turned onto on the GPU, so
   // the sprite is turned with it from render to panel space. Null draws it as
   // is, which is also right for a plane rotation applied after FBO 0.
+  // @p fbo is drawn into instead of FBO 0 when set; @p top_first says its
+  // first row is the picture's top, as in a buffer KMS scans out directly.
   void Draw(uint32_t fb_w,
             uint32_t fb_h,
-            const DisplayRotation* rotation = nullptr);
+            const DisplayRotation* rotation = nullptr,
+            GLuint fbo = 0,
+            bool top_first = false);
+
+  // Whether a frame drawn now shows the cursor. Any thread.
+  [[nodiscard]] bool Showing() const { return Visible(); }
 
   // Rasterizer thread, EGL context current. Release GL objects.
   void Destroy();

@@ -34,6 +34,11 @@ class ICursorPositionSink {
   // Place the cursor hotspot at (x, y) in render/viewport pixels and mark it
   // visible. Called from the seat's input-dispatch thread.
   virtual void SetPosition(int32_t x, int32_t y) = 0;
+
+  // The pointer is on another output: do not draw the cursor here until the
+  // next SetPosition(). Called from the seat's input-dispatch thread, and for
+  // an additional output once before that thread starts.
+  virtual void Hide() = 0;
 };
 
 }  // namespace homescreen

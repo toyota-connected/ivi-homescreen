@@ -503,6 +503,9 @@ DrmBackend::~DrmBackend() {
     card->StopFlipReader();
   }
   for (const auto& extra : extra_outputs_) {
+    if (extra.gl_cursor) {
+      extra.gl_cursor->Destroy();
+    }
     view_outputs_.erase(extra.view_id);
   }
   extra_outputs_.clear();
@@ -3082,6 +3085,7 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
                   ctx.render_height(), connector_name, ctx.connector_id(),
                   rotation, ctx.mode(), width_mm, height_mm});
   view_outputs_[view_id] = raw;
+  CreateCursorFor(extra_outputs_.back(), ctx);
 #if HAVE_DRM_CAPTURE
   // The capture reads this card's CRTCs.
   if (card == nullptr) {
@@ -3096,6 +3100,60 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
                    view_id, card->path());
   }
   return true;
+}
+
+void DrmBackend::CreateCursorFor(
+    ExtraOutput& output,
+    [[maybe_unused]] const DrmOutputContext& out) const {
+  if (cfg_.disable_cursor) {
+    return;
+  }
+  DrmCompositor& compositor = *output.compositor;
+#if HAVE_DRM_CURSOR
+  // The cursor plane only where the kernel moves it without waiting (the
+  // legacy ioctls' async update). Committed atomically it would have to be
+  // staged into this output's frames, or take its vblanks; drawn into them
+  // instead it needs neither.
+  DrmOtherCard* const card = compositor.card();
+  auto cursor = homescreen::DrmCursor::Create(
+      card != nullptr ? card->device() : *drm_dev_, out.crtc_id(),
+      out.connector_id(), out.mode(), out.mode_width(), out.mode_height(),
+      output.rotation, cfg_.cursor_theme);
+  if (cursor && !cursor->commits_atomically()) {
+    // The scene must not turn the plane off under it.
+    compositor.ReserveCursorPlane(cursor->plane_id());
+    output.cursor = std::move(cursor);
+    return;
+  }
+#endif
+  output.gl_cursor = std::make_unique<homescreen::GlCursor>();
+  compositor.SetGlCursor(output.gl_cursor.get());
+  ihs::log::info("[DrmBackend] output '{}': drawing the cursor into the frame",
+                 output.connector_name);
+}
+
+homescreen::ViewInput DrmBackend::InputForView(const int64_t view_id) const {
+  homescreen::ViewInput input;
+  input.view_id = view_id;
+  for (const auto& o : extra_outputs_) {
+    if (o.view_id != view_id) {
+      continue;
+    }
+    input.width = static_cast<int32_t>(o.width);
+    input.height = static_cast<int32_t>(o.height);
+    input.rotation = o.rotation;
+#if HAVE_DRM_CURSOR
+    if (o.cursor) {
+      input.cursor = o.cursor.get();
+      input.shape_sink = o.cursor.get();
+    }
+#endif
+    if (o.gl_cursor) {
+      input.gl_cursor = o.gl_cursor.get();
+      input.shape_sink = o.gl_cursor.get();
+    }
+  }
+  return input;
 }
 
 DrmOtherCard* DrmBackend::OtherCardFor(const std::string& device) {
@@ -3288,6 +3346,11 @@ bool DrmBackend::AddOutput(const std::string& /*connector_name*/,
                            int /*rotation*/,
                            const std::string& /*device*/) {
   return false;
+}
+
+homescreen::ViewInput DrmBackend::InputForView(
+    const int64_t /*view_id*/) const {
+  return {};
 }
 
 std::vector<std::string> DrmBackend::OtherCards() const {

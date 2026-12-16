@@ -64,6 +64,7 @@ class DrmOtherCard {
 
   [[nodiscard]] const std::string& path() const { return path_; }
   [[nodiscard]] const drm::Device& device() const { return *device_; }
+  [[nodiscard]] drm::Device& device() { return *device_; }
   [[nodiscard]] int fd() const { return device_->fd(); }
 
   // Starts the card's flip reader, dispatching each event to @p handler with

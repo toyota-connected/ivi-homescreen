@@ -33,9 +33,11 @@
 #include <vector>
 
 #include <drm-cxx/core/device.hpp>
+#include <drm-cxx/core/property_store.hpp>
 #include <drm-cxx/cursor/cursor.hpp>
 #include <drm-cxx/cursor/renderer.hpp>
 #include <drm-cxx/cursor/theme.hpp>
+#include <drm-cxx/modeset/atomic.hpp>
 
 #include "logging.h"
 
@@ -128,6 +130,11 @@ struct DrmCursor::Impl {
   // A Stage has reported the plane's first enable, so later ones need no
   // ALLOW_MODESET. Only read and written under the compositor's scene lock.
   bool enabled{false};
+  // Staged mode: off the plane until Show() (the pointer is on another
+  // output).
+  std::atomic<bool> hidden{false};
+  // FB_ID and CRTC_ID of the plane, for Stage() to take the sprite off it.
+  drm::PropertyStore props;
   // Under listener_mtx: the compositor clears it as it goes, while the seat
   // thread may be calling it.
   std::mutex listener_mtx;
@@ -300,9 +307,13 @@ std::unique_ptr<DrmCursor> DrmCursor::Create(drm::Device& dev,
       sizing.sprite, sizing.buffer, PlanePathName(renderer->path()),
       renderer->plane_id(), letterbox_x, letterbox_y);
 
-  return std::unique_ptr<DrmCursor>(new DrmCursor(std::make_unique<Impl>(
-      std::move(*renderer), std::move(*theme), std::string(theme_name),
-      sizing.sprite, letterbox_x, letterbox_y)));
+  auto impl = std::make_unique<Impl>(std::move(*renderer), std::move(*theme),
+                                     std::string(theme_name), sizing.sprite,
+                                     letterbox_x, letterbox_y);
+  if (const uint32_t plane = impl->renderer.plane_id(); plane != 0) {
+    (void)impl->props.cache_properties(dev.fd(), plane, DRM_MODE_OBJECT_PLANE);
+  }
+  return std::unique_ptr<DrmCursor>(new DrmCursor(std::move(impl)));
 }
 
 DrmCursor::DrmCursor(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -341,9 +352,10 @@ bool DrmCursor::dirty() const {
 
 void DrmCursor::Hide() {
   // In staged mode the compositor drives the plane; a self-commit here would
-  // race it. Multi-display cursor coordination on staged drivers is a separate
-  // pass — no-op for now (the reported case is self-committing amdgpu).
+  // race it, so its next commit carries the change, as it does a move.
   if (impl_->staged) {
+    impl_->hidden.store(true, std::memory_order_release);
+    MarkDirty();
     return;
   }
   if (auto r = impl_->renderer.hide(); !r) {
@@ -353,6 +365,8 @@ void DrmCursor::Hide() {
 
 void DrmCursor::Show() {
   if (impl_->staged) {
+    impl_->hidden.store(false, std::memory_order_release);
+    MarkDirty();
     return;
   }
   if (auto r = impl_->renderer.show(); !r) {
@@ -367,6 +381,10 @@ void DrmCursor::SetPosition(const int fb_x, const int fb_y) {
   }
   impl_->desired_pos.store(PackPos(fb_x, fb_y), std::memory_order_release);
   impl_->have_pos.store(true, std::memory_order_release);
+  MarkDirty();
+}
+
+void DrmCursor::MarkDirty() {
   impl_->dirty.store(true, std::memory_order_release);
   const std::lock_guard<std::mutex> lock(impl_->listener_mtx);
   if (impl_->move_listener) {
@@ -385,6 +403,9 @@ bool DrmCursor::Stage(drm::AtomicRequest& req, bool* const needs_modeset) {
   // Cleared before the position is read: a move after this sets it again,
   // so it is never lost between the read and the clear.
   impl_->dirty.store(false, std::memory_order_release);
+  if (impl_->hidden.load(std::memory_order_acquire)) {
+    return impl_->enabled && StageOff(req);
+  }
   const uint64_t packed = impl_->desired_pos.load(std::memory_order_acquire);
   const int fb_x = static_cast<int32_t>(packed >> 32);
   const int fb_y = static_cast<int32_t>(packed & 0xffffffffU);
@@ -400,6 +421,18 @@ bool DrmCursor::Stage(drm::AtomicRequest& req, bool* const needs_modeset) {
   impl_->enabled = true;
   if (needs_modeset != nullptr) {
     *needs_modeset = first;
+  }
+  return true;
+}
+
+bool DrmCursor::StageOff(drm::AtomicRequest& req) {
+  const uint32_t plane = impl_->renderer.plane_id();
+  for (const char* name : {"FB_ID", "CRTC_ID"}) {
+    const auto id = impl_->props.property_id(plane, name);
+    if (!id || !req.add_property(plane, *id, 0)) {
+      ihs::log::warn("[DrmCursor] hide: plane {} {}", plane, name);
+      return false;
+    }
   }
   return true;
 }

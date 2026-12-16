@@ -584,9 +584,13 @@ a plane where one can rotate and turns on the GPU where none can.
   that output's own and committed on its CRTC's primary plane. A VT switch
   pauses and re-modesets every output, and when an additional output's
   connector is reconfigured (or comes back) at a different preferred mode, it
-  is driven at that mode from its next frame and its view is resized to it. An
-  additional output has no cursor and no HUD, and touch and pointer input are
-  not routed to it yet. Platform views are registered with every output's
+  is driven at that mode from its next frame and its view is resized to it.
+  Pointer and touch input reach its view, and it shows the cursor while the
+  pointer is on it (see
+  [Multiple displays](../../configuration/README.md#multiple-displays)):
+  on its CRTC's cursor plane where the legacy cursor ioctls can drive that,
+  otherwise -- always, when it is rotated -- drawn into its frames, which are
+  then GL composited. It has no HUD. Platform views are registered with every output's
   compositor, so one is drawn in whichever view's frame holds it, and its
   frames are reported presented at that output's flip (#965, ABI 1.29). Each
   additional output's flips are its view's clock for

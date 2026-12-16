@@ -18,12 +18,12 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,6 +38,7 @@
 #include "input/cursor_position_sink.h"
 #include "input/iseat.h"
 #include "input/key_repeater.h"
+#include "input/view_input.h"
 #include "input/wake_event_fd.h"
 #include "input/xkb_keyboard.h"
 
@@ -103,6 +104,28 @@ class DrmSeat final : public ISeat {
   // construction, so its touches route to this view instead of the primary.
   // Call before Start(); committed by the next SetViewControllerState.
   void SetRegionTouchDevice(std::string name);
+
+  // Add an additional output of the view under construction (one engine, its
+  // views 1..N). Committed after the view's own region by the next
+  // SetViewControllerState. Call before Start().
+  void AddViewInput(ViewInput input) {
+    pending_extras_.push_back(std::move(input));
+  }
+
+  // Applied on the dispatch thread; see ISeat.
+  void OnViewOutputChanged(
+      const FlutterDesktopViewControllerState* state,
+      int64_t view_id,
+      std::optional<std::pair<int32_t, int32_t>> extent) override;
+
+  // Receives every pointer batch instead of the region's engine.
+  using PointerSink =
+      std::function<void(const FlutterPointerEvent* events, size_t count)>;
+  void SetPointerSinkForTest(PointerSink sink) {
+    pointer_sink_ = std::move(sink);
+  }
+  // One dispatch batch, as DispatchLoop runs it. Not with the seat started.
+  void InjectForTest(const std::vector<drm::input::InputEvent>& events);
 
   // Hot-swap the xkb keymap. Safe to call from any thread; the actual
   // reload runs on the dispatch thread on the next poll iteration.
@@ -170,6 +193,7 @@ class DrmSeat final : public ISeat {
   // pointer device yet -- each engine needs its own kAdd before kMove/kHover.
   struct ViewRegion {
     FlutterDesktopViewControllerState* state = nullptr;
+    int64_t view_id = 0;   // the engine's view this region is
     int32_t layout_x = 0;  // top-left in combined pointer space
     int32_t layout_y = 0;
     int32_t width = 0;            // render/viewport extent
@@ -182,10 +206,24 @@ class DrmSeat final : public ISeat {
     // display; empty when none is configured. Touch is absolute (no cursor), so
     // it routes by device, not by pointer position.
     std::string touch_match;
+    // Not placed by the config: goes to the right of every region before it,
+    // and moves with them.
+    bool auto_placed = false;
+    // False while the output is unplugged: no input goes to it.
+    bool present = true;
   };
 
   void DispatchLoop();
   void ApplyPendingKeymap();
+  // Drain what OnViewOutputChanged posted.
+  void ApplyPendingViewChanges();
+  // End what the pointer and touch have open on a region whose output is
+  // gone.
+  void ReleaseRegionInput(size_t index);
+  // Place the auto_placed regions.
+  void PlaceRegions();
+  // Append @p region, auto-placing it when another has its origin.
+  void CommitRegion(ViewRegion region);
   // If pointer motion accumulated during the previous dispatch batch,
   // issue a single cursor commit with the latest position. Cursor
   // commits are blocking atomic flips (one vblank each on amdgpu DC),
@@ -204,7 +242,11 @@ class DrmSeat final : public ISeat {
   void HandlePointerAxis(const drm::input::PointerAxisEvent& ev) const;
   void HandleTouch(const drm::input::TouchEvent& ev) const;
 
-  [[nodiscard]] FLUTTER_API_SYMBOL(FlutterEngine) CurrentEngine() const;
+  // Have @p region's engine draw a frame, for a composited cursor to show in.
+  static void ScheduleFrame(const ViewRegion& region);
+  // A mouse event for @p region with the pointer where it is now.
+  [[nodiscard]] FlutterPointerEvent MouseEvent(const ViewRegion& region,
+                                               FlutterPointerPhase phase) const;
 
   // Resolve which region the (global) pointer is over after a motion delta,
   // clamping it back into the region set if the delta pushed it into a gap or
@@ -217,16 +259,16 @@ class DrmSeat final : public ISeat {
   // confined to the origin engine (engine isolation).
   [[nodiscard]] bool RegionsShareEngine(size_t a, size_t b) const;
   // Marshal a batch of pointer events to a region's engine on its platform
-  // strand. No-op if the region has no live engine yet. Static: it works
-  // entirely off the region and the events, touching no seat state.
-  static void DispatchToRegion(const ViewRegion& region,
-                               const FlutterPointerEvent* events,
-                               size_t count);
+  // strand. No-op if the region has no live engine yet. The one place the
+  // events get the region's view id.
+  void DispatchToRegion(const ViewRegion& region,
+                        const FlutterPointerEvent* events,
+                        size_t count) const;
 
   // Committed view regions, built by the per-view Set* setters before Start()
-  // and read-only on the dispatch thread thereafter (registration is
-  // single-threaded during view construction, which completes before
-  // StartEvents() spawns the dispatch thread). Index 0 is the primary/first
+  // and the dispatch thread's thereafter (registration is single-threaded
+  // during view construction, which completes before StartEvents() spawns the
+  // dispatch thread); none is added or removed then. Index 0 is the first
   // view. A single-view seat has exactly one region at (0,0), so behavior is
   // unchanged from before the multi-region rework.
   std::vector<ViewRegion> regions_;
@@ -240,19 +282,18 @@ class DrmSeat final : public ISeat {
   // button never snaps the pointer -- it is already where the hand is.
   bool grab_active_ = false;
   size_t grab_region_ = 0;
-  // The region whose HW cursor sprite is currently shown. When the active
-  // region changes, FlushCursorMotion hides this one's sprite and shows the
-  // new one's, so exactly one cursor is visible across the displays. Starts at
-  // kNoRegion (nothing shown yet).
+  // The region whose cursor is currently shown. When the active region
+  // changes, FlushCursorMotion hides this one's and shows the new one's, so
+  // exactly one cursor is visible across the displays. Starts at kNoRegion
+  // (nothing shown yet).
   static constexpr size_t kNoRegion = static_cast<size_t>(-1);
-  // [[maybe_unused]]: only read/written under HAVE_DRM_CURSOR (the sprite
-  // hide/show path); a build of drm-cxx without the cursor leaves it dormant.
-  [[maybe_unused]] size_t cursor_shown_region_ = kNoRegion;
+  size_t cursor_shown_region_ = kNoRegion;
   // Region under construction: the per-view setters (SetViewport, SetCursor,
   // SetGlCursor, SetCursorRotation, SetRegionLayout) accumulate here, and
   // SetViewControllerState commits it into regions_ and resets it for the next
   // view.
   ViewRegion pending_;
+  std::vector<ViewInput> pending_extras_;
   // Per-device relative-pointer delta transforms (see SetInputTransforms).
   // Matched by device-name substring in HandlePointerMotion; first match wins.
   struct PointerTransform {
@@ -262,10 +303,13 @@ class DrmSeat final : public ISeat {
     bool flip_y = false;
   };
   std::vector<PointerTransform> pointer_transforms_;
-  // Last transformed render position per touch slot, so a touch-UP (which
+  // Last transformed render position per contact, so a touch-UP (which
   // libinput delivers with no coordinates) reuses it instead of snapping to a
-  // corner. Touched only from the seat dispatch thread (HandleTouch is const).
-  mutable std::unordered_map<int32_t, std::pair<double, double>> touch_pos_;
+  // corner. A slot is one panel's, so the key is region and slot: two panels
+  // both have a slot 0. A contact not here is not down, as far as the engine
+  // knows. Touched only from the seat dispatch thread (HandleTouch is const).
+  mutable std::map<std::pair<size_t, int32_t>, std::pair<double, double>>
+      touch_pos_;
 
   // Touch events accumulated since the last TOUCH_FRAME marker, and the
   // region they route to. libinput groups the per-slot updates of one
@@ -309,6 +353,14 @@ class DrmSeat final : public ISeat {
   // them alive past ReloadKeymap() returning.
   std::mutex pending_mu_;
   std::optional<KeymapConfig> pending_keymap_;
+  struct ViewChange {
+    const FlutterDesktopViewControllerState* state;
+    int64_t view_id;
+    std::optional<std::pair<int32_t, int32_t>> extent;  // nullopt: gone
+  };
+  // Posted by OnViewOutputChanged, under pending_mu_ too.
+  std::vector<ViewChange> pending_view_changes_;
+  PointerSink pointer_sink_;
 
   // Ctrl+Alt+F<n> chord handler. Written via SetVtSwitchHandler (any
   // thread, before Start()); read by the dispatch thread inside
