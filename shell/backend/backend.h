@@ -468,6 +468,35 @@ class Backend {
   }
 
   /**
+   * @brief An additional output's connector went away (#1009).
+   *
+   * Stop presenting to it: its view's frames are dropped from here on, and
+   * the output keeps its CRTC and buffers for the connector's return. Returns
+   * the view it showed; nullopt when @p connector_name is not an additional
+   * output of this backend, or it was already parked. @p device as for
+   * OnAdditionalOutputReconfigured. Platform thread.
+   */
+  virtual std::optional<int64_t> OnAdditionalOutputRemoved(
+      std::string_view /*connector_name*/,
+      std::string_view /*device*/) {
+    return std::nullopt;
+  }
+
+  /**
+   * @brief A parked additional output's connector is back (#1009).
+   *
+   * Present to it again from the next frame, with a full modeset at the
+   * connector's mode, picked as a reconfigure picks it. Returns the view's
+   * geometry; nullopt when @p connector_name is not a parked additional
+   * output of this backend, or it is not connected yet. Platform thread.
+   */
+  virtual std::optional<ViewOutputSpec> OnAdditionalOutputReturned(
+      std::string_view /*connector_name*/,
+      std::string_view /*device*/) {
+    return std::nullopt;
+  }
+
+  /**
    * @brief Hand the running FlutterEngine handle to the backend.
    *
    * Backends that wire @c FlutterEngineOnVsync (or otherwise need the

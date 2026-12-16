@@ -277,7 +277,7 @@
   # type=string default=(primary) values=e.g. DP-1, HDMI-A-1 applies=all
   name =
 
-  # What to do with the view when its output disappears. suspend parks it: platform views are told to stop producing and frame production stops, with the engine kept warm so returning is immediate. teardown (free the engine) is not implemented yet -- it warns and suspends instead.
+  # What to do with the view when its output disappears. suspend parks it: platform views are told to stop producing and frame production stops, with the engine kept warm so returning is immediate. teardown (free the engine) is not implemented yet -- it warns and suspends instead. On an additional [[view.output]] (entries 2..N) under DRM: suspend stops presenting the view and keeps it in the app, teardown removes it from the app; either way it resumes when the connector returns.
   # type=string default=suspend values=suspend|teardown applies=all
   on_disconnect =
 

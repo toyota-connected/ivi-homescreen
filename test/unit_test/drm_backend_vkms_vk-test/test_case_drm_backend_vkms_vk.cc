@@ -3062,6 +3062,59 @@ TEST_F(VulkanDrmVkmsDualPlanes, EachOutputHoldsOnlyItsOwnPlanes) {
               first_holds.size(), second_holds.size());
 }
 
+// #1009: an additional output whose connector goes away is not presented to;
+// its view's frames are dropped until the connector is back.
+TEST_F(VulkanDrmVkmsDual, AGoneOutputIsNotPresentedToUntilItIsBack) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+
+  // The primary's connector and a stranger's are not additional outputs.
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(card_.connectors[0], ""));
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved("Virtual-99", ""));
+  EXPECT_EQ(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""),
+            std::optional<int64_t>(1));
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""))
+      << "parked once";
+
+  const uint64_t parked = second->PresentedFramesForTest();
+  const uint64_t primary = backend_->PresentedFramesForTest();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]))
+        << "a dropped frame is not an error";
+    EXPECT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0]));
+  }
+  EXPECT_EQ(second->PresentedFramesForTest(), parked);
+  EXPECT_GT(backend_->PresentedFramesForTest(), primary)
+      << "the other view goes on";
+
+  // The connector is still connected on vkms, so it reads as back.
+  const auto back =
+      backend_->OnAdditionalOutputReturned(card_.connectors[1], "");
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->view_id, 1);
+  EXPECT_EQ(back->width, card_.mode_w[1]);
+  EXPECT_EQ(back->height, card_.mode_h[1]);
+  EXPECT_FALSE(backend_->OnAdditionalOutputReturned(card_.connectors[1], ""))
+      << "not parked any more";
+  EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+  EXPECT_GT(second->PresentedFramesForTest(), parked);
+}
+
+// A session resume reopens every output it paused, but not one that is gone.
+TEST_F(VulkanDrmVkmsDual, ASessionResumeLeavesAGoneOutputParked) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));
+  VulkanDrmBackend* second = backend_->OutputForViewForTest(1);
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""));
+  backend_->OnSessionPaused();
+  backend_->OnSessionResumed(backend_->DrmFdForTest());
+  const uint64_t parked = second->PresentedFramesForTest();
+  EXPECT_TRUE(PresentView(1, card_.mode_w[1], card_.mode_h[1]));
+  EXPECT_EQ(second->PresentedFramesForTest(), parked);
+}
+
 // A connected Virtual connector on a vkms card other than @p not_path, with
 // its first mode. Empty path when there is none.
 struct VkmsOther {
@@ -3212,6 +3265,21 @@ TEST_F(VulkanDrmVkmsCrossCard, AReconfigureIsMatchedByCard) {
   // Its own card, but nothing moved.
   EXPECT_FALSE(
       backend_->OnAdditionalOutputReconfigured(other_.connector, other_.path));
+}
+
+// Gone and back on another card, matched by card as a reconfigure is (#1009).
+TEST_F(VulkanDrmVkmsCrossCard, AGoneOutputIsMatchedByCard) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  EXPECT_FALSE(backend_->OnAdditionalOutputRemoved(other_.connector, ""));
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputRemoved(other_.connector, card_.path));
+  EXPECT_EQ(backend_->OnAdditionalOutputRemoved(other_.connector, other_.path),
+            std::optional<int64_t>(1));
+  EXPECT_FALSE(backend_->OnAdditionalOutputReturned(other_.connector, ""));
+  const auto back =
+      backend_->OnAdditionalOutputReturned(other_.connector, other_.path);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->view_id, 1);
 }
 
 #endif  // BUILD_COMPOSITOR

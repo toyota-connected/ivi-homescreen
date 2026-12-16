@@ -170,7 +170,14 @@ class FlutterView {
   // for any other output. @p device is the card the output is on, empty for
   // the view's own.
   void OnAdditionalOutputChanged(std::string_view output_name,
-                                 std::string_view device = {}) const;
+                                 std::string_view device = {});
+
+  // That output's connector went away (#1009): the backend stops presenting
+  // to it, and its [[view.output]] on_disconnect decides the view's fate --
+  // suspend keeps it in the engine, teardown removes it until the connector
+  // is back. A no-op for any other output.
+  void OnAdditionalOutputRemoved(std::string_view output_name,
+                                 std::string_view device = {});
 
   // Wayland: match [[view.output]] entries 2..N against the live wl_outputs
   // again after one came, went or changed. An entry whose output appeared
@@ -572,6 +579,10 @@ class FlutterView {
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
   std::vector<AddedView> m_added_views;
 #endif
+  // DRM additional views taken out of the engine while their connector is
+  // gone (on_disconnect = teardown), to add back on its return (#1009).
+  // Platform thread.
+  std::vector<int64_t> m_unplugged_views;
   std::shared_ptr<Engine> m_flutter_engine;
 #if BUILD_ACCESSIBILITY
   std::shared_ptr<AccessibilityTree> m_accessibility_tree;

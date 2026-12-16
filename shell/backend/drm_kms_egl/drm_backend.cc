@@ -3141,8 +3141,7 @@ void DrmBackend::ResumeOtherCard(const std::string_view device) {
   }
 }
 
-std::optional<DrmBackend::ViewOutputSpec>
-DrmBackend::OnAdditionalOutputReconfigured(
+DrmBackend::ExtraOutput* DrmBackend::FindAdditionalOutput(
     const std::string_view connector_name,
     const std::string_view device) {
   // Connector names repeat across cards: match the card as well (#1004).
@@ -3159,7 +3158,15 @@ DrmBackend::OnAdditionalOutputReconfigured(
                    : !this_card && homescreen::DrmSession::SameDevice(
                                        card->path(), device);
       });
-  if (it == extra_outputs_.end() || drm_dev_ == nullptr) {
+  return it != extra_outputs_.end() ? &*it : nullptr;
+}
+
+std::optional<DrmBackend::ViewOutputSpec>
+DrmBackend::OnAdditionalOutputReconfigured(
+    const std::string_view connector_name,
+    const std::string_view device) {
+  ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
+  if (it == nullptr || drm_dev_ == nullptr) {
     return std::nullopt;
   }
   const DrmOtherCard* card = it->compositor->card();
@@ -3176,6 +3183,53 @@ DrmBackend::OnAdditionalOutputReconfigured(
   const drmModeModeInfo mode = PreferredMode(connector);
   drmModeFreeConnector(connector);
   return RequestAdditionalOutputMode(it->view_id, mode);
+}
+
+std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
+    const std::string_view connector_name,
+    const std::string_view device) {
+  const ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
+  if (it == nullptr || it->compositor->unplugged()) {
+    return std::nullopt;
+  }
+  it->compositor->SetUnplugged(true);
+  ihs::log::info(
+      "[DrmBackend] output '{}' (view {}) went away; dropping its frames "
+      "until it is back",
+      it->connector_name, it->view_id);
+  return it->view_id;
+}
+
+std::optional<DrmBackend::ViewOutputSpec>
+DrmBackend::OnAdditionalOutputReturned(const std::string_view connector_name,
+                                       const std::string_view device) {
+  const ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
+  if (it == nullptr || !it->compositor->unplugged() || drm_dev_ == nullptr) {
+    return std::nullopt;
+  }
+  const DrmOtherCard* card = it->compositor->card();
+  drmModeConnector* connector = drmModeGetConnector(
+      card != nullptr ? card->fd() : drm_dev_->fd(), it->connector_id);
+  if (connector == nullptr || connector->connection != DRM_MODE_CONNECTED ||
+      connector->count_modes == 0) {
+    if (connector != nullptr) {
+      drmModeFreeConnector(connector);
+    }
+    return std::nullopt;  // still gone; its next event may bring it
+  }
+  const drmModeModeInfo mode = PreferredMode(connector);
+  drmModeFreeConnector(connector);
+  // Whatever the CRTC was left doing, the next commit re-establishes it, as
+  // after a session resume; then the gate opens.
+  it->compositor->OnResume();
+  it->compositor->SetUnplugged(false);
+  ihs::log::info("[DrmBackend] output '{}' (view {}) is back",
+                 it->connector_name, it->view_id);
+  // A new mode is adopted at its next present; the same one needs nothing.
+  if (const auto changed = RequestAdditionalOutputMode(it->view_id, mode)) {
+    return changed;
+  }
+  return SpecFor(*it);
 }
 
 std::optional<DrmBackend::ViewOutputSpec>
@@ -3251,6 +3305,18 @@ DrmBackend::OnAdditionalOutputReconfigured(std::string_view /*connector_name*/,
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::RequestAdditionalOutputMode(int64_t /*view_id*/,
                                         const drmModeModeInfo& /*mode*/) {
+  return std::nullopt;
+}
+
+std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
+    std::string_view /*connector_name*/,
+    std::string_view /*device*/) {
+  return std::nullopt;
+}
+
+std::optional<DrmBackend::ViewOutputSpec>
+DrmBackend::OnAdditionalOutputReturned(std::string_view /*connector_name*/,
+                                       std::string_view /*device*/) {
   return std::nullopt;
 }
 

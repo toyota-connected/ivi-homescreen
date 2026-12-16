@@ -1451,10 +1451,40 @@ bool FlutterView::OnOutputReconfigured() {
   return true;
 }
 
-void FlutterView::OnAdditionalOutputChanged(
-    const std::string_view output_name,
-    const std::string_view device) const {
+void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
+                                            const std::string_view device) {
   if (!m_backend || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
+    return;
+  }
+  // A parked output back first: it needs its view, and a frame, whatever its
+  // mode now is.
+  if (const auto back =
+          m_backend->OnAdditionalOutputReturned(output_name, device)) {
+    UpdateDisplayMetadata();
+    const double pixel_ratio =
+        OutputPixelRatio(back->view_id, DensityOf(back->physical));
+    const auto removed = std::find(m_unplugged_views.begin(),
+                                   m_unplugged_views.end(), back->view_id);
+    const bool was_removed = removed != m_unplugged_views.end();
+    FlutterEngineResult r;
+    if (was_removed) {
+      m_unplugged_views.erase(removed);
+      r = m_flutter_engine->AddView(
+          back->view_id, back->width, back->height, pixel_ratio,
+          homescreen::DisplayIdForView(back->view_id));
+    } else {
+      r = m_flutter_engine->SetViewSize(
+          back->view_id, back->width, back->height, pixel_ratio,
+          homescreen::DisplayIdForView(back->view_id));
+    }
+    // An idle app asks for no frame of its own, and the output would stay
+    // dark until it did.
+    m_flutter_engine->ScheduleFrame();
+    ihs::log::info(
+        "[FlutterView] view {}: '{}' is back at {}x{}; {} (result={})",
+        back->view_id, output_name, back->width, back->height,
+        was_removed ? "added it back" : "presenting again",
+        static_cast<int>(r));
     return;
   }
   const auto spec =
@@ -1474,6 +1504,38 @@ void FlutterView::OnAdditionalOutputChanged(
       "result={}",
       spec->view_id, output_name, spec->width, spec->height,
       static_cast<int>(r));
+}
+
+void FlutterView::OnAdditionalOutputRemoved(const std::string_view output_name,
+                                            const std::string_view device) {
+  if (!m_backend) {
+    return;
+  }
+  const auto view_id =
+      m_backend->OnAdditionalOutputRemoved(output_name, device);
+  if (!view_id.has_value()) {
+    return;
+  }
+  const auto& outputs = m_config.view.additional_outputs;
+  const auto index = static_cast<size_t>(*view_id - 1);
+  const bool teardown = *view_id >= 1 && index < outputs.size() &&
+                        outputs[index].on_disconnect ==
+                            homescreen::OutputMatch::OnDisconnect::kTeardown;
+  if (!teardown || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
+    ihs::log::info(
+        "[FlutterView] view {}: '{}' went away; not presenting it until it "
+        "is back",
+        *view_id, output_name);
+    return;
+  }
+  const auto r = m_flutter_engine->RemoveView(*view_id);
+  if (r == kSuccess) {
+    m_unplugged_views.push_back(*view_id);
+  }
+  ihs::log::info(
+      "[FlutterView] view {}: '{}' went away; removed it from the engine until "
+      "it is back (on_disconnect = teardown, result={})",
+      *view_id, output_name, static_cast<int>(r));
 }
 
 void FlutterView::SyncAddedViews() {

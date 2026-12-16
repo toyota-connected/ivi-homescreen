@@ -340,6 +340,14 @@ class VulkanDrmBackend final : public Backend {
   std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
       std::string_view connector_name,
       std::string_view device) override;
+  // |Backend| An additional output's connector went away, or came back
+  // (#1009). Matched as OnAdditionalOutputReconfigured matches it.
+  std::optional<int64_t> OnAdditionalOutputRemoved(
+      std::string_view connector_name,
+      std::string_view device) override;
+  std::optional<ViewOutputSpec> OnAdditionalOutputReturned(
+      std::string_view connector_name,
+      std::string_view device) override;
   // The cards other than this one that additional outputs are on.
   [[nodiscard]] std::vector<std::string> OtherCards() const;
 
@@ -471,7 +479,9 @@ class VulkanDrmBackend final : public Backend {
   void StartFlipReader();
   // This output's half of OnSessionPaused / OnSessionResumed.
   void PauseOutput();
-  void ResumeOutput(int new_fd);
+  // @p after_unplug: an additional output's connector came back (#1009),
+  // not a session resume; the reset is the same.
+  void ResumeOutput(int new_fd, bool after_unplug = false);
 #if BUILD_COMPOSITOR
   // Adds @p surface to this output's registry alone.
   void KeepSurface(FlutterPlatformViewIdentifier id,
@@ -589,6 +599,10 @@ class VulkanDrmBackend final : public Backend {
 #endif
 
   std::atomic<bool> session_paused_{false};
+  // An additional output whose connector is gone (#1009): its presents are
+  // dropped. Separate from session_paused_, which a session resume clears for
+  // every output, gone or not.
+  std::atomic<bool> unplugged_{false};
   // Set on an output AddOutput made: the backend whose Vulkan device, queue
   // and DRM fd it borrows, and whose flips and session it follows. Null on
   // the primary.
