@@ -283,6 +283,26 @@ TEST(HomescreenConfigurationGetTomlConfig, OutputRotation) {
 }
 
 /****************************************************************
+Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_OutputMode
+Use Case Name: Initialization
+Test Summary：Each additional [[view.output]] carries its own mode; unset, and
+an empty one, is none.
+***************************************************************/
+TEST(HomescreenConfigurationGetTomlConfig, OutputMode) {
+  Configuration::Config config{};
+  std::filesystem::path config_toml_path = kSourceRoot;
+  config_toml_path /= "files/GetTomlConfig_OutputMode.toml";
+
+  Configuration::get_toml_config(config_toml_path.c_str(), config);
+
+  ASSERT_EQ(3u, config.view.additional_outputs.size());
+  EXPECT_EQ("1920x1080@60",
+            config.view.additional_outputs[0].mode.value_or(""));
+  EXPECT_FALSE(config.view.additional_outputs[1].mode.has_value());
+  EXPECT_FALSE(config.view.additional_outputs[2].mode.has_value());
+}
+
+/****************************************************************
 Test Case Name.Test Name： HomescreenConfigurationGetTomlConfig_OutputDevice
 Use Case Name: Initialization
 Test Summary：An additional [[view.output]] can name the card it is on; unset

@@ -273,6 +273,10 @@
   # type=int default=(none) values=int applies=all
   index =
 
+  # Mode of an additional [[view.output]] (entries 2..N), e.g. 1920x1080@60. One the display does not offer is warned about and its preferred mode used. The first entry is driven at backend.drm.mode.
+  # type=string default=(preferred) values=<W>x<H>@<R> applies=drm
+  mode =
+
   # Pin the view to this output by name (fills both the wl_output and DRM connector match).
   # type=string default=(primary) values=e.g. DP-1, HDMI-A-1 applies=all
   name =

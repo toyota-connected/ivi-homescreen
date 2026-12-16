@@ -219,9 +219,10 @@ bool DiscoverScanoutTargetOnFd(int fd,
       chosen = match;
     } else {
       ihs::log::warn(
-          "[drm_scanout] --drm-mode '{}' not found on connector; using "
+          "[drm_scanout] mode '{}' not found on connector {}; using "
           "preferred mode {}x{}",
-          mode_spec, conn->modes[0].hdisplay, conn->modes[0].vdisplay);
+          mode_spec, out.connector_name, conn->modes[0].hdisplay,
+          conn->modes[0].vdisplay);
     }
   }
   out.mode = conn->modes[chosen];

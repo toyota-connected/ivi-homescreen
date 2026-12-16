@@ -114,6 +114,13 @@ struct OutputMatch {
   // backend.drm.rotation instead. Not a match field -- excluded from empty().
   std::optional<int> rotation;
 
+  // Mode of an additional output ([[view.output]] entries 2..N), as
+  // "<W>x<H>@<R>", on the DRM backends. Unset, or not one the connected display
+  // offers, is the display's preferred mode. The first entry's output is
+  // driven at --drm-mode / backend.drm.mode instead. Not a match field --
+  // excluded from empty().
+  std::optional<std::string> mode;
+
   // ivi-shell surface id of an additional output's window ([[view.output]]
   // entries 2..N, wayland-egl). Unset takes the view's shell.surface_id plus
   // the view number; see SurfaceIdForView. The first entry's window uses

@@ -215,6 +215,12 @@ void ParseOutputMatch(const toml::table& t, homescreen::OutputMatch& out) {
   if (t["touch_device"].is_string()) {
     out.touch_device = t["touch_device"].as_string()->value_or("");
   }
+  // Mode of an additional output.
+  if (t["mode"].is_string()) {
+    if (auto v = t["mode"].as_string()->value_or(std::string{}); !v.empty()) {
+      out.mode = std::move(v);
+    }
+  }
   // ivi-shell surface id of an additional output's window (#963).
   if (t["surface_id"].is_integer()) {
     const auto id = t["surface_id"].value<int64_t>().value();

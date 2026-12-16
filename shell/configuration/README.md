@@ -384,6 +384,7 @@ with `BUILD_SECURITY_HARDENING=ON`; `all` = always.
 | `[view.output]` | `device` | `string` | `(the view's card)` | `/dev/dri/cardN or /dev/dri/by-path/<path>-card` | drm |
 | `[view.output]` | `drm_connector` | `string` | `(none)` | `e.g. HDMI-A-1` | drm |
 | `[view.output]` | `index` | `int` | `(none)` | `int` | all |
+| `[view.output]` | `mode` | `string` | `(preferred)` | `<W>x<H>@<R>` | drm |
 | `[view.output]` | `name` | `string` | `(primary)` | `e.g. DP-1, HDMI-A-1` | all |
 | `[view.output]` | `on_disconnect` | `string` | `suspend` | `suspend\|teardown` | all |
 | `[view.output]` | `output_id` | `string` | `(none)` | `role name from a udev rule` | drm |
