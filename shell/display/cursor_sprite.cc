@@ -97,11 +97,13 @@ void CursorSprite::SetPosition(const int32_t x, const int32_t y) {
   if (idle_hide_ns_ != 0) {
     last_motion_ns_.store(MonotonicNs(), std::memory_order_relaxed);
   }
+  away_.store(false, std::memory_order_release);
   visible_.store(true, std::memory_order_release);
 }
 
 bool CursorSprite::Visible() const {
-  if (!visible_.load(std::memory_order_acquire)) {
+  if (!visible_.load(std::memory_order_acquire) ||
+      away_.load(std::memory_order_acquire)) {
     return false;
   }
   return idle_hide_ns_ == 0 ||

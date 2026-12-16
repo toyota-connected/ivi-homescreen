@@ -305,6 +305,10 @@ endif ()
 if (BUILD_BACKEND_DRM_LEASE_MANAGER)
     add_subdirectory(dlm_lease-test)
 endif ()
+# Input routing on the seat both DRM backends share.
+if (BUILD_BACKEND_DRM_KMS_EGL OR BUILD_BACKEND_DRM_KMS_VULKAN)
+    add_subdirectory(drm_seat-test)
+endif ()
 # The GL-composited platform-view release path, driven through a real
 # DrmCompositor on a vkms card. Needs the DRM-EGL backend (for DrmBackend) and
 # the compositor (for DrmCompositor); skips itself when no vkms card is loaded,

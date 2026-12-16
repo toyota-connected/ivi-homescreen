@@ -722,14 +722,35 @@ void DrmDisplay::SetCursorRotation(const int32_t degrees) {
 
 void DrmDisplay::SetCursorShapeSink(homescreen::ICursorShapeSink* sink) {
   shape_sink_ = sink;
+  // They belong to the view whose sink this replaces.
+  extra_shape_sinks_.clear();
+}
+
+void DrmDisplay::AddViewInput(homescreen::ViewInput input) {
+  if (input.shape_sink != nullptr) {
+    extra_shape_sinks_.push_back(input.shape_sink);
+  }
+  if (auto* drm_seat = dynamic_cast<homescreen::DrmSeat*>(seat_.get())) {
+    drm_seat->AddViewInput(std::move(input));
+  }
+}
+
+void DrmDisplay::OnViewOutputChanged(
+    const FlutterDesktopViewControllerState* state,
+    const int64_t view_id,
+    const std::optional<std::pair<int32_t, int32_t>> extent) {
+  if (seat_) {
+    seat_->OnViewOutputChanged(state, view_id, extent);
+  }
 }
 
 bool DrmDisplay::ActivateSystemCursor(const int32_t /*device*/,
                                       const std::string& kind) const {
-  if (shape_sink_ == nullptr) {
-    return true;
+  const char* const name = homescreen::CursorKindToXcursorName(kind);
+  for (auto* sink : extra_shape_sinks_) {
+    (void)sink->SetShape(name);
   }
-  return shape_sink_->SetShape(homescreen::CursorKindToXcursorName(kind));
+  return shape_sink_ == nullptr || shape_sink_->SetShape(name);
 }
 
 bool DrmDisplay::SetCustomCursor(const int32_t /*device*/,
@@ -738,7 +759,7 @@ bool DrmDisplay::SetCustomCursor(const int32_t /*device*/,
                                  const int32_t height,
                                  const int32_t hotspot_x,
                                  const int32_t hotspot_y) {
-  if (shape_sink_ == nullptr) {
+  if (shape_sink_ == nullptr && extra_shape_sinks_.empty()) {
     return false;
   }
   if (width <= 0 || height <= 0) {
@@ -759,9 +780,19 @@ bool DrmDisplay::SetCustomCursor(const int32_t /*device*/,
   std::vector<uint32_t> argb(static_cast<size_t>(width) *
                              static_cast<size_t>(height));
   std::memcpy(argb.data(), pixels.data(), needed);
-  return shape_sink_->SetImage(argb.data(), static_cast<uint32_t>(width),
-                               static_cast<uint32_t>(height), hotspot_x,
-                               hotspot_y);
+  bool ok = true;
+  const auto set = [&](homescreen::ICursorShapeSink* sink) {
+    ok = sink->SetImage(argb.data(), static_cast<uint32_t>(width),
+                        static_cast<uint32_t>(height), hotspot_x, hotspot_y) &&
+         ok;
+  };
+  if (shape_sink_ != nullptr) {
+    set(shape_sink_);
+  }
+  for (auto* sink : extra_shape_sinks_) {
+    set(sink);
+  }
+  return ok;
 }
 
 bool DrmDisplay::ClearCustomCursor(const int32_t device) {

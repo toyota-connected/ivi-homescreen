@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +43,12 @@ class IDisplay {
 
   virtual void SetViewControllerState(
       FlutterDesktopViewControllerState* state) = 0;
+
+  // See ISeat::OnViewOutputChanged.
+  virtual void OnViewOutputChanged(
+      const FlutterDesktopViewControllerState* /* state */,
+      int64_t /* view_id */,
+      std::optional<std::pair<int32_t, int32_t>> /* extent */) {}
 
   [[nodiscard]] virtual double GetRefreshRate(uint32_t index) const = 0;
   [[nodiscard]] virtual double GetMaxRefreshRate() const = 0;

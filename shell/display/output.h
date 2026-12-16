@@ -93,7 +93,9 @@ struct OutputMatch {
   // multi-display input routing. Unset = origin (0,0). Only meaningful when
   // several views share one input seat (multiple displays on one card): the
   // config declares each display's placement so the pointer moves between them
-  // as laid out. Not a match field -- excluded from empty().
+  // as laid out. An additional output ([[view.output]] entries 2..N) with
+  // neither set goes to the right of the ones before it. Not a match field --
+  // excluded from empty().
   std::optional<int32_t> layout_x;
   std::optional<int32_t> layout_y;
 

@@ -517,7 +517,9 @@ std::shared_ptr<IDisplay> MakeDlmSoftwareDisplay(
 void AddAdditionalOutputs(
     const Configuration::Config& config,
     const std::function<
-        bool(const std::string&, int64_t, int, const std::string&)>& add) {
+        bool(const std::string&, int64_t, int, const std::string&)>& add,
+    const std::function<homescreen::ViewInput(int64_t)>& input_for,
+    DrmDisplay& display) {
   int64_t next_view_id = 1;
   for (const auto& extra : config.view.additional_outputs) {
     const std::string connector = extra.drm_connector.value_or("");
@@ -529,6 +531,11 @@ void AddAdditionalOutputs(
     }
     if (add(connector, next_view_id, extra.rotation.value_or(0),
             extra.drm_device.value_or(""))) {
+      homescreen::ViewInput input = input_for(next_view_id);
+      input.layout_x = extra.layout_x;
+      input.layout_y = extra.layout_y;
+      input.touch_device = extra.touch_device.value_or("");
+      display.AddViewInput(std::move(input));
       ++next_view_id;
     }
   }
@@ -726,10 +733,15 @@ std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
     // An output on another card is driven there, drawn on this card's GPU
     // (#1004).
     AddAdditionalOutputs(
-        config, [&](const std::string& connector, const int64_t view_id,
-                    const int rotation, const std::string& device) {
+        config,
+        [&](const std::string& connector, const int64_t view_id,
+            const int rotation, const std::string& device) {
           return drm_backend->AddOutput(connector, view_id, rotation, device);
-        });
+        },
+        [&](const int64_t view_id) {
+          return drm_backend->InputForView(view_id);
+        },
+        *drm_display);
     // Their connectors' changes reach the view as this card's do.
     for (const auto& card : drm_backend->OtherCards()) {
       drm_display->WatchOtherCard(card);
@@ -827,10 +839,13 @@ std::shared_ptr<Backend> MakeDrmVulkanBackend(
   // As drm-kms-egl does (#968): views 1..N on this card, drawn with the same
   // device. Needs the compositor mode, set above.
   AddAdditionalOutputs(
-      config, [&](const std::string& connector, const int64_t view_id,
-                  const int rotation, const std::string& device) {
+      config,
+      [&](const std::string& connector, const int64_t view_id,
+          const int rotation, const std::string& device) {
         return vk_backend->AddOutput(connector, view_id, rotation, device);
-      });
+      },
+      [&](const int64_t view_id) { return vk_backend->InputForView(view_id); },
+      *drm_display);
   // Their connectors' changes reach the view as this card's do.
   for (const auto& card : vk_backend->OtherCards()) {
     drm_display->WatchOtherCard(card);

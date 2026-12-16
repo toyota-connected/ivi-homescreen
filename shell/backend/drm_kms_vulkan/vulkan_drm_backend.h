@@ -49,6 +49,7 @@
 // definition.
 #include "backend/vulkan/queue_interposer.h"
 #include "display/cursor_sprite.h"
+#include "input/view_input.h"
 #if BUILD_COMPOSITOR
 // Pure-Vulkan blend pipeline; despite living beside the Wayland backend it
 // pulls in no Wayland headers, so the DRM backend shares it rather than
@@ -331,6 +332,10 @@ class VulkanDrmBackend final : public Backend {
                  int rotation = 0,
                  const std::string& device = {});
 
+  // What the seat needs to route input to the view AddOutput made, its layout
+  // and touch device aside. An unknown view has no extent.
+  [[nodiscard]] homescreen::ViewInput InputForView(int64_t view_id) const;
+
   // |Backend| The outputs AddOutput took, view 1 first.
   [[nodiscard]] std::vector<ViewOutputSpec> AdditionalViews() const override;
 
@@ -434,6 +439,8 @@ class VulkanDrmBackend final : public Backend {
   // scanout target, and cache the negotiated modifier set. On success the
   // backend can present and Create() returns it instead of refusing.
   bool SetupCompositor(std::string& err);
+  // The cursor for the output SetupCompositor brought up on @p connector_id.
+  void CreateCursor(uint32_t connector_id, const drmModeModeInfo& mode);
 
   // Root-surface renderer callbacks. The compositor path renders into backing
   // stores and presents via present_layers, so these are never invoked at

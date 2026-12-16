@@ -42,6 +42,7 @@
 #include "configuration/configuration.h"
 #include "display/drm_display.h"
 #include "display/drm_mode_list.h"
+#include "display/icursor_shape_sink.h"
 #include "engine_switches.h"
 #include "logging/logger.hpp"
 #include "platform/homescreen/flutter_desktop_engine_state.h"
@@ -1641,7 +1642,7 @@ class DrmBackendVkmsDual : public ::testing::TestWithParam<int> {
     DrmConfig cfg{card_.path, std::nullopt, std::nullopt,
                   /*debug_backend=*/false};
     cfg.no_seat = true;
-    cfg.disable_cursor = true;
+    cfg.disable_cursor = !cursor_;
     cfg.connector_name = card_.connectors[0];
     backend_ =
         DrmBackend::Create(cfg, display_->session(), dev, display_.get());
@@ -1797,6 +1798,7 @@ class DrmBackendVkmsDual : public ::testing::TestWithParam<int> {
   }
 
   VkmsDualCard card_;
+  bool cursor_{false};
   std::unique_ptr<DrmDisplay> display_;
   std::unique_ptr<DrmBackend> backend_;
   DrmCompositor* secondary_{nullptr};
@@ -2418,6 +2420,109 @@ TEST_P(DrmBackendVkmsDual, AGoneSecondaryHoldsItsFrameUntilItIsBack) {
   EXPECT_EQ(At(image, image.width() / 4, image.height() / 4), kBlue);
   EXPECT_EQ(At(image, 3 * image.width() / 4, 3 * image.height() / 4), kBlue);
 }
+
+// #1006: the cursor drawn into the secondary's frame, at the pointer's place
+// on the picture as the panel shows it, and gone once the pointer leaves.
+class DrmBackendVkmsDualCursor : public DrmBackendVkmsDual {
+ protected:
+  void SetUp() override {
+    const char* gate = std::getenv("IVI_DRM_CURSOR");
+    saved_ = gate != nullptr ? std::optional<std::string>(gate) : std::nullopt;
+    ::setenv("IVI_DRM_CURSOR", "0", 1);
+    cursor_ = true;
+    DrmBackendVkmsDual::SetUp();
+  }
+  void TearDown() override {
+    DrmBackendVkmsDual::TearDown();
+    if (saved_) {
+      ::setenv("IVI_DRM_CURSOR", saved_->c_str(), 1);
+    } else {
+      ::unsetenv("IVI_DRM_CURSOR");
+    }
+  }
+
+  // The bounding box of what is not @p background, {x0, y0, x1, y1}.
+  static std::optional<std::array<uint32_t, 4>> Drawn(
+      const drm::capture::Image& image,
+      const uint32_t background) {
+    std::optional<std::array<uint32_t, 4>> box;
+    for (uint32_t y = 0; y < image.height(); ++y) {
+      for (uint32_t x = 0; x < image.width(); ++x) {
+        if (At(image, x, y) == background) {
+          continue;
+        }
+        if (!box) {
+          box = {x, y, x, y};
+        }
+        (*box)[0] = std::min((*box)[0], x);
+        (*box)[2] = std::max((*box)[2], x);
+        (*box)[3] = y;
+      }
+    }
+    return box;
+  }
+
+ private:
+  std::optional<std::string> saved_;
+};
+
+TEST_P(DrmBackendVkmsDualCursor, ItIsDrawnWhereThePointerIsAndGoesWithIt) {
+  const homescreen::ViewInput input = backend_->InputForView(1);
+  EXPECT_EQ(input.width, static_cast<int32_t>(render_w_));
+  EXPECT_EQ(input.height, static_cast<int32_t>(render_h_));
+  EXPECT_EQ(input.rotation, GetParam());
+  EXPECT_EQ(input.cursor, nullptr);
+  ASSERT_NE(input.gl_cursor, nullptr);
+
+  PresentQuadrants(render_w_, render_h_, kBlue);
+  EXPECT_FALSE(Drawn(CaptureSecondary(), kBlue)) << "shown before it moved";
+
+  // The embedded arrow's tip is its top-left texel, so on the picture the
+  // sprite is down and right of the pointer.
+  constexpr uint32_t kX = 200;
+  constexpr uint32_t kY = 120;
+  input.gl_cursor->SetPosition(kX, kY);
+  PresentQuadrants(render_w_, render_h_, kBlue);
+  const drm::capture::Image image = CaptureSecondary("cursor");
+  const auto box = Drawn(image, kBlue);
+  ASSERT_TRUE(box);
+  const uint32_t w = image.width();
+  const uint32_t h = image.height();
+  // The tip, and the side of it the sprite is on, per angle: written out as
+  // TurnedQuadrants is.
+  switch (GetParam()) {
+    case 90:
+      EXPECT_NEAR((*box)[0], kY, 2);
+      EXPECT_NEAR((*box)[3], h - 1 - kX, 2);
+      break;
+    case 180:
+      EXPECT_NEAR((*box)[2], w - 1 - kX, 2);
+      EXPECT_NEAR((*box)[3], h - 1 - kY, 2);
+      break;
+    case 270:
+      EXPECT_NEAR((*box)[2], w - 1 - kY, 2);
+      EXPECT_NEAR((*box)[1], kX, 2);
+      break;
+    default:
+      EXPECT_NEAR((*box)[0], kX, 2);
+      EXPECT_NEAR((*box)[1], kY, 2);
+      break;
+  }
+  EXPECT_LT((*box)[2] - (*box)[0], 64u);
+  EXPECT_LT((*box)[3] - (*box)[1], 64u);
+
+  input.gl_cursor->Hide();
+  // A shape the application sets meanwhile does not bring it back.
+  (void)input.shape_sink->SetShape("default");
+  PresentQuadrants(render_w_, render_h_);
+  ExpectQuadrants(CaptureSecondary());
+  PresentQuadrants(render_w_, render_h_, kBlue);
+  EXPECT_FALSE(Drawn(CaptureSecondary(), kBlue)) << "still shown once hidden";
+}
+
+INSTANTIATE_TEST_SUITE_P(Turns,
+                         DrmBackendVkmsDualCursor,
+                         ::testing::Values(0, 90, 180, 270));
 
 // The frame after a mode change is scanned out at the new mode, on the
 // secondary's own CRTC, still turned.

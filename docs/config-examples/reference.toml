@@ -301,7 +301,7 @@
   # type=int default=(view surface_id + N) values=positive 32-bit id applies=wayland
   surface_id =
 
-  # Route touch from this panel (libinput device-name substring) to this view; unset sends touch to the primary view.
+  # Route touch from this panel (libinput device-name substring) to this view; unset sends touch to the primary view. Also per additional [[view.output]] (entries 2..N), on the DRM backends.
   # type=string default=(primary) values=device-name substring applies=all
   touch_device =
 
@@ -309,7 +309,7 @@
   # type=string default=(none) values=e.g. DP-1 applies=wayland
   wl_name =
 
-  # This display's X position in the combined desktop space (multi-display input layout).
+  # This display's X position in the combined desktop space (multi-display input layout). An additional [[view.output]] (entries 2..N) with neither x nor y goes to the right of the ones before it.
   # type=int default=0 values=int (px) applies=all
   x =
 

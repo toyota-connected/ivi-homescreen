@@ -1477,6 +1477,10 @@ void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
           back->view_id, back->width, back->height, pixel_ratio,
           homescreen::DisplayIdForView(back->view_id));
     }
+    m_display->OnViewOutputChanged(
+        m_state->engine_state->view_controller, back->view_id,
+        std::make_pair(static_cast<int32_t>(back->width),
+                       static_cast<int32_t>(back->height)));
     // An idle app asks for no frame of its own, and the output would stay
     // dark until it did.
     m_flutter_engine->ScheduleFrame();
@@ -1499,6 +1503,10 @@ void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
       spec->view_id, spec->width, spec->height,
       OutputPixelRatio(spec->view_id, DensityOf(spec->physical)),
       homescreen::DisplayIdForView(spec->view_id));
+  m_display->OnViewOutputChanged(
+      m_state->engine_state->view_controller, spec->view_id,
+      std::make_pair(static_cast<int32_t>(spec->width),
+                     static_cast<int32_t>(spec->height)));
   ihs::log::info(
       "[FlutterView] view {} on '{}': SendWindowMetrics {}x{} "
       "result={}",
@@ -1516,6 +1524,9 @@ void FlutterView::OnAdditionalOutputRemoved(const std::string_view output_name,
   if (!view_id.has_value()) {
     return;
   }
+  // Before the view goes: what the pointer has open on it ends first.
+  m_display->OnViewOutputChanged(m_state->engine_state->view_controller,
+                                 *view_id, std::nullopt);
   const auto& outputs = m_config.view.additional_outputs;
   const auto index = static_cast<size_t>(*view_id - 1);
   const bool teardown = *view_id >= 1 && index < outputs.size() &&

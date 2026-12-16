@@ -46,6 +46,7 @@
 #include "backend/backend.h"
 #include "backend/drm_kms_egl/drm_output_context.h"
 #include "backend/drm_kms_egl/flip_sink.h"
+#include "input/view_input.h"
 #include "view/display_rotation.h"
 #include "view/presentation.h"
 #include "vsync/ivsync_provider.h"
@@ -302,6 +303,10 @@ class DrmBackend : public Backend, public IFlipSink {
                  int64_t view_id,
                  int rotation = 0,
                  const std::string& device = {});
+
+  // What the seat needs to route input to the view AddOutput made, its layout
+  // and touch device aside. An unknown view has no extent.
+  [[nodiscard]] homescreen::ViewInput InputForView(int64_t view_id) const;
 
   // The other cards AddOutput opened, by path, for the display to watch.
   [[nodiscard]] std::vector<std::string> OtherCards() const;
@@ -992,7 +997,15 @@ class DrmBackend : public Backend, public IFlipSink {
     // The connector's physical size, 0 when it reports none.
     uint32_t width_mm;
     uint32_t height_mm;
+    // Its cursor: one of these, or neither with the cursor disabled. The
+    // compositor refers to them, and is destroyed after.
+#if HAVE_DRM_CURSOR
+    std::unique_ptr<homescreen::DrmCursor> cursor{};
+#endif
+    std::unique_ptr<homescreen::GlCursor> gl_cursor{};
   };
+  // Give @p output, just added, a cursor.
+  void CreateCursorFor(ExtraOutput& output, const DrmOutputContext& out) const;
   [[nodiscard]] static ViewOutputSpec SpecFor(const ExtraOutput& o);
   // The additional output on @p connector_name of @p device (empty: this
   // backend's card), or null.

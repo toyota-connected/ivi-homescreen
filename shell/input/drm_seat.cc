@@ -53,6 +53,7 @@
 #include "shell/platform/homescreen/flutter_desktop_engine_state.h"
 #include "shell/platform/homescreen/flutter_desktop_view_controller_state.h"
 #include "task_runner.h"
+#include "wayland/seat_devices.h"
 
 // Defined in flutter_desktop.cc. Fans a key event out to the platform
 // keyboard-hook handlers (flutter/keyevent channel + TextInputPlugin) — the
@@ -87,7 +88,16 @@ std::string Sanitize(std::string_view s) {
 }
 
 size_t FlutterTimestampMicros() {
+  if (!LibFlutterEngine::IsPresent()) {
+    return 0;  // no engine to take the event either
+  }
   return static_cast<size_t>(LibFlutterEngine->GetCurrentTime() / 1000);
+}
+
+// The Flutter device id of a contact. The engine keeps a device's state by id
+// alone, so two outputs' panels must not share one; view 0 keeps its slots.
+int32_t TouchDevice(const int64_t view_id, const int32_t slot) {
+  return SeatTouchDevice(static_cast<int32_t>(view_id), slot);
 }
 
 int64_t MapMouseButton(const uint32_t evdev_button) {
@@ -181,28 +191,33 @@ void DrmSeat::SetViewControllerState(FlutterDesktopViewControllerState* state) {
   }
   // Commit the region accumulated by the per-view setters (SetViewport,
   // SetCursor, SetGlCursor, SetCursorRotation, SetRegionLayout) into the
-  // region set, then reset the builder for the next view. Registration runs on
-  // the main thread during view construction, before Start() spawns the
-  // dispatch thread, so no lock is needed.
+  // region set, then its additional outputs', then reset the builder for the
+  // next view. Registration runs on the main thread during view construction,
+  // before Start() spawns the dispatch thread, so no lock is needed.
   pending_.state = state;
-  // If this region's origin collides with an existing one -- e.g. two bundles
-  // launched without explicit [view.output] x/y, so both defaulted to (0,0) --
-  // tile it to the right of the current set. Otherwise the regions would stack
-  // and only the first would ever be under the pointer. Explicit,
-  // non-overlapping layouts never collide, so they pass through untouched.
-  for (const auto& r : regions_) {
-    if (r.layout_x == pending_.layout_x && r.layout_y == pending_.layout_y) {
-      int32_t right = 0;
-      for (const auto& e : regions_) {
-        right = std::max(right, e.layout_x + e.width);
-      }
-      pending_.layout_x = right;
-      pending_.layout_y = 0;
-      break;
-    }
-  }
   const bool first = regions_.empty();
-  regions_.push_back(pending_);
+  CommitRegion(std::move(pending_));
+  pending_ = ViewRegion{};
+  for (auto& extra : pending_extras_) {
+    ViewRegion region;
+    region.state = state;
+    region.view_id = extra.view_id;
+    region.layout_x = extra.layout_x.value_or(0);
+    region.layout_y = extra.layout_y.value_or(0);
+    region.auto_placed = !extra.layout_x && !extra.layout_y;
+    region.width = extra.width;
+    region.height = extra.height;
+    region.cursor_rotation = extra.rotation;
+    region.cursor = extra.cursor;
+    region.gl_cursor = extra.gl_cursor;
+    region.touch_match = std::move(extra.touch_device);
+    if (region.gl_cursor != nullptr) {
+      // The pointer starts on the first region.
+      region.gl_cursor->Hide();
+    }
+    CommitRegion(std::move(region));
+  }
+  pending_extras_.clear();
   if (first) {
     // Center the global pointer on the primary region so the first hover is
     // visible before the user moves the mouse.
@@ -211,18 +226,161 @@ void DrmSeat::SetViewControllerState(FlutterDesktopViewControllerState* state) {
     pointer_y_ = r.layout_y + r.height / 2.0;
     active_region_ = 0;
   }
-  pending_ = ViewRegion{};
 }
 
-FLUTTER_API_SYMBOL(FlutterEngine) DrmSeat::CurrentEngine() const {
-  if (regions_.empty() || active_region_ >= regions_.size()) {
-    return nullptr;
+void DrmSeat::CommitRegion(ViewRegion region) {
+  // If this region's origin collides with an existing one -- e.g. two bundles
+  // launched without explicit [view.output] x/y, so both defaulted to (0,0) --
+  // tile it to the right of the current set. Otherwise the regions would stack
+  // and only the first would ever be under the pointer. Explicit,
+  // non-overlapping layouts never collide, so they pass through untouched.
+  if (std::any_of(regions_.begin(), regions_.end(), [&](const ViewRegion& r) {
+        return r.layout_x == region.layout_x && r.layout_y == region.layout_y;
+      })) {
+    region.auto_placed = true;
   }
-  const auto* state = regions_[active_region_].state;
-  if (!state || !state->engine) {
-    return nullptr;
+  regions_.push_back(std::move(region));
+  PlaceRegions();
+}
+
+void DrmSeat::PlaceRegions() {
+  // An unplugged output takes no room, so the ones after it close up.
+  std::optional<int32_t> right;
+  for (auto& r : regions_) {
+    if (!r.present) {
+      continue;
+    }
+    if (r.auto_placed) {
+      r.layout_x = right.value_or(0);
+      r.layout_y = 0;
+    }
+    right =
+        std::max(right.value_or(r.layout_x + r.width), r.layout_x + r.width);
   }
-  return state->engine->GetFlutterEngine();
+}
+
+void DrmSeat::OnViewOutputChanged(
+    const FlutterDesktopViewControllerState* state,
+    const int64_t view_id,
+    const std::optional<std::pair<int32_t, int32_t>> extent) {
+  {
+    const std::lock_guard<std::mutex> lk(pending_mu_);
+    pending_view_changes_.push_back({state, view_id, extent});
+  }
+  waker_.Wake();
+}
+
+void DrmSeat::ApplyPendingViewChanges() {
+  std::vector<ViewChange> changes;
+  {
+    const std::lock_guard<std::mutex> lk(pending_mu_);
+    changes.swap(pending_view_changes_);
+  }
+  for (const auto& change : changes) {
+    const auto it = std::find_if(
+        regions_.begin(), regions_.end(), [&change](const ViewRegion& r) {
+          return r.state == change.state && r.view_id == change.view_id;
+        });
+    if (it == regions_.end()) {
+      continue;
+    }
+    const auto index = static_cast<size_t>(it - regions_.begin());
+    if (!change.extent && it->present) {
+      ReleaseRegionInput(index);
+    }
+    // The layout can shift under the pointer; it stays where it is on the
+    // output it is on.
+    const ViewRegion& active = regions_[active_region_];
+    const double local_x = pointer_x_ - active.layout_x;
+    const double local_y = pointer_y_ - active.layout_y;
+    it->present = change.extent.has_value();
+    if (change.extent) {
+      it->width = change.extent->first;
+      it->height = change.extent->second;
+    }
+    PlaceRegions();
+    if (active.present) {
+      pointer_x_ = active.layout_x + local_x;
+      pointer_y_ = active.layout_y + local_y;
+    }
+    const size_t before = active_region_;
+    ResolveActiveRegion();
+    // Nothing is shown before the pointer first moves.
+    if (active_region_ != before && cursor_shown_region_ != kNoRegion) {
+      cursor_motion_pending_ = true;
+    }
+  }
+  if (!changes.empty()) {
+    FlushCursorMotion();
+  }
+}
+
+void DrmSeat::ReleaseRegionInput(const size_t index) {
+  FlushTouchBatch();
+  ViewRegion& region = regions_[index];
+  for (auto it = touch_pos_.begin(); it != touch_pos_.end();) {
+    if (it->first.first != index) {
+      ++it;
+      continue;
+    }
+    FlutterPointerEvent pe{};
+    pe.struct_size = sizeof(FlutterPointerEvent);
+    pe.phase = kCancel;
+    pe.timestamp = FlutterTimestampMicros();
+    pe.x = it->second.first;
+    pe.y = it->second.second;
+    pe.device = TouchDevice(region.view_id, it->first.second);
+    pe.device_kind = kFlutterPointerDeviceKindTouch;
+    DispatchToRegion(region, &pe, 1);
+    it = touch_pos_.erase(it);
+  }
+  if (grab_active_ && grab_region_ == index) {
+    button_mask_ = 0;
+    grab_active_ = false;
+    const FlutterPointerEvent cancel = MouseEvent(region, kCancel);
+    DispatchToRegion(region, &cancel, 1);
+  }
+  if (region.pointer_added) {
+    const FlutterPointerEvent rm = MouseEvent(region, kRemove);
+    DispatchToRegion(region, &rm, 1);
+    region.pointer_added = false;
+  }
+}
+
+FlutterPointerEvent DrmSeat::MouseEvent(const ViewRegion& region,
+                                        const FlutterPointerPhase phase) const {
+  FlutterPointerEvent pe{};
+  pe.struct_size = sizeof(FlutterPointerEvent);
+  pe.phase = phase;
+  pe.timestamp = FlutterTimestampMicros();
+  pe.x = pointer_x_ - region.layout_x;
+  pe.y = pointer_y_ - region.layout_y;
+  pe.device = 0;
+  pe.device_kind = kFlutterPointerDeviceKindMouse;
+  pe.buttons = button_mask_;
+  return pe;
+}
+
+void DrmSeat::ScheduleFrame(const ViewRegion& region) {
+  const auto* state = region.state;
+  if (state == nullptr || state->engine == nullptr) {
+    return;
+  }
+  const auto engine = state->engine->GetFlutterEngine();
+  auto* runner = state->engine->GetPlatformTaskRunner();
+  if (engine == nullptr || runner == nullptr) {
+    return;
+  }
+  // Posted to the platform thread, which the engine expects (#959).
+  runner->Post([engine]() { LibFlutterEngine->ScheduleFrame(engine); });
+}
+
+void DrmSeat::InjectForTest(const std::vector<drm::input::InputEvent>& events) {
+  ApplyPendingViewChanges();
+  for (const auto& ev : events) {
+    HandleEvent(ev);
+  }
+  FlushCursorMotion();
 }
 
 void DrmSeat::SetRegionLayout(const int32_t x, const int32_t y) {
@@ -239,8 +397,8 @@ void DrmSeat::ResolveActiveRegion() {
     return;
   }
   const auto contains = [](const ViewRegion& r, double x, double y) {
-    return x >= r.layout_x && x < r.layout_x + r.width && y >= r.layout_y &&
-           y < r.layout_y + r.height;
+    return r.present && x >= r.layout_x && x < r.layout_x + r.width &&
+           y >= r.layout_y && y < r.layout_y + r.height;
   };
   // Fast path: still inside the current region.
   if (active_region_ < regions_.size() &&
@@ -256,11 +414,20 @@ void DrmSeat::ResolveActiveRegion() {
   }
   // In a gap or past the outer edge: clamp to the union bounding box, then
   // re-test so an overshoot at a shared border still lands in the neighbor.
-  int32_t min_x = regions_[0].layout_x;
-  int32_t min_y = regions_[0].layout_y;
-  int32_t max_x = regions_[0].layout_x + regions_[0].width;
-  int32_t max_y = regions_[0].layout_y + regions_[0].height;
+  const auto first_present =
+      std::find_if(regions_.begin(), regions_.end(),
+                   [](const ViewRegion& r) { return r.present; });
+  if (first_present == regions_.end()) {
+    return;
+  }
+  int32_t min_x = first_present->layout_x;
+  int32_t min_y = first_present->layout_y;
+  int32_t max_x = min_x + first_present->width;
+  int32_t max_y = min_y + first_present->height;
   for (const auto& r : regions_) {
+    if (!r.present) {
+      continue;
+    }
     min_x = std::min(min_x, r.layout_x);
     min_y = std::min(min_y, r.layout_y);
     max_x = std::max(max_x, r.layout_x + r.width);
@@ -279,7 +446,10 @@ void DrmSeat::ResolveActiveRegion() {
   // Still in a dead zone (non-contiguous layout with mismatched extents): keep
   // the pointer inside the current region so it can't get stuck between
   // displays.
-  const size_t keep = active_region_ < regions_.size() ? active_region_ : 0;
+  const size_t keep =
+      active_region_ < regions_.size() && regions_[active_region_].present
+          ? active_region_
+          : static_cast<size_t>(first_present - regions_.begin());
   const auto& r = regions_[keep];
   pointer_x_ = std::clamp(pointer_x_, static_cast<double>(r.layout_x),
                           static_cast<double>(r.layout_x + r.width - 1));
@@ -299,7 +469,15 @@ bool DrmSeat::RegionsShareEngine(const size_t a, const size_t b) const {
 
 void DrmSeat::DispatchToRegion(const ViewRegion& region,
                                const FlutterPointerEvent* events,
-                               const size_t count) {
+                               const size_t count) const {
+  std::vector<FlutterPointerEvent> batch(events, events + count);
+  for (auto& e : batch) {
+    e.view_id = region.view_id;
+  }
+  if (pointer_sink_) {
+    pointer_sink_(batch.data(), batch.size());
+    return;
+  }
   const auto* s = region.state;
   if (s == nullptr || s->engine == nullptr) {
     return;
@@ -317,7 +495,6 @@ void DrmSeat::DispatchToRegion(const ViewRegion& region,
   auto* backend = s->engine->GetBackend();
   auto* m2p = backend != nullptr ? backend->GetMotionToPhoton() : nullptr;
   const uint64_t input_us = count > 0 ? events[count - 1].timestamp : 0;
-  std::vector<FlutterPointerEvent> batch(events, events + count);
   asio::dispatch(*runner->GetStrandContext(),
                  [engine_handle, batch = std::move(batch), m2p, input_us]() {
                    if (m2p != nullptr && input_us != 0) {
@@ -463,6 +640,7 @@ void DrmSeat::DispatchLoop() {
 
   while (!stop_.load(std::memory_order_acquire)) {
     ApplyPendingKeymap();
+    ApplyPendingViewChanges();
 
     // Drain any pending session pause/resume action posted by the
     // libseat dispatch thread. libinput suspend/resume MUST run on the
@@ -584,6 +762,25 @@ void DrmSeat::FlushCursorMotion() {
   const int rx = static_cast<int>(pointer_x_ - region.layout_x);
   const int ry = static_cast<int>(pointer_y_ - region.layout_y);
 
+  // The pointer changed displays: hide the cursor on the one it left, so
+  // exactly one is ever visible. Without this a fast cross leaves the departed
+  // one at its last (mid-screen) position -- a second, frozen cursor.
+  const bool crossed = cursor_shown_region_ != active_region_;
+  if (crossed && cursor_shown_region_ != kNoRegion &&
+      cursor_shown_region_ < regions_.size()) {
+    const ViewRegion& left = regions_[cursor_shown_region_];
+    if (left.gl_cursor != nullptr) {
+      left.gl_cursor->Hide();
+      ScheduleFrame(left);  // the one it is gone from
+    }
+#if HAVE_DRM_CURSOR
+    if (left.cursor != nullptr) {
+      left.cursor->Hide();
+    }
+#endif
+  }
+  cursor_shown_region_ = active_region_;
+
   // The GL-composited cursor (fallback for no HW cursor plane) draws into the
   // render target, so it takes un-rotated render/viewport coordinates — the
   // display applies any scanout rotation to the whole framebuffer downstream.
@@ -595,33 +792,10 @@ void DrmSeat::FlushCursorMotion() {
     // engine to render so the cursor tracks the pointer. ScheduleFrame
     // coalesces to one frame per vsync. (A HW cursor plane,
     // when present, self-commits and needs no frame — hence composited-only.)
-    // Posted to the platform thread, which the engine expects (#959).
-    const auto* state = regions_[active_region_].state;
-    if (const auto engine = CurrentEngine(); engine != nullptr) {
-      state->engine->GetPlatformTaskRunner()->Post(
-          [engine]() { LibFlutterEngine->ScheduleFrame(engine); });
-    }
+    ScheduleFrame(region);
   }
 
 #if HAVE_DRM_CURSOR
-  // The pointer changed displays: hide the sprite on the one it left and show
-  // the one it entered, so exactly one cursor is ever visible. Without this a
-  // fast cross leaves the departed plane committed at its last (mid-screen)
-  // position -- a second, frozen cursor. (The composited gl_cursor fallback
-  // path has the same issue on HW without a cursor plane; hiding it needs a
-  // repaint and is a separate pass.)
-  if (cursor_shown_region_ != active_region_) {
-    if (cursor_shown_region_ != kNoRegion &&
-        cursor_shown_region_ < regions_.size()) {
-      if (auto* prev = regions_[cursor_shown_region_].cursor; prev != nullptr) {
-        prev->Hide();
-      }
-    }
-    if (region.cursor != nullptr) {
-      region.cursor->Show();  // no-op if it was never hidden
-    }
-    cursor_shown_region_ = active_region_;
-  }
   if (auto* c = region.cursor; c != nullptr) {
     // The HW cursor plane lives in panel space. For a 90/270 scanout rotation
     // that differs from render space (axes swapped), so rotate the position by
@@ -650,6 +824,11 @@ void DrmSeat::FlushCursorMotion() {
     // mode) or self-commits via Move (legacy). Either way, no DRM commit
     // here in staged mode — the compositor owns the cursor plane.
     c->SetPosition(px, py);
+    if (crossed) {
+      // After the position, so it does not flash up at the one it was hidden
+      // at. No-op if it was never hidden.
+      c->Show();
+    }
   }
 #endif
 }
@@ -1008,8 +1187,6 @@ void DrmSeat::HandlePointerMotion(const drm::input::PointerMotionEvent& ev) {
   // events/s, well under what a 125–1000Hz mouse delivers.
   cursor_motion_pending_ = true;
 
-  const auto ts = FlutterTimestampMicros();
-
   // Hover focus only changes when NOT dragging. During an implicit grab the
   // pointer belongs to the grabbed view even while the cursor is over another
   // display, so we don't hand focus off. Otherwise the view the pointer left
@@ -1017,15 +1194,7 @@ void DrmSeat::HandlePointerMotion(const drm::input::PointerMotionEvent& ev) {
   if (!grab_active_ && active_region_ != prev && prev < regions_.size() &&
       regions_[prev].pointer_added) {
     ViewRegion& old = regions_[prev];
-    FlutterPointerEvent rm{};
-    rm.struct_size = sizeof(FlutterPointerEvent);
-    rm.phase = kRemove;
-    rm.timestamp = ts;
-    rm.x = pointer_x_ - old.layout_x;
-    rm.y = pointer_y_ - old.layout_y;
-    rm.device = 0;
-    rm.device_kind = kFlutterPointerDeviceKindMouse;
-    rm.buttons = 0;
+    const FlutterPointerEvent rm = MouseEvent(old, kRemove);
     DispatchToRegion(old, &rm, 1);
     old.pointer_added = false;
   }
@@ -1037,36 +1206,19 @@ void DrmSeat::HandlePointerMotion(const drm::input::PointerMotionEvent& ev) {
                                 ? grab_region_
                                 : active_region_;
   ViewRegion& target = regions_[target_idx];
-  const double lx = pointer_x_ - target.layout_x;
-  const double ly = pointer_y_ - target.layout_y;
 
   FlutterPointerEvent pe[2];
   size_t count = 0;
 
   if (!grab_active_ && !target.pointer_added) {
     // This view's engine must see the pointer device before any move/hover.
-    pe[count] = FlutterPointerEvent{};
-    pe[count].struct_size = sizeof(FlutterPointerEvent);
-    pe[count].phase = kAdd;
-    pe[count].timestamp = ts;
-    pe[count].x = lx;
-    pe[count].y = ly;
-    pe[count].device = 0;
-    pe[count].device_kind = kFlutterPointerDeviceKindMouse;
+    pe[count] = MouseEvent(target, kAdd);
     pe[count].buttons = 0;
     target.pointer_added = true;
     ++count;
   }
 
-  pe[count] = FlutterPointerEvent{};
-  pe[count].struct_size = sizeof(FlutterPointerEvent);
-  pe[count].phase = button_mask_ ? kMove : kHover;
-  pe[count].timestamp = ts;
-  pe[count].x = lx;
-  pe[count].y = ly;
-  pe[count].device = 0;
-  pe[count].device_kind = kFlutterPointerDeviceKindMouse;
-  pe[count].buttons = button_mask_;
+  pe[count] = MouseEvent(target, button_mask_ ? kMove : kHover);
   ++count;
 
   DispatchToRegion(target, pe, count);
@@ -1082,6 +1234,11 @@ void DrmSeat::HandlePointerButton(const drm::input::PointerButtonEvent& ev) {
     return;
   }
   const int64_t prev_mask = button_mask_;
+  if (!ev.pressed && (prev_mask & bit) == 0) {
+    // Its press went to an output since unplugged, or came before the seat
+    // started: the engine has no button down to release.
+    return;
+  }
   if (ev.pressed) {
     button_mask_ |= bit;
   } else {
@@ -1110,15 +1267,7 @@ void DrmSeat::HandlePointerButton(const drm::input::PointerButtonEvent& ev) {
                                 ? grab_region_
                                 : active_region_;
   const ViewRegion& region = regions_[target_idx];
-  FlutterPointerEvent pe{};
-  pe.struct_size = sizeof(FlutterPointerEvent);
-  pe.phase = phase;
-  pe.timestamp = FlutterTimestampMicros();
-  pe.x = pointer_x_ - region.layout_x;
-  pe.y = pointer_y_ - region.layout_y;
-  pe.device = 0;
-  pe.device_kind = kFlutterPointerDeviceKindMouse;
-  pe.buttons = button_mask_;
+  const FlutterPointerEvent pe = MouseEvent(region, phase);
 
   DispatchToRegion(region, &pe, 1);
 
@@ -1129,15 +1278,7 @@ void DrmSeat::HandlePointerButton(const drm::input::PointerButtonEvent& ev) {
     if (active_region_ != grab_region_ && grab_region_ < regions_.size() &&
         regions_[grab_region_].pointer_added) {
       ViewRegion& g = regions_[grab_region_];
-      FlutterPointerEvent rm{};
-      rm.struct_size = sizeof(FlutterPointerEvent);
-      rm.phase = kRemove;
-      rm.timestamp = FlutterTimestampMicros();
-      rm.x = pointer_x_ - g.layout_x;
-      rm.y = pointer_y_ - g.layout_y;
-      rm.device = 0;
-      rm.device_kind = kFlutterPointerDeviceKindMouse;
-      rm.buttons = 0;
+      const FlutterPointerEvent rm = MouseEvent(g, kRemove);
       DispatchToRegion(g, &rm, 1);
       g.pointer_added = false;
     }
@@ -1154,15 +1295,7 @@ void DrmSeat::HandlePointerAxis(const drm::input::PointerAxisEvent& ev) const {
                                 ? grab_region_
                                 : active_region_;
   const ViewRegion& region = regions_[target_idx];
-  FlutterPointerEvent pe{};
-  pe.struct_size = sizeof(FlutterPointerEvent);
-  pe.phase = button_mask_ ? kMove : kHover;
-  pe.timestamp = FlutterTimestampMicros();
-  pe.x = pointer_x_ - region.layout_x;
-  pe.y = pointer_y_ - region.layout_y;
-  pe.device = 0;
-  pe.device_kind = kFlutterPointerDeviceKindMouse;
-  pe.buttons = button_mask_;
+  FlutterPointerEvent pe = MouseEvent(region, button_mask_ ? kMove : kHover);
   pe.signal_kind = kFlutterPointerSignalKindScroll;
   pe.scroll_delta_x = ev.horizontal;
   pe.scroll_delta_y = ev.vertical;
@@ -1214,9 +1347,11 @@ void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) const {
   if (region == nullptr) {
     region = &regions_.front();
   }
-  if (region->state == nullptr || region->state->engine == nullptr) {
-    return;
+  if (!region->present) {
+    return;  // a panel whose display is unplugged
   }
+  const std::pair<size_t, int32_t> contact{
+      static_cast<size_t>(region - regions_.data()), ev.slot};
 
   FlutterPointerPhase phase = kMove;
   switch (ev.type) {
@@ -1267,14 +1402,16 @@ void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) const {
   // the transform maps to a corner and snaps the gesture there — breaking
   // swipes). Reuse the slot's last down/motion position instead; down/motion
   // record it.
+  const auto it = touch_pos_.find(contact);
+  if (phase != kDown && it == touch_pos_.end()) {
+    return;  // canceled when its output went, or down before the seat started
+  }
   if (phase == kUp || phase == kCancel) {
-    if (const auto it = touch_pos_.find(ev.slot); it != touch_pos_.end()) {
-      fx = it->second.first;
-      fy = it->second.second;
-      touch_pos_.erase(it);
-    }
+    fx = it->second.first;
+    fy = it->second.second;
+    touch_pos_.erase(it);
   } else {
-    touch_pos_[ev.slot] = {fx, fy};
+    touch_pos_[contact] = {fx, fy};
   }
 
   FlutterPointerEvent pe{};
@@ -1282,7 +1419,7 @@ void DrmSeat::HandleTouch(const drm::input::TouchEvent& ev) const {
   pe.phase = phase;
   pe.x = fx;
   pe.y = fy;
-  pe.device = ev.slot;
+  pe.device = TouchDevice(region->view_id, ev.slot);
   pe.device_kind = kFlutterPointerDeviceKindTouch;
   pe.buttons = 0;
 

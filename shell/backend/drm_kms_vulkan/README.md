@@ -443,8 +443,11 @@ bundle = '/path/to/bundle'
 - A VT switch pauses and resumes every output. Platform views are known to
   every output.
 - An additional output blends its layers into its primary plane
-  (`IVI_DRMVK_PLANE_LAYERS` does not apply to it), and has no cursor and no
-  HUD.
+  (`IVI_DRMVK_PLANE_LAYERS` does not apply to it), and has no HUD.
+- Pointer and touch input reach each output's view, and the output the pointer
+  is on shows the cursor: on its CRTC's cursor plane, or drawn into its frames
+  where that cannot be had (a rotated output, for one). `x`, `y` and
+  `touch_device` in its `[[view.output]]` place it and name its touch panel.
 - Only on the compositor path. Presenting through the root surface (Impeller
   without `compositor = 'planes'`, or `compositor = 'gl'`) has one view, and
   the other outputs are not added.
