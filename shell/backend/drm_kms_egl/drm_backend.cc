@@ -3276,6 +3276,15 @@ DrmBackend::ExtraOutput* DrmBackend::FindAdditionalOutput(
   return it != extra_outputs_.end() ? &*it : nullptr;
 }
 
+bool DrmBackend::TakePhysicalSize(ExtraOutput& output,
+                                  const drmModeConnector& connector) {
+  const bool changed = output.width_mm != connector.mmWidth ||
+                       output.height_mm != connector.mmHeight;
+  output.width_mm = connector.mmWidth;
+  output.height_mm = connector.mmHeight;
+  return changed;
+}
+
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::OnAdditionalOutputReconfigured(
     const std::string_view connector_name,
@@ -3297,8 +3306,12 @@ DrmBackend::OnAdditionalOutputReconfigured(
   }
   const drmModeModeInfo mode =
       AdditionalOutputMode(connector, it->mode_spec, it->connector_name);
+  const bool size_changed = TakePhysicalSize(*it, *connector);
   drmModeFreeConnector(connector);
-  return RequestAdditionalOutputMode(it->view_id, mode);
+  if (const auto changed = RequestAdditionalOutputMode(it->view_id, mode)) {
+    return changed;
+  }
+  return size_changed ? std::optional(SpecFor(*it)) : std::nullopt;
 }
 
 std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
@@ -3319,7 +3332,7 @@ std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
 std::optional<DrmBackend::ViewOutputSpec>
 DrmBackend::OnAdditionalOutputReturned(const std::string_view connector_name,
                                        const std::string_view device) {
-  const ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
+  ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
   if (it == nullptr || !it->compositor->unplugged() || drm_dev_ == nullptr) {
     return std::nullopt;
   }
@@ -3335,6 +3348,7 @@ DrmBackend::OnAdditionalOutputReturned(const std::string_view connector_name,
   }
   const drmModeModeInfo mode =
       AdditionalOutputMode(connector, it->mode_spec, it->connector_name);
+  TakePhysicalSize(*it, *connector);
   drmModeFreeConnector(connector);
   // Whatever the CRTC was left doing, the next commit re-establishes it, as
   // after a session resume; then the gate opens.
