@@ -111,7 +111,7 @@ miss an update.
 | Key | Model and state | Corrects from | `filter_config` |
 |---|---|---|---|
 | `kalman.cv` | Constant velocity, `[e, n, v_e, v_n]`; linear | GNSS position | `q=<value>` process-noise density; default `1.0` |
-| `kalman.ctrv` | Constant turn rate and velocity EKF, `[e, n, ψ, v, ω]`; follows an arc, so a turning vehicle does not lag the corner | GNSS position, and ground speed and course when the source reports them; yaw rate from a source that provides one | `qa=<σ>` acceleration, m/s², default `2.0`; `qw=<σ>` yaw acceleration, rad/s², default `0.15` |
+| `kalman.ctrv` | Constant turn rate and velocity EKF, `[e, n, ψ, v, ω]`; follows an arc, so a turning vehicle does not lag the corner | GNSS position, and ground speed and course when the source reports them; yaw rate from a source that provides one | `qa=<σ>` acceleration, default `2.0`; `qw=<σ>` yaw acceleration, default `0.15`: how far speed (m/s) and yaw rate (rad/s) may wander in one second, whatever the rate of the measurements |
 
 `kalman.ctrv` starts as a constant-velocity filter and switches to its own model
 once the fixes give a course, since one position gives no heading to linearize
@@ -321,7 +321,8 @@ position noise. Each test uses its own track and seed, so compare within a row.
 | `kalman_cv_test` | 500 m outlier spike | estimate moved 0.00 m (gated) |
 | `kalman_ctrv_test` | Turn | `kalman.ctrv` 6.0 m, `kalman.cv` 11.7 m |
 | `kalman_ctrv_test` | Straight | `kalman.ctrv` 7.0 m |
-| `kalman_ctrv_test`, 3 m noise | Course on a straight, worst of 40 runs | 1.0 deg with the reported course, 18.9 deg without |
+| `kalman_ctrv_test`, 3 m noise | Course on a straight, worst of 40 runs | 1.0 deg with the reported course, 18.7 deg without |
+| `kalman_ctrv_test`, 3 m noise | 10 s outage in a turn, speed and yaw rate at 50 Hz | 0.8 m, never more than 3 sigma off |
 
 ---
 
