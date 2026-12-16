@@ -916,6 +916,7 @@ bool DrmCompositor::EnsurePlaneFormats() {
   }
   plane_registry_.emplace(std::move(*reg));
   plane_formats_ = PlaneFormats(*plane_registry_, out_.crtc_index(), card_fd());
+  scanout_memory_ = ScanoutMemory(card_fd());
   return true;
 }
 
@@ -4635,9 +4636,12 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
         // which leaves the layer with no frame at all: neither on a plane nor
         // composited. Hand it back and composite. A bottom-up frame goes the
         // same way: a plane would show it upside down, and reflecting it is
-        // not something every display controller does safely.
+        // not something every display controller does safely. Nor is a buffer
+        // the display would not read as the producer writes it (see
+        // ScanoutMemory).
         if (have_db &&
-            (db.bottom_up || !plane_formats_.Scans(scan_fourcc, db.modifier))) {
+            (db.bottom_up || !plane_formats_.Scans(scan_fourcc, db.modifier) ||
+             !scanout_memory_.Scans(db))) {
           surface->OnScanoutRelease(db.buffer_id);
           CloseDmabufFds(&db);
           return PresentViaGlFallback(layers, layer_count);

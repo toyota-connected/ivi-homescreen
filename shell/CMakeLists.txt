@@ -359,6 +359,11 @@ if (BUILD_SOFTWARE_INPUT_LIBINPUT OR BUILD_BACKEND_DRM_KMS_EGL OR
     )
 endif ()
 
+# What a display can scan out, by where the buffer is in memory.
+if (BUILD_BACKEND_DRM_KMS_EGL OR BUILD_BACKEND_DRM_KMS_VULKAN)
+    target_sources(${PROJECT_NAME} PRIVATE backend/drm_scanout_memory.cc)
+endif ()
+
 if (BUILD_BACKEND_DRM_KMS_EGL)
     target_sources(${PROJECT_NAME} PRIVATE
             backend/drm_kms_egl/drm_backend.cc

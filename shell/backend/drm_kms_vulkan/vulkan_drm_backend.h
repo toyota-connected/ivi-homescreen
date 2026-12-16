@@ -42,6 +42,7 @@
 // behind BUILD_COMPOSITOR. Both are self-contained -- standard headers, drm-cxx
 // and view/ -- and pull in nothing from the compositor.
 #include "backend/drm_plane_formats.h"
+#include "backend/drm_scanout_memory.h"
 #include "view/layer_scanout.h"
 // Queue sharing with plugins, nothing to do with composition -- and
 // queue_interposer.cc is in the source list unconditionally, so guarding only
@@ -761,6 +762,8 @@ class VulkanDrmBackend final : public Backend {
   size_t crtc_plane_count_ = 0;
   // What they scan out, for the producers' scanout hints (plane layers only).
   PlaneFormats plane_formats_;
+  // Which producers' buffers the display can scan out (plane layers only).
+  ScanoutMemory scanout_memory_;
   // Set while frames have more layers than PlaneBudget, so that is said once
   // per run of such frames.
   bool plane_budget_exceeded_ = false;
