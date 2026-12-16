@@ -361,6 +361,8 @@ if (BUILD_BACKEND_DRM_KMS_VULKAN)
     add_subdirectory(drm_mode_divergence-test)
     # What --drm-rotation needs from a display (#838); pure, no display needed.
     add_subdirectory(drm_rotation_caps-test)
+    # When scanout skips the export probe (#946, #955); no display needed.
+    add_subdirectory(drm_contiguous_scanout-test)
 endif ()
 add_subdirectory(compositor_registry-test)
 add_subdirectory(platform_view_registry-test)
