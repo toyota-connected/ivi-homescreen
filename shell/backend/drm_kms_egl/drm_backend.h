@@ -300,10 +300,15 @@ class DrmBackend : public Backend, public IFlipSink {
   // (#1004). That card is opened (through the session when there is one), its
   // outputs commit there, and their buffers are drawn here, LINEAR, and
   // imported. Empty, or this card's path, is this card.
+  //
+  // @p mode, "<W>x<H>@<R>", drives it at that mode rather than the display's
+  // preferred one, also after a replug. One the display does not offer is
+  // warned about and the preferred one used.
   bool AddOutput(const std::string& connector_name,
                  int64_t view_id,
                  int rotation = 0,
-                 const std::string& device = {});
+                 const std::string& device = {},
+                 const std::string& mode = {});
 
   // What the seat needs to route input to the view AddOutput made, its layout
   // and touch device aside. An unknown view has no extent.
@@ -1004,6 +1009,9 @@ class DrmBackend : public Backend, public IFlipSink {
     std::unique_ptr<homescreen::DrmCursor> cursor{};
 #endif
     std::unique_ptr<homescreen::GlCursor> gl_cursor{};
+    // The mode asked for, read again when its connector changes. Empty is the
+    // display's preferred one.
+    std::string mode_spec{};
   };
   // Give @p output, just added, a cursor.
   void CreateCursorFor(ExtraOutput& output, const DrmOutputContext& out) const;
@@ -1017,13 +1025,15 @@ class DrmBackend : public Backend, public IFlipSink {
   // CRTCs already claimed (primary + each AddOutput) so additional outputs pick
   // a distinct one. Seeded with the primary CRTC after InitDrm.
   std::vector<uint32_t> used_crtcs_;
-  // @p card is the output's card, null for this one.
+  // @p card is the output's card, null for this one. @p mode_spec is
+  // AddOutput's mode.
   bool ResolveOutputContext(const std::string& connector_name,
                             int rotation,
                             DrmOutputContext& out,
                             uint32_t& width_mm,
                             uint32_t& height_mm,
-                            DrmOtherCard* card = nullptr);
+                            DrmOtherCard* card,
+                            const std::string& mode_spec);
   // The open card at @p device, opening it the first time. Null when it
   // cannot be had.
   DrmOtherCard* OtherCardFor(const std::string& device);

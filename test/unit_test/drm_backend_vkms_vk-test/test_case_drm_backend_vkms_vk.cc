@@ -2766,6 +2766,26 @@ TEST_F(VulkanDrmVkmsDual, TheSecondOutputIsViewOneOnItsOwnCrtc) {
   EXPECT_EQ(backend_->OutputForViewForTest(2), nullptr);
 }
 
+TEST_F(VulkanDrmVkmsDual, TheSecondOutputIsDrivenAtTheModeAskedFor) {
+  // 640x480 is in the list every virtual connector has.
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1, 0, {}, "640x480@60"));
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].width, 640u);
+  EXPECT_EQ(views[0].height, 480u);
+  EXPECT_TRUE(PresentView(1, 640, 480));
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(card_.connectors[1], {}));
+}
+
+TEST_F(VulkanDrmVkmsDual, AModeTheSecondOutputLacksIsThePreferredOne) {
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1, 0, {}, "17x17@17"));
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].width, card_.mode_w[1]);
+  EXPECT_EQ(views[0].height, card_.mode_h[1]);
+}
+
 // Both CRTCs are taken, and a connector the card does not have is not there.
 TEST_F(VulkanDrmVkmsDual, AnOutputWithNoFreeCrtcIsRefused) {
   ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));

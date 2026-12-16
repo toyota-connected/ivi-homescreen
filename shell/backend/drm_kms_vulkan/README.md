@@ -436,6 +436,9 @@ bundle = '/path/to/bundle'
   not added, and a warning says so.
 - The first output's flips pace the engine; each other output's flips are
   its view's clock.
+- An output's own `mode` (`<W>x<H>@<R>`) drives it at that mode, as
+  `--drm-mode` does the first; one its display does not offer is warned about
+  and the preferred mode used.
 - An output's own `rotation` turns its picture, as `--drm-rotation` turns the
   first.
 - A timing change on an additional output's connector is adopted as above;

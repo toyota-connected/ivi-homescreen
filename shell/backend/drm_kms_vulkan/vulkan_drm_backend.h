@@ -322,7 +322,9 @@ class VulkanDrmBackend final : public Backend {
   // on; empty is this backend's. On another card the output takes that card
   // through the session (or opens it, with no seat), finds its scanout path
   // by probing that card, and reads its own flips. @p rotation turns that
-  // output's picture as --drm-rotation turns the primary's. Platform thread,
+  // output's picture as --drm-rotation turns the primary's. @p mode,
+  // "<W>x<H>@<R>", drives it at that mode rather than the display's preferred
+  // one, which is used when the display does not offer it. Platform thread,
   // before the engine runs. False when the connector is not there or not
   // connected, no CRTC is free for it, its scanout cannot be set up, or this
   // backend presents through the root surface rather than the compositor,
@@ -330,7 +332,8 @@ class VulkanDrmBackend final : public Backend {
   bool AddOutput(const std::string& connector_name,
                  int64_t view_id,
                  int rotation = 0,
-                 const std::string& device = {});
+                 const std::string& device = {},
+                 const std::string& mode = {});
 
   // What the seat needs to route input to the view AddOutput made, its layout
   // and touch device aside. An unknown view has no extent.

@@ -1650,7 +1650,8 @@ class DrmBackendVkmsDual : public ::testing::TestWithParam<int> {
     display_->SetFlipHandler(&DrmBackend::UnifiedPageFlipHandler);
     display_->StartFlipReader();
 
-    ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1, GetParam()))
+    ASSERT_TRUE(
+        backend_->AddOutput(card_.connectors[1], 1, GetParam(), {}, mode_))
         << "AddOutput(" << card_.connectors[1] << ") refused";
     secondary_ = backend_->CompositorForViewForTest(1);
     ASSERT_NE(secondary_, backend_->compositor());
@@ -1799,6 +1800,7 @@ class DrmBackendVkmsDual : public ::testing::TestWithParam<int> {
 
   VkmsDualCard card_;
   bool cursor_{false};
+  std::string mode_;  // AddOutput's, for the secondary
   std::unique_ptr<DrmDisplay> display_;
   std::unique_ptr<DrmBackend> backend_;
   DrmCompositor* secondary_{nullptr};
@@ -1879,6 +1881,60 @@ TEST_P(DrmBackendVkmsDual, AModeChangeResizesTheView) {
 }
 
 // The view is laid out at the secondary's mode, turned.
+// [[view.output]] mode, from the first frame on and over a replug.
+class DrmBackendVkmsDualMode : public DrmBackendVkmsDual {
+ protected:
+  // The fixture's backend again, with @p mode asked for.
+  void Restart(const std::string& mode) {
+    DrmBackendVkmsDual::TearDown();
+    mode_ = mode;
+    DrmBackendVkmsDual::SetUp();
+  }
+  static std::string SpecOf(const drmModeModeInfo& m) {
+    return std::to_string(m.hdisplay) + "x" + std::to_string(m.vdisplay) + "@" +
+           std::to_string(m.vrefresh);
+  }
+};
+
+TEST_P(DrmBackendVkmsDualMode, ItIsDrivenAtTheModeAskedFor) {
+  const auto other = OtherSecondaryMode();
+  if (!other) {
+    GTEST_SKIP() << card_.connectors[1] << " offers no other mode";
+  }
+  Restart(SpecOf(*other));
+  const bool swap = GetParam() == 90;
+  const uint32_t w = swap ? other->vdisplay : other->hdisplay;
+  const uint32_t h = swap ? other->hdisplay : other->vdisplay;
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].width, w);
+  EXPECT_EQ(views[0].height, h);
+
+  // Its connector's events do not bring the preferred mode back.
+  EXPECT_FALSE(
+      backend_->OnAdditionalOutputReconfigured(card_.connectors[1], {}));
+  ASSERT_TRUE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], {}));
+  const auto back =
+      backend_->OnAdditionalOutputReturned(card_.connectors[1], {});
+  ASSERT_TRUE(back);
+  EXPECT_EQ(back->width, w);
+  EXPECT_EQ(back->height, h);
+}
+
+TEST_P(DrmBackendVkmsDualMode, OneItDoesNotOfferIsThePreferredOne) {
+  for (const char* const mode : {"17x17@17", "1920x1080", "1080p"}) {
+    Restart(mode);
+    const auto views = backend_->AdditionalViews();
+    ASSERT_EQ(views.size(), 1u) << mode;
+    EXPECT_EQ(views[0].width, render_w_) << mode;
+    EXPECT_EQ(views[0].height, render_h_) << mode;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Turns,
+                         DrmBackendVkmsDualMode,
+                         ::testing::Values(0, 90));
+
 TEST_P(DrmBackendVkmsDual, TheViewRendersAtItsTurnedExtent) {
   const auto views = backend_->AdditionalViews();
   ASSERT_EQ(views.size(), 1u);

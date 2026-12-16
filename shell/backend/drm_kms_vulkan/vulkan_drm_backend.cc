@@ -5536,7 +5536,8 @@ bool VulkanDrmBackend::UsesCompositor() const {
 bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
                                  const int64_t view_id,
                                  const int rotation,
-                                 const std::string& device) {
+                                 const std::string& device,
+                                 const std::string& mode) {
   if (primary_ != nullptr || !compositor_) {
     return false;
   }
@@ -5568,8 +5569,7 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
       !homescreen::DrmSession::SameDevice(device, drm_device_);
   auto output = std::unique_ptr<VulkanDrmBackend>(new VulkanDrmBackend(
       other_card ? device : drm_device_, enable_validation_,
-      /*session=*/nullptr, /*mode_spec=*/std::string(), connector_name,
-      rotation));
+      /*session=*/nullptr, mode, connector_name, rotation));
   // The constructor took the root-surface slot; that is the primary's.
   VulkanDrmBackend* expected = output.get();
   s_active_.compare_exchange_strong(expected, this, std::memory_order_acq_rel);

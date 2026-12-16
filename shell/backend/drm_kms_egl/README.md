@@ -585,6 +585,9 @@ a plane where one can rotate and turns on the GPU where none can.
   pauses and re-modesets every output, and when an additional output's
   connector is reconfigured (or comes back) at a different preferred mode, it
   is driven at that mode from its next frame and its view is resized to it.
+  Its `mode` key (`<W>x<H>@<R>`, as `--drm-mode` is for the first) drives it at
+  that mode instead of the preferred one, for as long as the display connected
+  offers it.
   Pointer and touch input reach its view, and it shows the cursor while the
   pointer is on it (see
   [Multiple displays](../../configuration/README.md#multiple-displays)):

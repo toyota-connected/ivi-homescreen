@@ -512,12 +512,15 @@ std::shared_ptr<IDisplay> MakeDlmSoftwareDisplay(
 // The outputs [[view.output]] lists after the first, handed to @p add as
 // views 1..N; a view id is used only when its output was added, so the views
 // stay dense.
-// @p add gets the connector, the view id, the rotation and the card (empty
-// for the view's own).
+// @p add gets the connector, the view id, the rotation, the card (empty for
+// the view's own) and the mode (empty for the display's preferred one).
 void AddAdditionalOutputs(
     const Configuration::Config& config,
-    const std::function<
-        bool(const std::string&, int64_t, int, const std::string&)>& add,
+    const std::function<bool(const std::string&,
+                             int64_t,
+                             int,
+                             const std::string&,
+                             const std::string&)>& add,
     const std::function<homescreen::ViewInput(int64_t)>& input_for,
     DrmDisplay& display) {
   int64_t next_view_id = 1;
@@ -530,7 +533,7 @@ void AddAdditionalOutputs(
       continue;
     }
     if (add(connector, next_view_id, extra.rotation.value_or(0),
-            extra.drm_device.value_or(""))) {
+            extra.drm_device.value_or(""), extra.mode.value_or(""))) {
       homescreen::ViewInput input = input_for(next_view_id);
       input.layout_x = extra.layout_x;
       input.layout_y = extra.layout_y;
@@ -735,8 +738,10 @@ std::shared_ptr<Backend> MakeDrmEglBackend(const Configuration::Config& config,
     AddAdditionalOutputs(
         config,
         [&](const std::string& connector, const int64_t view_id,
-            const int rotation, const std::string& device) {
-          return drm_backend->AddOutput(connector, view_id, rotation, device);
+            const int rotation, const std::string& device,
+            const std::string& mode) {
+          return drm_backend->AddOutput(connector, view_id, rotation, device,
+                                        mode);
         },
         [&](const int64_t view_id) {
           return drm_backend->InputForView(view_id);
@@ -841,8 +846,10 @@ std::shared_ptr<Backend> MakeDrmVulkanBackend(
   AddAdditionalOutputs(
       config,
       [&](const std::string& connector, const int64_t view_id,
-          const int rotation, const std::string& device) {
-        return vk_backend->AddOutput(connector, view_id, rotation, device);
+          const int rotation, const std::string& device,
+          const std::string& mode) {
+        return vk_backend->AddOutput(connector, view_id, rotation, device,
+                                     mode);
       },
       [&](const int64_t view_id) { return vk_backend->InputForView(view_id); },
       *drm_display);

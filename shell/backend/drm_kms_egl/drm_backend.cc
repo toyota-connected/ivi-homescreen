@@ -576,6 +576,67 @@ DrmBackend::~DrmBackend() {
   // teardown. The backend holds only a non-owning pointer.
 }
 
+namespace {
+
+struct ModeSpec {
+  uint32_t width{0};
+  uint32_t height{0};
+  uint32_t refresh{0};  // whole Hz, as drmModeModeInfo::vrefresh
+};
+
+// nullopt when @p spec is not in "<W>x<H>@<R>" form.
+std::optional<ModeSpec> ParseModeSpec(const std::string& spec) {
+  // Parse "<W>x<H>@<R>" via strtoul so we catch overflow and trailing
+  // garbage; sscanf("%u...") silently wraps on out-of-range input
+  // (cert-err34-c). Each segment must be a non-zero unsigned int that
+  // fits in uint32_t and is followed by the expected delimiter.
+  const auto parse_u32 = [](const char* p, char sep, uint32_t& out,
+                            const char*& next) -> bool {
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(p, &end, 10);
+    if (end == p || errno == ERANGE || v == 0 ||
+        v > std::numeric_limits<uint32_t>::max() || *end != sep) {
+      return false;
+    }
+    out = static_cast<uint32_t>(v);
+    next = end + 1;  // skip the separator
+    return true;
+  };
+
+  ModeSpec want;
+  const char* p = spec.c_str();
+  const char* p2 = nullptr;
+  const char* p3 = nullptr;
+  char* end = nullptr;
+  bool ok =
+      parse_u32(p, 'x', want.width, p2) && parse_u32(p2, '@', want.height, p3);
+  if (ok) {
+    errno = 0;
+    const unsigned long r = std::strtoul(p3, &end, 10);
+    ok = end != p3 && errno != ERANGE && r != 0 &&
+         r <= std::numeric_limits<uint32_t>::max() && *end == '\0';
+    if (ok) {
+      want.refresh = static_cast<uint32_t>(r);
+    }
+  }
+  return ok ? std::optional(want) : std::nullopt;
+}
+
+std::optional<drmModeModeInfo> FindMode(const drmModeConnector* connector,
+                                        const ModeSpec& want) {
+  for (int i = 0; i < connector->count_modes; ++i) {
+    const auto& m = connector->modes[i];
+    if (m.hdisplay == want.width && m.vdisplay == want.height &&
+        m.vrefresh == want.refresh) {
+      return m;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 // Pick the mode to drive @p connector with: the --drm-mode spec when one is
 // set, else the connector's preferred mode, else its first. @p label names the
 // connector in the error messages.
@@ -600,54 +661,16 @@ std::optional<drmModeModeInfo> DrmBackend::SelectMode(
     return connector->modes[0];
   }
 
-  // Parse "<W>x<H>@<R>" via strtoul so we catch overflow and trailing
-  // garbage; sscanf("%u...") silently wraps on out-of-range input
-  // (cert-err34-c). Each segment must be a non-zero unsigned int that
-  // fits in uint32_t and is followed by the expected delimiter.
-  const auto parse_u32 = [](const char* p, char sep, uint32_t& out,
-                            const char*& next) -> bool {
-    errno = 0;
-    char* end = nullptr;
-    const unsigned long v = std::strtoul(p, &end, 10);
-    if (end == p || errno == ERANGE || v == 0 ||
-        v > std::numeric_limits<uint32_t>::max() || *end != sep) {
-      return false;
-    }
-    out = static_cast<uint32_t>(v);
-    next = end + 1;  // skip the separator
-    return true;
-  };
-
-  uint32_t want_w = 0;
-  uint32_t want_h = 0;
-  uint32_t want_r = 0;
-  const char* p = cfg_.mode_spec->c_str();
-  const char* p2 = nullptr;
-  const char* p3 = nullptr;
-  char* end = nullptr;
-  bool ok = parse_u32(p, 'x', want_w, p2) && parse_u32(p2, '@', want_h, p3);
-  if (ok) {
-    errno = 0;
-    const unsigned long r = std::strtoul(p3, &end, 10);
-    ok = end != p3 && errno != ERANGE && r != 0 &&
-         r <= std::numeric_limits<uint32_t>::max() && *end == '\0';
-    if (ok) {
-      want_r = static_cast<uint32_t>(r);
-    }
-  }
-  if (!ok) {
+  const auto wanted = ParseModeSpec(*cfg_.mode_spec);
+  if (!wanted) {
     ihs::log::error(
         "[DrmBackend] --drm-mode='{}' is not in '<W>x<H>@<R>' form "
         "(e.g. 1920x1080@120)",
         *cfg_.mode_spec);
     return std::nullopt;
   }
-
-  for (int i = 0; i < connector->count_modes; ++i) {
-    const auto& m = connector->modes[i];
-    if (m.hdisplay == want_w && m.vdisplay == want_h && m.vrefresh == want_r) {
-      return m;
-    }
+  if (const auto mode = FindMode(connector, *wanted)) {
+    return mode;
   }
   ihs::log::error(
       "[DrmBackend] --drm-mode='{}' not available on connector {}; run "
@@ -2942,9 +2965,24 @@ void DrmBackend::RegisterViewOutput(const int64_t view_id,
 
 namespace {
 
-// An additional output's mode: the connector's preferred one, else its first.
-// No --drm-mode for these; the [[view.output]] entry names a connector only.
-drmModeModeInfo PreferredMode(const drmModeConnector* connector) {
+// An additional output's mode: the one @p spec names ([[view.output]] mode),
+// else the connector's preferred one, else its first. A spec that cannot be had
+// is not fatal, as --drm-mode's is: the display it was written for may have
+// been swapped for another.
+drmModeModeInfo AdditionalOutputMode(const drmModeConnector* connector,
+                                     const std::string& spec,
+                                     const std::string_view label) {
+  if (!spec.empty()) {
+    const auto wanted = ParseModeSpec(spec);
+    if (const auto mode =
+            wanted ? FindMode(connector, *wanted) : std::nullopt) {
+      return *mode;
+    }
+    ihs::log::warn(
+        "[DrmBackend] output '{}': mode '{}' is {}; using the preferred mode",
+        label, spec,
+        wanted ? "not one it offers" : "not in '<W>x<H>@<R>' form");
+  }
   for (int i = 0; i < connector->count_modes; ++i) {
     if ((connector->modes[i].type & DRM_MODE_TYPE_PREFERRED) != 0) {
       return connector->modes[i];
@@ -2960,7 +2998,8 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
                                       DrmOutputContext& out,
                                       uint32_t& width_mm,
                                       uint32_t& height_mm,
-                                      DrmOtherCard* card) {
+                                      DrmOtherCard* card,
+                                      const std::string& mode_spec) {
   const int fd = card != nullptr ? card->fd() : drm_dev_->fd();
   std::vector<uint32_t>& used_crtcs =
       card != nullptr ? card->used_crtcs() : used_crtcs_;
@@ -2996,7 +3035,8 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
     return false;
   }
 
-  const drmModeModeInfo mode = PreferredMode(connector);
+  const drmModeModeInfo mode =
+      AdditionalOutputMode(connector, mode_spec, connector_name);
 
   // Pick a CRTC this connector can drive that no other output has claimed.
   uint32_t crtc_id = 0;
@@ -3056,7 +3096,8 @@ bool DrmBackend::ResolveOutputContext(const std::string& connector_name,
 bool DrmBackend::AddOutput(const std::string& connector_name,
                            const int64_t view_id,
                            const int rotation,
-                           const std::string& device) {
+                           const std::string& device,
+                           const std::string& mode) {
   if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) {
     ihs::log::error(
         "[DrmBackend] output {} not added: rotation {} is not 0, 90, 180 or "
@@ -3084,7 +3125,7 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
   uint32_t width_mm = 0;
   uint32_t height_mm = 0;
   if (!ResolveOutputContext(connector_name, rotation, ctx, width_mm, height_mm,
-                            card)) {
+                            card, mode)) {
     return false;
   }
   auto compositor = std::make_unique<DrmCompositor>(this, ctx, card);
@@ -3099,6 +3140,7 @@ bool DrmBackend::AddOutput(const std::string& connector_name,
       ExtraOutput{view_id, std::move(compositor), ctx.render_width(),
                   ctx.render_height(), connector_name, ctx.connector_id(),
                   rotation, ctx.mode(), width_mm, height_mm});
+  extra_outputs_.back().mode_spec = mode;
   view_outputs_[view_id] = raw;
   CreateCursorFor(extra_outputs_.back(), ctx);
 #if HAVE_DRM_CAPTURE
@@ -3253,7 +3295,8 @@ DrmBackend::OnAdditionalOutputReconfigured(
     }
     return std::nullopt;
   }
-  const drmModeModeInfo mode = PreferredMode(connector);
+  const drmModeModeInfo mode =
+      AdditionalOutputMode(connector, it->mode_spec, it->connector_name);
   drmModeFreeConnector(connector);
   return RequestAdditionalOutputMode(it->view_id, mode);
 }
@@ -3290,7 +3333,8 @@ DrmBackend::OnAdditionalOutputReturned(const std::string_view connector_name,
     }
     return std::nullopt;  // still gone; its next event may bring it
   }
-  const drmModeModeInfo mode = PreferredMode(connector);
+  const drmModeModeInfo mode =
+      AdditionalOutputMode(connector, it->mode_spec, it->connector_name);
   drmModeFreeConnector(connector);
   // Whatever the CRTC was left doing, the next commit re-establishes it, as
   // after a session resume; then the gate opens.
@@ -3359,7 +3403,8 @@ std::vector<DrmBackend::ViewOutputSpec> DrmBackend::AdditionalViews() const {
 bool DrmBackend::AddOutput(const std::string& /*connector_name*/,
                            int64_t /*view_id*/,
                            int /*rotation*/,
-                           const std::string& /*device*/) {
+                           const std::string& /*device*/,
+                           const std::string& /*mode*/) {
   return false;
 }
 
