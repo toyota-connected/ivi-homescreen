@@ -32,7 +32,8 @@ constexpr double kOmegaEps = 1.0e-4;  // rad/s
 
 // Process-noise 1-sigma (the two tuning knobs): longitudinal acceleration and
 // yaw acceleration. The "qa="/"qw=" config values are these sigmas, squared to
-// variances in Create(). Defaults suit a road vehicle.
+// variances in Create(). Each is how far the speed or the yaw rate wanders in
+// one second. Defaults suit a road vehicle.
 constexpr double kDefaultSigmaA = 2.0;   // m/s^2
 constexpr double kDefaultSigmaW = 0.15;  // rad/s^2
 // Seed variances for the states a single position cannot observe.
@@ -64,6 +65,11 @@ constexpr double kLostHeadingVar = 1.0;  // rad^2
 constexpr double kMaxLateness = 0.5;  // s
 // How long a speed sample vouches for the speed.
 constexpr double kSpeedMaxAge = 2.0;  // s
+
+// The longest prediction step, and the most steps: past their product, 20 s,
+// the steps get longer.
+constexpr double kMaxStep = 0.5;  // s
+constexpr double kMaxSteps = 40.0;
 
 double MetersPerDegLon(double lat_deg) {
   // Clamp near the poles (cos -> 0) so the meters<->degrees divisor stays
@@ -141,13 +147,12 @@ struct Axis {
   double ppv = 0.0;
   double pvv = 0.0;
 
-  // @qa is the acceleration variance.
+  // @qa is the acceleration variance a second adds.
   void Predict(double dt, double qa) {
-    const double h = 0.5 * dt * dt;
     p += v * dt;
-    ppp += dt * (2.0 * ppv + dt * pvv) + qa * h * h;
-    ppv += dt * pvv + qa * h * dt;
-    pvv += qa * dt * dt;
+    ppp += dt * (2.0 * ppv + dt * pvv) + qa * dt * dt * dt / 3.0;
+    ppv += dt * pvv + qa * 0.5 * dt * dt;
+    pvv += qa * dt;
   }
   void CorrectPosition(double y, double r) {
     const double s = ppp + r;
@@ -223,25 +228,10 @@ class KalmanCtrv {
     if (dt < 0.0) {
       dt = 0.0;
     }
-    if (!course_known_) {
-      EstimateFindingCourse(t_monotonic_ns, dt, out);
-      return 1;
-    }
-    Vec5 x = x_;
-    Mat5 p = p_;
-    PredictInto(x_, p_, dt, x, p);
-
-    out.latitude = anchor_lat_ + x[1] / kMetersPerDegLat;
-    out.longitude = anchor_lon_ + x[0] / MetersPerDegLon(anchor_lat_);
-    out.mode = last_mode_;
-    const double v = x[3];
-    out.speed_mps = std::fabs(v);
-    SetBearing(v * std::cos(x[2]), v * std::sin(x[2]),
-               out.speed_mps > kMinSpeedForBearing, out);
-    out.t_monotonic_ns = t_monotonic_ns;
-    out.sigma_e_m = std::sqrt(p[0][0] > 0.0 ? p[0][0] : 0.0);
-    out.sigma_n_m = std::sqrt(p[1][1] > 0.0 ? p[1][1] : 0.0);
-    out.sigma_v_mps = std::sqrt(p[3][3] > 0.0 ? p[3][3] : 0.0);
+    // What an update at that time would start from.
+    KalmanCtrv ahead = *this;
+    ahead.Advance(dt, t_monotonic_ns);
+    ahead.Report(t_monotonic_ns, dt, out);
     return 1;
   }
 
@@ -317,56 +307,59 @@ class KalmanCtrv {
     return f;
   }
 
-  // Process noise Q(dt) = G diag(qa, qw) G^T from acceleration /
-  // yaw-acceleration.
+  // Process noise from acceleration and yaw acceleration, white in time: over
+  // a second it adds up the same in one step as in fifty, so a fast source does
+  // not make the filter surer of itself.
   [[nodiscard]] Mat5 ProcessNoise(double dt, double psi) const {
-    const double h = 0.5 * dt * dt;
-    // G columns: [accel, yaw-accel].
-    const double g0[5] = {h * std::cos(psi), h * std::sin(psi), 0.0, dt, 0.0};
-    const double g1[5] = {0.0, 0.0, h, 0.0, dt};
+    // The integral over the step, for a state and its rate.
+    const double pp = dt * dt * dt / 3.0;
+    const double pr = 0.5 * dt * dt;
+    const double c = std::cos(psi);
+    const double s = std::sin(psi);
     Mat5 q = Zero5();
-    for (std::size_t i = 0; i < 5; ++i) {
-      for (std::size_t j = 0; j < 5; ++j) {
-        q[i][j] = qa_ * g0[i] * g0[j] + qw_ * g1[i] * g1[j];
-      }
-    }
+    q[0][0] = qa_ * pp * c * c;
+    q[0][1] = q[1][0] = qa_ * pp * c * s;
+    q[1][1] = qa_ * pp * s * s;
+    q[0][3] = q[3][0] = qa_ * pr * c;
+    q[1][3] = q[3][1] = qa_ * pr * s;
+    q[3][3] = qa_ * dt;
+    q[2][2] = qw_ * pp;
+    q[2][4] = q[4][2] = qw_ * pr;
+    q[4][4] = qw_ * dt;
     return q;
   }
 
-  // Predict state and covariance forward by dt into @x_out, @p_out (may alias
-  // the inputs). P' = Fj P Fj^T + Q.
-  void PredictInto(const Vec5& x_in,
-                   const Mat5& p_in,
-                   double dt,
-                   Vec5& x_out,
-                   Mat5& p_out) const {
-    const Mat5 f = Jacobian(x_in, dt);
-    const Mat5 q = ProcessNoise(dt, x_in[2]);
-    const Vec5 xn = PredictState(x_in, dt);
-    const Mat5 fp = Mul(f, p_in);
-    Mat5 pn = Mul(fp, Transpose(f));
+  // Predicts state and covariance forward by one step: P' = Fj P Fj^T + Q.
+  void Predict(double dt, Vec5& x, Mat5& p) const {
+    const Mat5 f = Jacobian(x, dt);
+    const Mat5 q = ProcessNoise(dt, x[2]);
+    p = Mul(Mul(f, p), Transpose(f));
     for (std::size_t i = 0; i < 5; ++i) {
       for (std::size_t j = 0; j < 5; ++j) {
-        pn[i][j] += q[i][j];
+        p[i][j] += q[i][j];
       }
     }
-    x_out = xn;
-    p_out = pn;
+    x = PredictState(x, dt);
   }
 
-  // Moves the state, whichever it is, forward by dt.
+  // Moves the state, whichever it is, forward by dt, in short steps: in a long
+  // one the noise of the yaw rate would turn the vehicle without moving it.
   void Advance(double dt, uint64_t t_ns) {
     if (dt <= 0.0) {
       return;
     }
-    if (course_known_) {
-      PredictInto(x_, p_, dt, x_, p_);
-      if (p_[2][2] > kLostHeadingVar) {
-        LoseCourse();
+    const double steps =
+        std::fmin(std::fmax(std::ceil(dt / kMaxStep), 1.0), kMaxSteps);
+    for (int i = 0; i < static_cast<int>(steps); ++i) {
+      if (course_known_) {
+        Predict(dt / steps, x_, p_);
+        if (p_[2][2] > kLostHeadingVar) {
+          LoseCourse();
+        }
+      } else {
+        east_.Predict(dt / steps, qa_);
+        north_.Predict(dt / steps, qa_);
       }
-    } else {
-      east_.Predict(dt, qa_);
-      north_.Predict(dt, qa_);
     }
     last_t_ns_ = t_ns;
   }
@@ -390,12 +383,29 @@ class KalmanCtrv {
                      1e-9) <= kSpeedMaxAge;
   }
 
-  // Estimate() while the course is not known.
-  void EstimateFindingCourse(uint64_t t_ns, double dt, IhsPosition& out) const {
-    Axis e = east_;
-    Axis n = north_;
-    e.Predict(dt, qa_);
-    n.Predict(dt, qa_);
+  // The state as a position. @dt is the time since the last measurement.
+  void Report(uint64_t t_monotonic_ns, double dt, IhsPosition& out) const {
+    if (!course_known_) {
+      ReportFindingCourse(t_monotonic_ns, dt, out);
+      return;
+    }
+    out.latitude = anchor_lat_ + x_[1] / kMetersPerDegLat;
+    out.longitude = anchor_lon_ + x_[0] / MetersPerDegLon(anchor_lat_);
+    out.mode = last_mode_;
+    const double v = x_[3];
+    out.speed_mps = std::fabs(v);
+    SetBearing(v * std::cos(x_[2]), v * std::sin(x_[2]),
+               out.speed_mps > kMinSpeedForBearing, out);
+    out.t_monotonic_ns = t_monotonic_ns;
+    out.sigma_e_m = std::sqrt(p_[0][0] > 0.0 ? p_[0][0] : 0.0);
+    out.sigma_n_m = std::sqrt(p_[1][1] > 0.0 ? p_[1][1] : 0.0);
+    out.sigma_v_mps = std::sqrt(p_[3][3] > 0.0 ? p_[3][3] : 0.0);
+  }
+
+  // Report() while the course is not known.
+  void ReportFindingCourse(uint64_t t_ns, double dt, IhsPosition& out) const {
+    const Axis& e = east_;
+    const Axis& n = north_;
     out.latitude = anchor_lat_ + n.p / kMetersPerDegLat;
     out.longitude = anchor_lon_ + e.p / MetersPerDegLon(anchor_lat_);
     out.mode = last_mode_;
@@ -408,8 +418,8 @@ class KalmanCtrv {
     out.t_monotonic_ns = t_ns;
     out.sigma_e_m = std::sqrt(std::fmax(e.ppp, 0.0));
     out.sigma_n_m = std::sqrt(std::fmax(n.ppp, 0.0));
-    out.sigma_v_mps = std::sqrt(
-        std::fmax(measured ? speed_var_ + qa_ * dt * dt : var_v, 0.0));
+    out.sigma_v_mps =
+        std::sqrt(std::fmax(measured ? speed_var_ + qa_ * dt : var_v, 0.0));
   }
 
   // Hands over to CTRV once the velocity gives a course.

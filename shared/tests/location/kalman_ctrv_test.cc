@@ -692,6 +692,108 @@ void TestCourseInReverse() {
   ops.destroy(inst);
 }
 
+// The stated error after a gap does not depend on how often measurements that
+// say nothing come in it.
+void TestNoiseIndependentOfRate() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  for (const bool course_known : {false, true}) {
+    double sigma[3] = {};
+    int at = 0;
+    for (const int hz : {0, 5, 50}) {
+      void* inst = ops.create(nullptr, nullptr);
+      const int fixes = course_known ? 20 : 1;
+      const auto truth = ihs::location::test::StraightTrack(kLat0, kLon0, 12.0,
+                                                            0.0, fixes, 1.0);
+      for (const auto& s : truth) {
+        const IhsMeasurement m = PosMeas(s.lat, s.lon, 3.0, s.t_ns);
+        ops.update(inst, &m);
+      }
+      for (int i = 1; i <= 4 * hz; ++i) {
+        const IhsMeasurement y = ScalarMeas(
+            IHS_MEAS_YAW_RATE, 0.0, 1.0e12,
+            truth.back().t_ns + SecToNs(static_cast<double>(i) / hz));
+        ops.update(inst, &y);
+      }
+      IhsPosition out{};
+      ops.estimate(inst, truth.back().t_ns + SecToNs(4.0), &out);
+      sigma[at++] = std::hypot(out.sigma_e_m, out.sigma_n_m);
+      ops.destroy(inst);
+    }
+    std::printf("noise    : 4 s on, course %s: %.1f m, 5 Hz %.1f, 50 Hz %.1f\n",
+                course_known ? "known" : "unknown", sigma[0], sigma[1],
+                sigma[2]);
+    Check(std::fabs(sigma[1] / sigma[0] - 1.0) < 0.1 &&
+              std::fabs(sigma[2] / sigma[0] - 1.0) < 0.1,
+          "the stated error does not depend on the rate of measurements");
+  }
+}
+
+// In a gap in the fixes while turning, the stated error covers the real one,
+// with speed and yaw rate at any rate and without.
+void TestStatedErrorInGap() {
+  const IhsLocationFilterOps& ops = KalmanCtrvFilterOps();
+  constexpr double kDeg = 3.14159265358979323846 / 180.0;
+  for (const int hz : {0, 10, 50}) {
+    int over = 0;
+    int samples = 0;
+    double sum = 0.0;
+    for (uint64_t seed = 1; seed <= 50; ++seed) {
+      void* inst = ops.create(nullptr, nullptr);
+      Rng rng(seed);
+      double e = 0.0;
+      double n = 0.0;
+      for (int i = 0; i < 5000; ++i) {
+        const double t = i * 0.01;
+        const double w = t < 20.0 ? 0.0 : 6.0 * kDeg;  // left
+        const double psi = 2.3 + std::fmax(0.0, t - 20.0) * 6.0 * kDeg;
+        const double lat = kLat0 + n / ihs::location::test::MetersPerDegLat();
+        const double lon =
+            kLon0 + e / ihs::location::test::MetersPerDegLon(kLat0);
+        const auto push = [&](const IhsMeasurement& m) {
+          ops.update(inst, &m);
+        };
+        if (i % 100 == 0 && t < 40.0) {
+          const double s = 3.0 / ihs::location::test::MetersPerDegLat();
+          const double s_lon =
+              3.0 / ihs::location::test::MetersPerDegLon(kLat0);
+          push(PosMeas(lat + s * rng.Gaussian(), lon + s_lon * rng.Gaussian(),
+                       3.0, SecToNs(t)));
+          push(ScalarMeas(IHS_MEAS_SPEED, 12.0 + 0.1 * rng.Gaussian(), 0.04,
+                          SecToNs(t)));
+          push(ScalarMeas(IHS_MEAS_HEADING, 90.0 - psi / kDeg + rng.Gaussian(),
+                          -1.0, SecToNs(t)));
+        }
+        if (hz > 0 && i % (100 / hz) == 0) {
+          push(ScalarMeas(IHS_MEAS_SPEED, 12.0 + 0.03 * rng.Gaussian(), 0.01,
+                          SecToNs(t)));
+          push(ScalarMeas(IHS_MEAS_YAW_RATE, w + 0.003 * rng.Gaussian(), 1.0e-4,
+                          SecToNs(t)));
+        }
+        if (t >= 40.0 && i % 50 == 0) {
+          IhsPosition out{};
+          ops.estimate(inst, SecToNs(t), &out);
+          const double d =
+              MetersBetween(out.latitude, out.longitude, lat, lon, kLat0);
+          over += d > 3.0 * std::fmax(out.sigma_e_m, out.sigma_n_m) ? 1 : 0;
+          sum += d * d;
+          ++samples;
+        }
+        e += 0.12 * std::cos(psi);
+        n += 0.12 * std::sin(psi);
+      }
+      ops.destroy(inst);
+    }
+    const double percent = 100.0 * over / samples;
+    const double rms = std::sqrt(sum / samples);
+    std::printf(
+        "gap      : speed and yaw rate at %d Hz, rms %.2f m, %.1f%% "
+        "more than 3 sigma off\n",
+        hz, rms, percent);
+    Check(percent < 1.0, "the stated error covers the real one in a gap");
+    Check(hz == 0 || rms < 3.0, "speed and yaw rate carry through a gap");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -711,6 +813,8 @@ int main() {
   TestReportedCourse();
   TestWrongCourse();
   TestCourseInReverse();
+  TestNoiseIndependentOfRate();
+  TestStatedErrorInGap();
 
   if (g_failures == 0) {
     std::printf("kalman_ctrv_test: all %d checks passed\n", g_tests);
