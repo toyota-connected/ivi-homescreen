@@ -482,12 +482,12 @@ DrmBackend::~DrmBackend() {
 #endif
 
 #if BUILD_HUD
-  // Free the HUD's GL objects while the context is current.
-  if (hud_ && egl_display_ != EGL_NO_DISPLAY &&
+  // Free the HUDs' GL objects while the context is current.
+  if (!huds_.empty() && egl_display_ != EGL_NO_DISPLAY &&
       egl_context_ != EGL_NO_CONTEXT) {
     eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
   }
-  hud_.reset();
+  huds_.clear();
 #endif
 
 #if BUILD_COMPOSITOR
@@ -2226,69 +2226,80 @@ bool DrmBackend::WaitForPendingFlip() const {
 }
 
 #if BUILD_HUD
-bool DrmBackend::EnsureHud() {
+bool DrmBackend::HudEnabled() {
   if (!hud_checked_) {
     hud_checked_ = true;
     hud_enabled_ = std::getenv("IVI_HUD") != nullptr || hud_config_enable_;
   }
-  if (!hud_enabled_ || hud_init_failed_) {
-    return false;
-  }
-  if (!hud_) {
-    std::string err;
-    hud_ = ihs::hud::GlHud::Create(err);  // GL context is current in present
-    if (!hud_) {
-      hud_init_failed_ = true;
-      ihs::log::warn("[DrmBackend] HUD unavailable ({})", err);
-      return false;
-    }
-    hud_->SetConfig(hud_config_);
-    hud_->SetOpen(true);
-    ihs::log::info("[DrmBackend] debug HUD enabled");
-  }
-  return true;
+  return hud_enabled_;
 }
 
-ihs::hud::HudStats DrmBackend::ComputeHudStats(float& dt_s) {
+DrmBackend::HudOverlay* DrmBackend::EnsureHud(const int64_t view_id) {
+  if (!HudEnabled()) {
+    return nullptr;
+  }
+  HudOverlay& overlay = huds_[view_id];
+  if (overlay.init_failed) {
+    return nullptr;
+  }
+  if (!overlay.hud) {
+    std::string err;
+    // GL context is current in present
+    overlay.hud = ihs::hud::GlHud::Create(err);
+    if (!overlay.hud) {
+      overlay.init_failed = true;
+      ihs::log::warn("[DrmBackend] view {}: HUD unavailable ({})", view_id,
+                     err);
+      return nullptr;
+    }
+    overlay.hud->SetConfig(hud_config_);
+    overlay.hud->SetOpen(true);
+    ihs::log::info("[DrmBackend] view {}: debug HUD enabled", view_id);
+  }
+  return &overlay;
+}
+
+ihs::hud::HudStats DrmBackend::HudOverlay::NextStats(const uint32_t vrefresh,
+                                                     float& dt_s) {
   timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   const uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
                           static_cast<uint64_t>(ts.tv_nsec);
   dt_s = 1.0f / 60.0f;
-  if (hud_last_present_ns_ != 0 && now_ns > hud_last_present_ns_) {
-    const uint64_t dt = now_ns - hud_last_present_ns_;
+  if (last_present_ns != 0 && now_ns > last_present_ns) {
+    const uint64_t dt = now_ns - last_present_ns;
     dt_s = static_cast<float>(dt) / 1e9f;
-    hud_interval_ms_[hud_interval_head_] = static_cast<float>(dt) / 1e6f;
-    hud_interval_head_ = (hud_interval_head_ + 1) % hud_interval_ms_.size();
-    if (hud_interval_count_ < hud_interval_ms_.size()) {
-      ++hud_interval_count_;
+    interval_ms[interval_head] = static_cast<float>(dt) / 1e6f;
+    interval_head = (interval_head + 1) % interval_ms.size();
+    if (interval_count < interval_ms.size()) {
+      ++interval_count;
     }
   }
-  hud_last_present_ns_ = now_ns;
+  last_present_ns = now_ns;
 
   ihs::hud::HudStats stats{};
-  if (hud_interval_count_ > 0) {
+  if (interval_count > 0) {
     float sum = 0.0f;
     float worst = 0.0f;
-    for (uint32_t i = 0; i < hud_interval_count_; ++i) {
-      sum += hud_interval_ms_[i];
-      worst = std::max(worst, hud_interval_ms_[i]);
+    for (uint32_t i = 0; i < interval_count; ++i) {
+      sum += interval_ms[i];
+      worst = std::max(worst, interval_ms[i]);
     }
-    stats.frame_ms = sum / static_cast<float>(hud_interval_count_);
+    stats.frame_ms = sum / static_cast<float>(interval_count);
     stats.frame_max_ms = worst;
     stats.fps = stats.frame_ms > 0.0f ? 1000.0f / stats.frame_ms : 0.0f;
   }
-  stats.target_fps =
-      mode_.vrefresh > 0 ? static_cast<float>(mode_.vrefresh) : 60.0f;
+  stats.target_fps = vrefresh > 0 ? static_cast<float>(vrefresh) : 60.0f;
   return stats;
 }
 
 void DrmBackend::MaybeRenderHud(const FlutterLayer** layers, size_t count) {
-  if (!EnsureHud()) {
+  HudOverlay* const overlay = EnsureHud(0);
+  if (overlay == nullptr) {
     return;
   }
   float dt_s = 0.0f;
-  const ihs::hud::HudStats stats = ComputeHudStats(dt_s);
+  const ihs::hud::HudStats stats = overlay->NextStats(mode_.vrefresh, dt_s);
 
   std::vector<ihs::hud::HudViewSample> views;
   for (size_t i = 0; layers != nullptr && i < count; ++i) {
@@ -2303,18 +2314,22 @@ void DrmBackend::MaybeRenderHud(const FlutterLayer** layers, size_t count) {
     }
   }
 
-  hud_->Render(fb_w_, fb_h_, dt_s, stats, views);
+  overlay->hud->Render(fb_w_, fb_h_, dt_s, stats, views);
 }
 
-unsigned int DrmBackend::RenderHudTexture(uint32_t width, uint32_t height) {
-  if (!EnsureHud()) {
+unsigned int DrmBackend::RenderHudTexture(const int64_t view_id,
+                                          const uint32_t width,
+                                          const uint32_t height,
+                                          const uint32_t vrefresh) {
+  HudOverlay* const overlay = EnsureHud(view_id);
+  if (overlay == nullptr) {
     return 0;
   }
   float dt_s = 0.0f;
-  const ihs::hud::HudStats stats = ComputeHudStats(dt_s);
+  const ihs::hud::HudStats stats = overlay->NextStats(vrefresh, dt_s);
   // The plane compositor doesn't pass the layer list here; per-view rows are
   // omitted (frame stats + histogram still show).
-  return hud_->RenderOffscreen(width, height, dt_s, stats, {});
+  return overlay->hud->RenderOffscreen(width, height, dt_s, stats, {});
 }
 #endif  // BUILD_HUD
 

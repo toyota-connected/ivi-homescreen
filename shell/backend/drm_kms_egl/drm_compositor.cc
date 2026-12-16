@@ -2410,9 +2410,9 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   // with it. Present() would draw it straight onto the panel, unturned; it
   // leaves a rotated frame's HUD to this.
   if (rot != nullptr) {
-    if (const unsigned int hud_tex =
-            backend_->RenderHudTexture(static_cast<uint32_t>(rot->render_w),
-                                       static_cast<uint32_t>(rot->render_h))) {
+    if (const unsigned int hud_tex = backend_->RenderHudTexture(
+            clock_view_id_, static_cast<uint32_t>(rot->render_w),
+            static_cast<uint32_t>(rot->render_h), out_.vrefresh())) {
       // Rendered into a GL framebuffer: its first row is the HUD's bottom.
       DrawTurned(0, target_h, /*top_first=*/false, *rot, hud_tex,
                  RectI{0, 0, rot->render_w, rot->render_h},
@@ -2708,6 +2708,16 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
   // A buffer KMS scans out directly: top row first.
   (void)CompositeLayersTurned(comp.fbo, static_cast<GLint>(out_.height()),
                               /*top_first=*/true, rot, layers, count);
+#if BUILD_HUD
+  if (const unsigned int hud_tex = backend_->RenderHudTexture(
+          clock_view_id_, static_cast<uint32_t>(rot.render_w),
+          static_cast<uint32_t>(rot.render_h), out_.vrefresh())) {
+    // Rendered into a GL framebuffer: its first row is the HUD's bottom.
+    DrawTurned(comp.fbo, static_cast<GLint>(out_.height()), /*top_first=*/true,
+               rot, hud_tex, RectI{0, 0, rot.render_w, rot.render_h},
+               FlipRows(UvAffine{}), /*blend=*/true, /*external=*/false);
+  }
+#endif
   if (gl_cursor_ != nullptr) {
     gl_cursor_->Draw(out_.width(), out_.height(), &rot, comp.fbo,
                      /*top_first=*/true);
@@ -3188,8 +3198,8 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
   // not the letterbox border.
   const auto comp_w = static_cast<GLsizei>(out_.width());
   const auto comp_h = static_cast<GLsizei>(out_.height());
-  if (const unsigned int hud_tex =
-          backend_->RenderHudTexture(out_.width(), out_.height())) {
+  if (const unsigned int hud_tex = backend_->RenderHudTexture(
+          clock_view_id_, out_.width(), out_.height(), out_.vrefresh())) {
     glBindFramebuffer(GL_FRAMEBUFFER, comp.fbo);
     CompositeLayerIntoFbo(comp.fbo, hud_tex, comp_w, comp_h, 0, 0, comp_w,
                           comp_h, /*blend=*/true, /*flip_y=*/true);
@@ -3679,6 +3689,12 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   if (gl_cursor_ != nullptr && gl_cursor_->Showing()) {
     return PresentOwnComposite(layers, layer_count);
   }
+#if BUILD_HUD
+  // Nor the HUD, on an additional output.
+  if (!drives_vsync_ && backend_->HudEnabled()) {
+    return PresentOwnComposite(layers, layer_count);
+  }
+#endif
 
   // Framed configs use a dedicated primary-BG + overlay-content path
   // (see PresentFramed). Skips the drm-cxx Allocator's
@@ -3686,6 +3702,14 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   if (framed_) {
     return PresentFramed(layers, layer_count);
   }
+
+#if BUILD_HUD
+  // Nor on the primary: a direct scanout would leave the HUD out. A framed one
+  // composites, and drew it above.
+  if (backend_->HudEnabled()) {
+    return PresentViaGlFallback(layers, layer_count);
+  }
+#endif
 
   // Zero-copy direct-overlay path (primary lacks REFLECT_Y): BG on the
   // primary, the single Flutter BS direct-scanned on a REFLECT_Y
@@ -4014,7 +4038,8 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
     // into its own offscreen texture (correct orientation, transparent bg) and
     // rebinds off comp.fbo; re-bind and blend it in with the same y-flip the
     // app layers use, since comp.fbo is KMS-inverted.
-    if (const unsigned int hud_tex = backend_->RenderHudTexture(fb_w, fb_h)) {
+    if (const unsigned int hud_tex = backend_->RenderHudTexture(
+            clock_view_id_, fb_w, fb_h, out_.vrefresh())) {
       glBindFramebuffer(GL_FRAMEBUFFER, comp.fbo);
       CompositeLayerIntoFbo(comp.fbo, hud_tex, static_cast<GLsizei>(fb_w),
                             static_cast<GLsizei>(fb_h), 0, 0,

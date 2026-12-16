@@ -572,6 +572,9 @@ VulkanDrmBackend::~VulkanDrmBackend() {
   // on a dead device.
   layer_compositor_.reset();
   turn_compositor_.reset();
+#if BUILD_HUD
+  hud_cursor_compositor_.reset();
+#endif
   composited_cursor_.reset();
 #endif
   // Tear the cursor down first: it commits on compositor_'s DRM device, so it
@@ -2553,7 +2556,7 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
           bool composited = false;
 #if BUILD_COMPOSITOR
           composited = CompositeOverlays(cmd, layers, count, image, view, width,
-                                         height, c.frame);
+                                         height, c.frame, /*draw_cursor=*/true);
 #endif
           // The blend's render pass ends in GENERAL, so when it runs it is
           // itself the transition and the barrier would repeat it from a layout
@@ -2611,9 +2614,7 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
   // HUD will draw, make its writes ordered against the HUD render pass (a color
   // attachment read/write) instead of just flushing to scanout.
 #if BUILD_HUD
-  const bool hud_active = hud_enabled_ || !hud_checked_ ||
-                          std::getenv("IVI_HUD") != nullptr ||
-                          hud_config_enable_;
+  const bool hud_active = HudEnabled();
 #else
   const bool hud_active = false;
 #endif
@@ -2641,8 +2642,10 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
   // consumes the image as a color attachment and declares GENERAL as its final
   // layout, so when it runs it *is* the transition and the explicit barrier
   // below would be a redundant second one from the wrong source layout.
-  const bool composited = CompositeOverlays(cmd, layers, count, image, view,
-                                            width, height, c.frame);
+  // With the HUD on the cursor waits for it: RecordHudCursor.
+  const bool composited =
+      CompositeOverlays(cmd, layers, count, image, view, width, height, c.frame,
+                        /*draw_cursor=*/!hud_active);
 #else
   const bool composited = false;
 #endif
@@ -2664,6 +2667,11 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
   // Draw the HUD into the same command buffer (image is now GENERAL), so the
   // exported scanout fence covers it. Leaves the image in GENERAL.
   RecordHud(cmd, view, width, height, layers, count);
+#if BUILD_COMPOSITOR
+  if (hud_active) {
+    RecordHudCursor(cmd, image, view, width, height, c.frame);
+  }
+#endif
 #else
   (void)view;
   (void)width;
@@ -2768,17 +2776,24 @@ void VulkanDrmBackend::PublishReleaseFence(const int sync_fd) {
 #endif
 
 #if BUILD_HUD
+bool VulkanDrmBackend::HudEnabled() {
+  if (!hud_checked_) {
+    hud_checked_ = true;
+    const VulkanDrmBackend& configured =
+        primary_ != nullptr ? *primary_ : *this;
+    hud_enabled_ =
+        std::getenv("IVI_HUD") != nullptr || configured.hud_config_enable_;
+  }
+  return hud_enabled_;
+}
+
 bool VulkanDrmBackend::RecordHud(VkCommandBuffer cmd,
                                  VkImageView view,
                                  uint32_t width,
                                  uint32_t height,
                                  const FlutterLayer** layers,
                                  size_t count) {
-  if (!hud_checked_) {
-    hud_checked_ = true;
-    hud_enabled_ = std::getenv("IVI_HUD") != nullptr || hud_config_enable_;
-  }
-  if (!hud_enabled_ || hud_init_failed_) {
+  if (!HudEnabled() || hud_init_failed_) {
     return false;
   }
   if (!hud_) {
@@ -2789,12 +2804,13 @@ bool VulkanDrmBackend::RecordHud(VkCommandBuffer cmd,
         VK_FORMAT_B8G8R8A8_UNORM, CompositorState::kSyncRing, err);
     if (!hud_) {
       hud_init_failed_ = true;
-      ihs::log::warn("[VulkanDrmBackend] HUD unavailable ({})", err);
+      ihs::log::warn("[VulkanDrmBackend] view {}: HUD unavailable ({})",
+                     view_id_, err);
       return false;
     }
-    hud_->SetConfig(hud_config_);
+    hud_->SetConfig(primary_ != nullptr ? primary_->hud_config_ : hud_config_);
     hud_->SetOpen(true);
-    ihs::log::info("[VulkanDrmBackend] debug HUD enabled");
+    ihs::log::info("[VulkanDrmBackend] view {}: debug HUD enabled", view_id_);
   }
 
   timespec ts{};
@@ -2848,6 +2864,58 @@ bool VulkanDrmBackend::RecordHud(VkCommandBuffer cmd,
   hud_->Render(cmd, view, width, height, dt_s, stats, views);
   return true;
 }
+
+#if BUILD_COMPOSITOR
+void VulkanDrmBackend::RecordHudCursor(VkCommandBuffer cmd,
+                                       VkImage image,
+                                       VkImageView view,
+                                       const uint32_t width,
+                                       const uint32_t height,
+                                       const uint64_t frame) {
+  if (composited_cursor_ == nullptr || !composited_cursor_->Showing() ||
+      hud_cursor_compositor_failed_) {
+    return;
+  }
+  if (!hud_cursor_compositor_) {
+    std::string err;
+    hud_cursor_compositor_ = wl_vulkan::LayerCompositor::Create(
+        device_, VK_FORMAT_B8G8R8A8_UNORM, err,
+        wl_vulkan::LayerCompositor::ContentMode::kPreserve, physical_device_);
+    if (!hud_cursor_compositor_) {
+      hud_cursor_compositor_failed_ = true;
+      ihs::log::error(
+          "[VulkanDrmBackend] view {}: no cursor while the HUD is on ({})",
+          view_id_, err);
+      return;
+    }
+  }
+  if (!composited_cursor_->Prepare(cmd, frame)) {
+    return;
+  }
+  // The HUD left the image in GENERAL; the pass loads it as an attachment and
+  // ends in GENERAL again.
+  const VkImageMemoryBarrier barrier = ColorBarrier(
+      image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
+                           nullptr, 0, nullptr, 1, &barrier);
+  if (hud_cursor_compositor_->BeginFrame(cmd, view, width, height, frame)) {
+    composited_cursor_->Draw(*hud_cursor_compositor_, cmd);
+    wl_vulkan::LayerCompositor::EndFrame(cmd);
+    return;
+  }
+  // No pass ran to put the layout back.
+  const VkImageMemoryBarrier back = ColorBarrier(
+      image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT);
+  d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
+                           0, nullptr, 1, &back);
+}
+#endif
 #endif  // BUILD_HUD
 
 #if BUILD_COMPOSITOR
@@ -3650,15 +3718,16 @@ bool VulkanDrmBackend::CompositeOverlays(VkCommandBuffer cmd,
                                          VkImageView target_view,
                                          const uint32_t width,
                                          const uint32_t height,
-                                         const uint64_t frame) {
+                                         const uint64_t frame,
+                                         const bool draw_cursor) {
   // Cleared before the early return too: a frame that blends nothing must not
   // leave the previous frame's views looking sampled, or PublishReleaseFence
   // would hand them a fence for work that never read them.
   sampled_views_.clear();
   // The cursor drawn into the frame opens the pass on its own, on frames it
   // shows; otherwise a lone base backing store has nothing to blend over it.
-  const bool cursor_shows =
-      composited_cursor_ != nullptr && composited_cursor_->Showing();
+  const bool cursor_shows = draw_cursor && composited_cursor_ != nullptr &&
+                            composited_cursor_->Showing();
   if ((layers == nullptr || count < 2) && !cursor_shows) {
     return false;
   }
@@ -5524,11 +5593,6 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   output->modifiers_unusable_ = modifiers_unusable_;
   output->caps_ = caps_;
   output->enabled_device_extensions_ = enabled_device_extensions_;
-#if BUILD_HUD
-  // No HUD on an additional output: it is drawn on the primary.
-  output->hud_checked_ = true;
-  output->hud_enabled_ = false;
-#endif
   // One set of plane claims per card, shared by every output on it (#1005).
   if (!other_card) {
     if (!plane_claims_) {

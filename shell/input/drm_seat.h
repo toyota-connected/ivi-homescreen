@@ -124,6 +124,9 @@ class DrmSeat final : public ISeat {
   void SetPointerSinkForTest(PointerSink sink) {
     pointer_sink_ = std::move(sink);
   }
+  // Receives every view focus change instead of the region's engine.
+  using FocusSink = std::function<void(int64_t view_id, bool focused)>;
+  void SetFocusSinkForTest(FocusSink sink) { focus_sink_ = std::move(sink); }
   // One dispatch batch, as DispatchLoop runs it. Not with the seat started.
   void InjectForTest(const std::vector<drm::input::InputEvent>& events);
 
@@ -240,7 +243,14 @@ class DrmSeat final : public ISeat {
   void HandlePointerMotion(const drm::input::PointerMotionEvent& ev);
   void HandlePointerButton(const drm::input::PointerButtonEvent& ev);
   void HandlePointerAxis(const drm::input::PointerAxisEvent& ev) const;
-  void HandleTouch(const drm::input::TouchEvent& ev) const;
+  void HandleTouch(const drm::input::TouchEvent& ev);
+
+  // Tell @p region's engine that the view has focus, and the one that had it
+  // that it does not. There is no compositor to say so: the view last pressed
+  // or touched has it, as a window would. An engine with one view is told
+  // nothing; its view always has the keyboard.
+  void FocusRegion(const ViewRegion& region);
+  void SendViewFocus(const ViewRegion& region, bool focused) const;
 
   // Have @p region's engine draw a frame, for a composited cursor to show in.
   static void ScheduleFrame(const ViewRegion& region);
@@ -275,6 +285,8 @@ class DrmSeat final : public ISeat {
   // The region currently under the pointer; index into regions_. Updated by
   // HandlePointerMotion, read by the button/axis/cursor/keyboard paths.
   size_t active_region_ = 0;
+  // Per engine, the region whose view has focus; none until the first press.
+  std::map<const FlutterDesktopViewControllerState*, size_t> focused_;
   // Implicit pointer grab: on the first button-down the view under the pointer
   // captures the pointer until every button releases, so a drag keeps routing
   // to that view even if the cursor wanders onto another display. The cursor
@@ -307,7 +319,7 @@ class DrmSeat final : public ISeat {
   // libinput delivers with no coordinates) reuses it instead of snapping to a
   // corner. A slot is one panel's, so the key is region and slot: two panels
   // both have a slot 0. A contact not here is not down, as far as the engine
-  // knows. Touched only from the seat dispatch thread (HandleTouch is const).
+  // knows. Touched only from the seat dispatch thread.
   mutable std::map<std::pair<size_t, int32_t>, std::pair<double, double>>
       touch_pos_;
 
@@ -361,6 +373,7 @@ class DrmSeat final : public ISeat {
   // Posted by OnViewOutputChanged, under pending_mu_ too.
   std::vector<ViewChange> pending_view_changes_;
   PointerSink pointer_sink_;
+  FocusSink focus_sink_;
 
   // Ctrl+Alt+F<n> chord handler. Written via SetVtSwitchHandler (any
   // thread, before Start()); read by the dispatch thread inside

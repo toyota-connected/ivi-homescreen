@@ -2524,6 +2524,44 @@ INSTANTIATE_TEST_SUITE_P(Turns,
                          DrmBackendVkmsDualCursor,
                          ::testing::Values(0, 90, 180, 270));
 
+#if BUILD_HUD
+class DrmBackendVkmsDualHud : public DrmBackendVkmsDualCursor {
+ protected:
+  void SetUp() override {
+    ::setenv("IVI_HUD", "1", 1);
+    DrmBackendVkmsDualCursor::SetUp();
+  }
+  void TearDown() override {
+    DrmBackendVkmsDualCursor::TearDown();
+    ::unsetenv("IVI_HUD");
+  }
+};
+
+// The picture's top-left corner, as the [view.hud] default puts it, wherever
+// the rotation has that on the panel.
+TEST_P(DrmBackendVkmsDualHud, ItIsDrawnInThePicturesCorner) {
+  for (int i = 0; i < 3; ++i) {  // imgui sizes the window on its first frames
+    PresentQuadrants(render_w_, render_h_, kBlue);
+  }
+  const drm::capture::Image image = CaptureSecondary("hud");
+  const auto box = Drawn(image, kBlue);
+  ASSERT_TRUE(box) << "no HUD";
+  const uint32_t w = image.width();
+  const uint32_t h = image.height();
+  // Gaps to the two panel edges that meet in that corner, and how far it goes.
+  const bool right = GetParam() == 180 || GetParam() == 270;
+  const bool bottom = GetParam() == 90 || GetParam() == 180;
+  EXPECT_NEAR(right ? w - 1 - (*box)[2] : (*box)[0], 12, 3);
+  EXPECT_NEAR(bottom ? h - 1 - (*box)[3] : (*box)[1], 12, 3);
+  EXPECT_LT((*box)[2] - (*box)[0], w * 3 / 4);
+  EXPECT_LT((*box)[3] - (*box)[1], h * 3 / 4);
+}
+
+INSTANTIATE_TEST_SUITE_P(Turns,
+                         DrmBackendVkmsDualHud,
+                         ::testing::Values(0, 90, 180, 270));
+#endif
+
 // The frame after a mode change is scanned out at the new mode, on the
 // secondary's own CRTC, still turned.
 TEST_P(DrmBackendVkmsDual, AFrameAfterAModeChangeIsScannedOutAtIt) {
@@ -2556,6 +2594,46 @@ INSTANTIATE_TEST_SUITE_P(Angles,
                          [](const ::testing::TestParamInfo<int>& info) {
                            return "Rotate" + std::to_string(info.param);
                          });
+
+#if BUILD_HUD && IHS_TEST_HAVE_CAPTURE
+// A frame the planes could scan out as it is still shows the HUD.
+TEST_F(DrmBackendVkmsScene, TheHudIsOnAFrameThePlanesCouldTake) {
+  ::setenv("IVI_HUD", "1", 1);
+  struct Unset {
+    ~Unset() { ::unsetenv("IVI_HUD"); }
+  } unset;
+
+  FlutterBackingStoreConfig cfg{};
+  cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+  cfg.size = FlutterSize{static_cast<double>(content_w_),
+                         static_cast<double>(content_h_)};
+  FlutterBackingStore bs{};
+  ASSERT_TRUE(compositor_->CreateBackingStore(&cfg, &bs));
+  ASSERT_TRUE(backend_->MakeCurrent());
+  glBindFramebuffer(GL_FRAMEBUFFER, bs.open_gl.framebuffer.name);
+  glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFinish();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  FlutterLayer layer{};
+  layer.struct_size = sizeof(FlutterLayer);
+  layer.type = kFlutterLayerContentTypeBackingStore;
+  layer.backing_store = &bs;
+  layer.size = cfg.size;
+  const FlutterLayer* layers[] = {&layer};
+  for (int i = 0; i < 3; ++i) {  // imgui sizes the window on its first frames
+    ASSERT_TRUE(compositor_->PresentLayers(layers, 1));
+  }
+  const drm::capture::Image image = Snapshot("scene_hud");
+  ASSERT_FALSE(image.empty());
+  const auto drawn =
+      std::count_if(image.pixels().begin(), image.pixels().end(),
+                    [](const uint32_t p) { return (p & 0x00FFFFFFu) != 0; });
+  EXPECT_GT(drawn, 1000) << "no HUD";
+  compositor_->CollectBackingStore(&bs);
+}
+#endif
 
 // The zero-copy path end to end: a producer's own dma-buf lands on a KMS plane
 // and its pixels reach the display without the compositor drawing anything.

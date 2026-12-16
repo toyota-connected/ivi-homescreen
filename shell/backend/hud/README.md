@@ -88,6 +88,10 @@ when the draw data is empty).
   image view; framebuffers are cached per image view and dropped on swapchain
   resize (`DropFramebuffers()`).
 
+On the DRM backends an additional `[[view.output]]` has a HUD of its own, with
+that output's present intervals and refresh rate. They all take the view's
+`[view.hud]` settings.
+
 Each backend creates its HUD lazily on the first present once it has determined
 the HUD is enabled, feeds it a rolling window of present intervals as `HudStats`,
 and builds the `HudViewSample` list from that frame's `FlutterLayer`

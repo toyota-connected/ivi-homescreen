@@ -829,6 +829,9 @@ class VulkanDrmBackend final : public Backend {
   uint32_t hud_interval_head_{0};
   uint32_t hud_interval_count_{0};
 
+  // Whether IVI_HUD or [view.hud] enable asks for the HUD. An additional output
+  // goes by the primary's config, which is set after the output is added.
+  bool HudEnabled();
   // Ensure hud_ exists and record it into @cmd over the store image (already in
   // GENERAL). @layers/@count feed per-view tracking. Returns true if it drew.
   bool RecordHud(VkCommandBuffer cmd,
@@ -979,7 +982,22 @@ class VulkanDrmBackend final : public Backend {
                          VkImageView target_view,
                          uint32_t width,
                          uint32_t height,
-                         uint64_t frame);
+                         uint64_t frame,
+                         bool draw_cursor);
+
+#if BUILD_HUD
+  // Draw the composited cursor over the finished frame, HUD included. In a
+  // pass of its own, as the HUD's is, and so from a LayerCompositor of its
+  // own: one records a single pass per frame.
+  void RecordHudCursor(VkCommandBuffer cmd,
+                       VkImage image,
+                       VkImageView view,
+                       uint32_t width,
+                       uint32_t height,
+                       uint64_t frame);
+  std::unique_ptr<wl_vulkan::LayerCompositor> hud_cursor_compositor_;
+  bool hud_cursor_compositor_failed_{false};
+#endif
 
   // Add, update or prune one scene layer per backing-store layer, so each can
   // reach its own KMS plane instead of being blended into the bottom one.
