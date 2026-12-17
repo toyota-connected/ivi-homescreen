@@ -459,7 +459,12 @@ class DrmCompositor : public IFlipSink {
   // it (@p latches): nothing else is latched late, the flip lands on the same
   // vblank either way, and the hold is Flutter's raster thread's, which then
   // cannot start its next frame (#980).
-  void WaitForRepaintWindow(bool latches);
+  //
+  // @p scene_held: the caller holds scene_mu_. A flip that lands during the
+  // hold then has what it took off screen handed back at once, not when the
+  // hold ends: that is most of a refresh sooner, and a producer with a short
+  // ring would otherwise wait on it.
+  void WaitForRepaintWindow(bool latches, bool scene_held = false);
 
   // Fire the platform-view scanout releases held since the last present, now
   // that WaitForPendingFlip has confirmed their displacing flip completed.
@@ -834,6 +839,10 @@ class DrmCompositor : public IFlipSink {
   // A flip landed while scene_mu_ was taken: whoever holds it next hands
   // back what that flip took off screen.
   std::atomic<bool> displaced_pending_{false};
+  // Wakes a present holding the scene through its repaint window when a flip
+  // sets displaced_pending_ (WaitForRepaintWindow).
+  std::mutex flip_wake_mu_;
+  std::condition_variable flip_wake_cv_;
   // With scene_mu_ held: when no commit is in flight, release what the last
   // commit's flip took off screen (LayerScene::release_displaced) and send
   // those releases. False when there was nothing to do.

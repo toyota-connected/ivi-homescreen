@@ -398,6 +398,9 @@ DrmCompositor::DrmCompositor(DrmBackend* backend,
                            : static_cast<uint32_t>(std::min<uint64_t>(
                                  repaint_window_base_ns_, UINT32_MAX)),
                        std::memory_order_release);
+  // Last: a flip reader may call either from here on.
+  FlipSinks::Add(this);
+  FlipSinks::Add(&cursor_flip_sink_);
 }
 
 const drm::Device& DrmCompositor::card_device() const {
@@ -450,6 +453,10 @@ DrmCompositor::~DrmCompositor() {
     cursor_thread_.join();
   }
   (void)WaitForPendingFlip();
+  // Before anything a handler looks at goes. Waits out one still running: the
+  // flag it clears is not the end of it.
+  FlipSinks::Remove(&cursor_flip_sink_);
+  FlipSinks::Remove(this);
   // The final flip is done, so anything held for its post-flip release is now
   // off the plane -- return it so producers aren't left blocked on a ring slot.
   DrainDeferredScanoutReleases();
@@ -1833,6 +1840,11 @@ void DrmCompositor::OnFlipEvent(const unsigned int sequence,
   if (scene_) {
     displaced_pending_.store(true, std::memory_order_release);
     AfterSceneUnlock();
+    // A present holding the scene through its repaint window takes them.
+    {
+      const std::lock_guard<std::mutex> lk(flip_wake_mu_);
+    }
+    flip_wake_cv_.notify_all();
   }
   if (!off_screen.empty()) {
     const std::scoped_lock lock(deferred_releases_mu_);
@@ -2182,7 +2194,8 @@ bool DrmCompositor::LatchesPlatformViews(const FlutterLayer** layers,
   return false;
 }
 
-void DrmCompositor::WaitForRepaintWindow(const bool latches) {
+void DrmCompositor::WaitForRepaintWindow(const bool latches,
+                                         const bool scene_held) {
   if (!latches) {
     // Commit at once: the flip still lands on the next vblank, and the
     // raster thread is free for the next frame sooner. Not judged, as a
@@ -2203,8 +2216,26 @@ void DrmCompositor::WaitForRepaintWindow(const bool latches) {
   effective_window_ns_.store(window, std::memory_order_relaxed);
   const uint64_t delay =
       RepaintDelayNs(arrival, last_flip, refresh_ns_, window);
-  if (delay > 0) {
+  if (delay > 0 && !scene_held) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
+  } else if (delay > 0) {
+    // The previous frame's flip usually lands during this hold. Its handler
+    // cannot take the scene, which this present has, so the buffers it took
+    // off screen are handed back here rather than when the hold ends.
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::nanoseconds(delay);
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lk(flip_wake_mu_);
+        flip_wake_cv_.wait_until(lk, until, [this]() {
+          return displaced_pending_.load(std::memory_order_acquire);
+        });
+      }
+      if (!displaced_pending_.load(std::memory_order_acquire)) {
+        break;  // the window is open
+      }
+      (void)ReleaseDisplacedLocked();  // clears the flag
+    }
   }
   composite_start_ns_ = NsNow();
   // Every present path latches and commits straight after this: the vblank it
@@ -4357,7 +4388,8 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, layer_count);
   }
-  WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count));
+  WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count),
+                       /*scene_held=*/true);
   const uint64_t t1 = profile ? NsNow() : 0;
 
   // The previous frame's flip has now completed, so every platform-view buffer

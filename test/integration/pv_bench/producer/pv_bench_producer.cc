@@ -59,6 +59,7 @@
 
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
 
 #include "ihs/platform_view.h"
 
@@ -133,6 +134,8 @@ struct Slot {
   /* A SOFTWARE_SHM buffer: the host's, mapped with mmap rather than gbm, and
    * written between DMA_BUF_IOCTL_SYNC calls. */
   bool shm = false;
+  /* From a CMA heap (PV_BENCH_CMA), mapped and written the same way. */
+  bool cma = false;
   size_t map_bytes = 0;
   /* Not linear: gbm_bo_map gives a linear staging copy that reaches the buffer
    * only on gbm_bo_unmap, so each fill maps, writes and unmaps (#872). */
@@ -181,6 +184,10 @@ class BenchView {
     }
     shm_ = [] {
       const char* env = ::getenv("PV_BENCH_SHM");
+      return env != nullptr && env[0] == '1' && env[1] == '\0';
+    }();
+    cma_ = [] {
+      const char* env = ::getenv("PV_BENCH_CMA");
       return env != nullptr && env[0] == '1' && env[1] == '\0';
     }();
     if (shm_ && layers_ > 1) {
@@ -300,7 +307,7 @@ class BenchView {
       Log("not a dma-buf import grant: the plane path is NOT being measured");
     }
 
-    if (!(shm_ ? AdoptShmSlots() : AllocRing())) {
+    if (!(shm_ ? AdoptShmSlots() : cma_ ? AllocCmaRing() : AllocRing())) {
       return false;
     }
 
@@ -384,7 +391,7 @@ class BenchView {
     for (Slot& s : slots_) {
       WaitAndCloseFence(s.release_fence);
       s.release_fence = -1;
-      if (s.map && s.shm) {
+      if (s.map && (s.shm || s.cma)) {
         ::munmap(s.map, s.map_bytes);
       } else if (s.map) {
         gbm_bo_unmap(s.bo, s.map_data);
@@ -505,6 +512,77 @@ class BenchView {
     Log("SOFTWARE_SHM: %zu host buffers %ux%u, stride %zu", n, width_, height_,
         stride);
     return true;
+  }
+
+  /*
+   * PV_BENCH_CMA=1: the ring from a CMA heap, as a V4L2 decoder's buffers are
+   * on a display that reads only contiguous memory (a Raspberry Pi 4). Linear
+   * only, at the frame's own size. PV_BENCH_CMA_HEAP names the heap.
+   */
+  bool AllocCmaRing() {
+    if (format_.modifier != DRM_FORMAT_MOD_LINEAR) {
+      Log("PV_BENCH_CMA=1 needs a linear format; granted modifier %#llx",
+          static_cast<unsigned long long>(format_.modifier));
+      return false;
+    }
+    const char* forced = ::getenv("PV_BENCH_CMA_HEAP");
+    const char* heaps[] = {forced, "/dev/dma_heap/linux,cma",
+                           "/dev/dma_heap/default_cma_region",
+                           "/dev/dma_heap/reserved"};
+    int heap = -1;
+    for (const char* path : heaps) {
+      if (path == nullptr) {
+        continue;
+      }
+      if (forced != nullptr && path != forced) {
+        break;
+      }
+      heap = ::open(path, O_RDONLY | O_CLOEXEC);
+      if (heap >= 0) {
+        Log("allocating from %s", path);
+        break;
+      }
+    }
+    if (heap < 0) {
+      Log("PV_BENCH_CMA=1: no CMA heap could be opened");
+      return false;
+    }
+    const uint32_t stride = width_ * 4;
+    const size_t bytes = static_cast<size_t>(stride) * height_;
+    bool ok = true;
+    for (uint32_t i = 0; i < kRingSlots && ok; ++i) {
+      dma_heap_allocation_data alloc{};
+      alloc.len = bytes;
+      alloc.fd_flags = O_RDWR | O_CLOEXEC;
+      if (::ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc) != 0) {
+        Log("CMA allocation of %zu bytes failed: %s", bytes, strerror(errno));
+        ok = false;
+        break;
+      }
+      Slot s;
+      s.cma = true;
+      s.fd = static_cast<int>(alloc.fd);
+      s.stride = stride;
+      s.map_stride = stride;
+      s.map_bytes = bytes;
+      s.modifier = DRM_FORMAT_MOD_LINEAR;
+      s.alloc_height = height_;
+      s.map =
+          ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, s.fd, 0);
+      if (s.map == MAP_FAILED) {
+        Log("mmap of CMA buffer %u failed: %s", i, strerror(errno));
+        ::close(s.fd);
+        ok = false;
+        break;
+      }
+      slots_.push_back(s);
+    }
+    ::close(heap);
+    if (ok) {
+      Log("ring of %u %ux%u CMA buffers, stride %u", kRingSlots, width_,
+          height_, stride);
+    }
+    return ok;
   }
 
   bool AllocRing() {
@@ -647,11 +725,11 @@ class BenchView {
       gbm_bo_unmap(s.bo, m.map_data);
       return;
     }
-    if (s.shm) {
+    if (s.shm || s.cma) {
       DmabufSync(s.fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
     }
     FillRows(s, frame);
-    if (s.shm) {
+    if (s.shm || s.cma) {
       DmabufSync(s.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
     }
   }
@@ -1011,6 +1089,7 @@ class BenchView {
   uint32_t layers_ = 1;
   // PV_BENCH_SHM=1: the host's SOFTWARE_SHM buffers.
   bool shm_ = false;
+  bool cma_ = false;
   // PV_BENCH_MARK=1: the buffer's top-left corner drawn white.
   bool mark_ = false;
 };
