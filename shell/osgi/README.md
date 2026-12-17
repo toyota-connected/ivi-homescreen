@@ -235,12 +235,12 @@ Two deployment rules that are not obvious from the schema:
 - `HEADLESS=1` runs the same two bundles on the software backend with the `none`
   sink: two engines and the whole lifecycle state machine, without a card or a
   connector. The connector and page-flip assertions skip there, since both are
-  claims about hardware. This is what lets the ordering guarantee be asserted on
-  a hosted CI runner, whose vkms ships without the configfs interface and so
-  cannot be given the two connectors the KMS path needs.
+  claims about hardware. This is what lets the ordering guarantee be asserted
+  without a card that has the two connectors the KMS path needs.
 - **Asserting the two hardware claims.** `B2-both-outputs` and `B5-page-flips`
-  are the two the headless mode cannot make, and no CI runner can either. They
-  need a rig with **two connected scanout connectors on one card** and nothing
+  are the two the headless mode cannot make. CI makes the first on a two-output
+  vkms card, where the runner's kernel can create one. On hardware, they need a
+  rig with **two connected scanout connectors on one card** and nothing
   holding DRM master — a Pi 4 is one (`card1`, vc4-drm: `DSI-1` + `HDMI-A-1`,
   with the graphical target stopped). On such a rig:
 

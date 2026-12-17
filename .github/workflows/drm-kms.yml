@@ -199,6 +199,13 @@ jobs:
       - name: Load vkms
         id: vkms
         run: |
+          # No fbdev console on the vkms cards. When the last user of a card
+          # with two outputs closes it, fbcon takes both back in one commit,
+          # and vkms can hang the kernel doing it. /sys rather than a module
+          # option: the runner's own display has the module loaded already.
+          sudo modprobe drm_kms_helper || true
+          echo N | sudo tee /sys/module/drm_kms_helper/parameters/fbdev_emulation \
+            || echo "::warning::could not turn off fbdev emulation for vkms"
           # The Azure CI kernel often strips vkms. Try loading it; if
           # unavailable, install linux-modules-extra as a fallback.
           if ! sudo modprobe vkms 2>/dev/null; then
@@ -226,20 +233,11 @@ jobs:
       # interface, so it adds a card rather than reloading the module: card0
       # and everything already using it are untouched.
       #
-      # It does not work on a GitHub-hosted runner, and the attempt stays here
-      # deliberately. configfs is mounted and healthy on those images -- the
-      # listing below prints crash_dm_crypt_keys, pci_ep and tsm -- but vkms
-      # registers no subsystem under it on 6.17.0-1022-azure, so the interface
-      # is absent from that build rather than merely unmounted. drm-cxx
-      # documents a >= 6.11 floor, and 6.17 lacking it while 7.1 has it puts
-      # the true floor higher than that. vkms has no module parameter for
-      # connector count, so there is no other way to get two connectors onto
-      # one card here: running this harness needs a self-hosted runner or real
-      # hardware.
-      #
-      # Keeping the attempt costs one warning per run and starts working the
-      # day a runner image ships the interface. REQUIRE_RUN below is what stops
-      # that from being mistaken for the harness passing.
+      # It needs a kernel whose vkms has the configfs interface. The hosted
+      # runner's 7.0.0-1020-azure does; 6.17.0-1022-azure did not. vkms has no
+      # module parameter for connector count, so without it the harness skips,
+      # with a warning. REQUIRE_RUN below keeps it from skipping where the
+      # card was made.
       - name: Provision a dual-connector vkms instance
         id: vkms_dual
         if: steps.vkms.outputs.available == 'true'
@@ -279,6 +277,14 @@ jobs:
             echo "provisioned=false" >> "$GITHUB_OUTPUT"
             echo "::warning::vkms_dual.sh could not provision two connectors; the OSGi multi-bundle harness will skip"
           fi
+          # fbcon would have probed the connectors. Without it their status
+          # reads "unknown" until something asks, and the harnesses take only
+          # "connected".
+          for st in /sys/class/drm/card[0-9]*-Virtual-*/status; do
+            if [ "$(cat "$st" 2>/dev/null)" = unknown ]; then
+              echo detect | sudo tee "$st" >/dev/null
+            fi
+          done
           echo "connectors by card:"
           for c in /sys/class/drm/card[0-9]*-*/status; do
             [ -e "$c" ] && echo "  $c = $(cat "$c")"

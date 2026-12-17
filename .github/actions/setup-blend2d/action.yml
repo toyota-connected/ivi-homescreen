@@ -1,0 +1,55 @@
+---
+name: Set up Blend2D
+description: >-
+  Builds Blend2D from pinned commits, since Ubuntu 24.04 has no package, and
+  exports where it is. drm-cxx builds drm::capture only with it, and without
+  that the DRM tests that read the picture back are not compiled.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore cached Blend2D
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/blend2d-install
+        key: blend2d-6dbc2cefbc99-${{ runner.os }}-${{ runner.arch }}
+
+    # The commits drm-cxx's own CI uses. Blend2D v0.21.3 raised the C++
+    # standard its target asks for; move these when drm-cxx does.
+    - name: Build Blend2D from source
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PREFIX: ${{ runner.temp }}/blend2d-install
+      run: |
+        set -e
+        fetch() { # url commit dir
+          rm -rf "$3"
+          git init -q "$3"
+          git -C "$3" remote add origin "$1"
+          git -C "$3" fetch -q --depth 1 origin "$2"
+          git -C "$3" checkout -q FETCH_HEAD
+        }
+        src="${RUNNER_TEMP}/blend2d-src"
+        fetch https://github.com/asmjit/asmjit \
+          0bd5787b54b575ed94bf32ac452153b34385c514 "${src}-asmjit"
+        fetch https://github.com/blend2d/blend2d \
+          6dbc2cefbc996379e07104e34519a440b49b15d7 "$src"
+        cmake -S "$src" -B "$src/build" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+          -DCMAKE_INSTALL_LIBDIR=lib \
+          -DASMJIT_DIR="${src}-asmjit" \
+          -DBLEND2D_STATIC=FALSE \
+          -DBLEND2D_TEST=FALSE
+        cmake --build "$src/build"
+        cmake --install "$src/build"
+
+    - name: Export CMAKE_PREFIX_PATH / LD_LIBRARY_PATH
+      shell: bash
+      env:
+        PREFIX: ${{ runner.temp }}/blend2d-install
+      run: |
+        echo "CMAKE_PREFIX_PATH=$PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"

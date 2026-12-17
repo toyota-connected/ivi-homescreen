@@ -76,11 +76,10 @@
 #                    Default 0.
 #
 #                    This exists because B3, the one property unit tests can only
-#                    assert against a fake, was asserted nowhere on CI. A hosted
-#                    runner's vkms ships without the configfs interface, so no
-#                    card can be given the two connectors the KMS path needs, and
-#                    both transports skipped while the job stayed green. Dropping
-#                    the display is what makes the rest reachable there; it does
+#                    assert against a fake, needs no display. The KMS path needs
+#                    a card with two connectors, which vkms can make only on a
+#                    kernel with its configfs interface. Dropping the display
+#                    makes the rest reachable without one; it does
 #                    not replace the KMS path, which is still the only thing that
 #                    proves per-bundle output pinning and real presentation.
 #   REQUIRE_RUN      1 = a run that asserted nothing is a failure. Every skip

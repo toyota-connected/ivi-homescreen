@@ -592,9 +592,13 @@ jobs:
             libdrm-dev libgbm-dev
             libinput-dev libudev-dev libseat-dev libxcursor-dev
             libsystemd-dev libpugixml-dev libcurl4-openssl-dev
+            mesa-vulkan-drivers
 
       - name: Setup libdisplay-info
         uses: ./.github/actions/setup-libdisplay-info
+
+      - name: Setup Blend2D (frame-readback cases)
+        uses: ./.github/actions/setup-blend2d
 
       # The diagnostic harnesses in tools/ are not part of any product build
       # and nothing links them, so nothing else would notice them rotting. A
@@ -626,7 +630,8 @@ jobs:
             -D BUILD_WATCHDOG=ON \
             -D BUILD_SYSTEMD_WATCHDOG=ON \
             -D BUILD_SECURITY_HARDENING=ON \
-            -D ENABLE_OSGI=ON
+            -D ENABLE_OSGI=ON \
+            -D DRM_CXX_BLEND2D=ON
 
       # Build the shared shell object library on its own, before anything has
       # populated the build tree. It compiles the shell sources with the shell
@@ -660,7 +665,15 @@ jobs:
       # vkms-smoke job uses); where it cannot be loaded the cases skip, exactly
       # as they do on a developer machine without it.
       - name: Load vkms (compositor tests; skipped without it)
+        id: vkms
         run: |
+          # No fbdev console on the vkms cards. When the last user of a card
+          # with two outputs closes it, fbcon takes both back in one commit,
+          # and vkms can hang the kernel doing it. /sys rather than a module
+          # option: the runner's own display has the module loaded already.
+          sudo modprobe drm_kms_helper || true
+          echo N | sudo tee /sys/module/drm_kms_helper/parameters/fbdev_emulation \
+            || echo "::warning::could not turn off fbdev emulation for vkms"
           if ! sudo modprobe vkms enable_overlay=1 2>/dev/null; then
             echo "vkms not in $(uname -r); trying linux-modules-extra"
             sudo apt-get -y install "linux-modules-extra-$(uname -r)" || true
@@ -684,20 +697,27 @@ jobs:
             for d in /sys/class/drm/card*/device/driver; do
               echo "$(basename "$(dirname "$(dirname "$d")")") -> $(basename "$(readlink -f "$d")")"
             done
-            for st in /sys/class/drm/card*-*/status; do
-              echo "$st = $(cat "$st" 2>/dev/null)"
-            done
           else
             echo "::warning::vkms unavailable on $(uname -r); the DRM compositor cases will skip"
           fi
-          # The dual-output cases need a vkms card with two connectors, which
-          # only vkms configfs can create (#857). Say whether this kernel has
-          # it, so the summary shows when a runner could run them.
-          if [ -d /sys/kernel/config/vkms ]; then
-            echo "vkms configfs present: the dual-output cases could run here"
+          # The dual-output cases need a card with two connectors, which only
+          # vkms configfs can make (#857). It is a second card; card0 stays.
+          if sudo third_party/drm-cxx/scripts/vkms_dual.sh up; then
+            echo "dual=true" >> "$GITHUB_OUTPUT"
           else
-            echo "vkms configfs absent on $(uname -r): the dual-output cases will skip"
+            echo "::warning::no two-output vkms card on $(uname -r); the dual-output cases will skip"
           fi
+          # fbcon would have probed the connectors. Without it their status
+          # reads "unknown" until something asks, and the list below should
+          # say which are live.
+          for st in /sys/class/drm/card[0-9]*-Virtual-*/status; do
+            if [ "$(cat "$st" 2>/dev/null)" = unknown ]; then
+              echo detect | sudo tee "$st" >/dev/null
+            fi
+          done
+          for st in /sys/class/drm/card*-*/status; do
+            echo "$st = $(cat "$st" 2>/dev/null)"
+          done
 
       # Card state as the tests will actually find it, then fix it.
       #
@@ -712,6 +732,11 @@ jobs:
         run: |
           ls -l /dev/dri/ || true
           sudo chmod a+rw /dev/dri/card* 2>/dev/null || true
+          # Mesa's software Vulkan driver shares dma-bufs only if it can open
+          # this, which udev keeps for the kvm group.
+          sudo modprobe udmabuf 2>/dev/null || true
+          sudo chmod a+rw /dev/udmabuf \
+            || echo "::warning::no /dev/udmabuf; the Vulkan vkms cases cannot run"
           # Prove it is usable by this user rather than inferring it from mode
           # bits: open the node and read the driver name the same way the test
           # does.
@@ -735,9 +760,16 @@ jobs:
       # never ran reads as green -- the dual-output vkms cases did (#857). This
       # lists every skipped case and its reason in the job summary, and warns
       # when there are any.
+      #
+      # Where the two-output card was made, a vkms case that skips for want of
+      # a card or a Vulkan device is an error.
       - name: Skipped test cases
         if: always()
-        run: python3 scripts/gtest_skip_summary.py "${{ runner.temp }}/gtest" "$GITHUB_STEP_SUMMARY"
+        env:
+          FAIL_ON: ${{ steps.vkms.outputs.dual == 'true' && 'no vkms card|no connected vkms card|is vkms but exposes|VulkanDrmBackend::Create refused|no drm-kms-vulkan backend' || '' }}
+        run: |
+          python3 scripts/gtest_skip_summary.py ${FAIL_ON:+--fail-on "$FAIL_ON"} \
+            "${{ runner.temp }}/gtest" "$GITHUB_STEP_SUMMARY"
 
       # Re-run just the DRM compositor driver verbosely.
       #
