@@ -403,12 +403,12 @@ CRTC:
 |-------------------------|--------------|
 | Nothing | Nothing. |
 | Timing only (same extent) | Adopted. The next present is a blocking modeset to the new timing, pacing moves to it, and the engine is told the new refresh rate. The scanout buffers are kept. |
-| Extent, first output | Not adopted, and a warning says so. The mode in use stays on the CRTC. |
-| Extent, additional output | Adopted. The view is resized, and the first frame drawn at the new size replaces the scanout buffers and carries the modeset. Frames still drawn at the old size are dropped. |
+| Extent | Adopted. The view is resized, and the first frame drawn at the new size replaces the scanout buffers and carries the modeset. Frames still drawn at the old size are dropped. |
 
 If the display refuses the new timing, the modeset fails for that one frame
 and the backend goes back to the timing it had. If it refuses a new extent,
-the output's frames are dropped until its connector next changes.
+the first output goes back to the one it had, and an additional output's frames
+are dropped until its connector next changes.
 
 ### Additional outputs
 

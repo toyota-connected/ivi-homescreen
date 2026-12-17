@@ -401,6 +401,9 @@ class FlutterView {
   // ResolveAutoPixelRatio again, after the output changed: the new ratio when
   // it moved, nullopt when it did not or does not depend on the panel.
   [[nodiscard]] std::optional<double> ReResolvePixelRatio();
+  // The first output has another extent: lay the view out at it, with the
+  // ratio that goes with the output now there, and tell the pointer input.
+  void ResizeToOutput();
 
  public:
   [[nodiscard]] bool IsSuspended() const { return m_suspended; }
