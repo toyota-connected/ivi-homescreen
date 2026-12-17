@@ -1852,6 +1852,10 @@ bool VulkanDrmBackend::PresentImageCb(void* /*user_data*/,
   const auto slot = static_cast<size_t>(c.root_slot);
   c.root_slot = -1;
   c.slots[slot].engine_owned = false;
+  if (self->unplugged_.load(std::memory_order_acquire)) {
+    self->HoldParkedFrame();
+    return true;
+  }
 #if BUILD_COMPOSITOR
   // As at the top of the compositor path. Skipped here, a disposed platform
   // view's imports were queued and never freed: each one kept its memory and,
@@ -4325,9 +4329,11 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   // Notes a previous present left without committing were for a frame that
   // never reached the display.
   compositor_->presentation.Discard();
-  // An additional output whose connector is gone: nothing to show it on. The
-  // frame's store goes back with the engine's collect, unscanned (#1009).
+  // An output that is parked, or whose connector is gone: nothing to show it
+  // on. The frame's store goes back with the engine's collect, unscanned
+  // (#1009).
   if (unplugged_.load(std::memory_order_acquire)) {
+    HoldParkedFrame();
     return true;
   }
   // Another resolution is latched and this frame was drawn before the engine
@@ -5880,6 +5886,14 @@ FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
 }
 
 bool VulkanDrmBackend::OnOutputReconfigured() {
+  if (primary_ == nullptr &&
+      unplugged_.exchange(false, std::memory_order_acq_rel)) {
+    // Parked because the display took no mode we had (ParkOutput); it may be
+    // another one now.
+    reverting_extent_.store(false, std::memory_order_release);
+    vsync_.SetSourcePending(false);
+    KickFrameForModeChange();
+  }
   drmModeModeInfo driving{};
   {
     const std::lock_guard<std::mutex> lock(mode_mu_);
@@ -5913,9 +5927,7 @@ bool VulkanDrmBackend::OnOutputReconfigured() {
     scanout_height_mm_ = target.height_mm;
   }
   const ModeDivergence diverged = RequestModeChange(target.mode);
-  return diverged == ModeDivergence::kRefresh ||
-         (diverged == ModeDivergence::kExtent && primary_ != nullptr) ||
-         size_changed;
+  return diverged != ModeDivergence::kNone || size_changed;
 }
 
 VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
@@ -5941,20 +5953,6 @@ VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
     ihs::log::debug(
         "[VulkanDrmBackend] reconfigure: connector {} still {}x{}@{}ns",
         scanout_connector_id_, driving.hdisplay, driving.vdisplay, driving_ns);
-    return diverged;
-  }
-
-  if (diverged == ModeDivergence::kExtent && primary_ == nullptr) {
-    // Not adopted: the scanout ring and every backing store are sized to the
-    // extent, and rebuilding them with frames in flight is a larger change
-    // than re-timing the CRTC. Said once per divergence (#765). An additional
-    // output does adopt it (AdoptExtent).
-    ihs::log::warn(
-        "[VulkanDrmBackend] connector {} reports {}x{} at {} ns, we are "
-        "driving {}x{} at {} ns (extent changed); not adopted, still scanning "
-        "out the mode we have",
-        scanout_connector_id_, mode.hdisplay, mode.vdisplay, wanted_ns,
-        driving.hdisplay, driving.vdisplay, driving_ns);
     return diverged;
   }
 
@@ -6051,8 +6049,71 @@ void VulkanDrmBackend::ParkOutput(const std::string_view why) {
   unplugged_.store(true, std::memory_order_release);
 }
 
+void VulkanDrmBackend::HoldParkedFrame() {
+  // No flip follows a dropped frame. The first output's flips pace the engine,
+  // so without this it would draw frames for nobody as fast as it can; the
+  // stall detector still lets one through now and then, for the other views.
+  if (primary_ == nullptr) {
+    vsync_.SetSourcePending(true);
+  }
+}
+
+void VulkanDrmBackend::SetExtentRevertedHandler(std::function<void()> handler) {
+  const std::lock_guard<std::mutex> lock(mode_mu_);
+  extent_reverted_ = std::move(handler);
+}
+
+void VulkanDrmBackend::GiveUpExtent(const drmModeModeInfo& previous,
+                                    const std::string_view why) {
+  // Parked, an additional output costs only its own view. The first one paces
+  // the engine, so go back to the mode that worked; once.
+  if (primary_ != nullptr ||
+      reverting_extent_.exchange(true, std::memory_order_acq_rel)) {
+    ParkOutput(why);
+    return;
+  }
+  ihs::log::error("[VulkanDrmBackend] {}; going back to {}x{}", why,
+                  previous.hdisplay, previous.vdisplay);
+  auto revert = [this, previous]() {
+    std::function<void()> handler;
+    {
+      const std::lock_guard<std::mutex> lock(mode_mu_);
+      if (mode_change_pending_.load(std::memory_order_acquire)) {
+        // Another display since: its mode is the one to try.
+        reverting_extent_.store(false, std::memory_order_release);
+        return;
+      }
+      handler = extent_reverted_;
+    }
+    RequestModeChange(previous);
+    if (handler) {
+      handler();
+    }
+  };
+  if (auto* runner = platform_task_runner_.load(std::memory_order_acquire);
+      runner != nullptr && runner->GetStrandContext() != nullptr) {
+    runner->Post(std::move(revert));
+  } else {
+    revert();
+  }
+}
+
 void VulkanDrmBackend::AdoptExtent(const drmModeModeInfo& mode) {
   CompositorState& c = *compositor_;
+  const drmModeModeInfo previous = scanout_mode_;
+  // The buffers for the old mode are gone by the time this can fail, so the
+  // first output takes the new one as driven and is sent back from there.
+  const auto give_up = [&](const std::string_view why) {
+    if (primary_ == nullptr) {
+      const std::lock_guard<std::mutex> lock(mode_mu_);
+      scanout_mode_ = mode;
+      if (pending_mode_.hdisplay == mode.hdisplay &&
+          pending_mode_.vdisplay == mode.vdisplay) {
+        mode_change_pending_.store(false, std::memory_order_release);
+      }
+    }
+    GiveUpExtent(previous, why);
+  };
   // The frame KMS is still flipping to is one of the buffers below.
   for (int spin_ms = 0;
        spin_ms < 100 && c.flip_pending.load(std::memory_order_acquire);
@@ -6111,13 +6172,13 @@ void VulkanDrmBackend::AdoptExtent(const drmModeModeInfo& mode) {
                              static_cast<int32_t>(c.crtc_width),
                              static_cast<int32_t>(c.crtc_height)};
     if (std::string err; !CreateTurnTargets(c, err)) {
-      ParkOutput(err);
+      give_up(err);
       return;
     }
   }
   // Binds the scene to it, and takes a refresh latched since as well.
   if (!ApplyPendingModeChange(/*extent_ready=*/true)) {
-    ParkOutput("the scene cannot be bound to the new mode");
+    give_up("the scene cannot be bound to the new mode");
   }
 }
 
@@ -6207,6 +6268,7 @@ void VulkanDrmBackend::SettleModeChange(const bool committed,
   CompositorState& c = *compositor_;
   if (committed) {
     mode_unconfirmed_ = false;
+    reverting_extent_.store(false, std::memory_order_release);
     ihs::log::info(
         "[VulkanDrmBackend] mode changed to {}x{}, refresh period now {} ns",
         scanout_mode_.hdisplay, scanout_mode_.vdisplay,
@@ -6218,9 +6280,9 @@ void VulkanDrmBackend::SettleModeChange(const bool committed,
   }
   if (ExtentUnconfirmed()) {
     // Another resolution: the buffers for the old one are gone and the view is
-    // laid out at the new one, so there is nothing to go back to.
+    // laid out at the new one, so going back is another change of both.
     mode_unconfirmed_ = false;
-    ParkOutput("the display refused the new resolution");
+    GiveUpExtent(mode_before_change_, "the display refused the new resolution");
     return;
   }
   // The display refused the timing. A failed atomic commit changes nothing,

@@ -222,10 +222,13 @@ class VulkanDrmVkms : public ::testing::Test {
   // buffer reaches a real commit. Sized to the backend's render extent, which
   // a 90/270 rotation swaps against the mode.
   bool PresentOneFrame() {
+    return PresentOneFrameAt(backend_->width(), backend_->height());
+  }
+
+  bool PresentOneFrameAt(const uint32_t w, const uint32_t h) {
     FlutterBackingStoreConfig cfg{};
     cfg.struct_size = sizeof(FlutterBackingStoreConfig);
-    cfg.size = FlutterSize{static_cast<double>(backend_->width()),
-                           static_cast<double>(backend_->height())};
+    cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
     FlutterBackingStore bs{};
     if (!backend_->CreateBackingStoreForTest(&cfg, &bs)) {
       return false;
@@ -910,25 +913,103 @@ TEST_F(VulkanDrmVkmsModeChange, TheLastModeAskedForIsTheOneApplied) {
   EXPECT_TRUE(PresentOneFrame());
 }
 
-// An extent change is reported and nothing else: no latch, no new period, and
-// the next present is an ordinary one at the old extent.
-TEST_F(VulkanDrmVkmsModeChange, AnExtentChangeIsNotAdopted) {
+// Another resolution: the view is resized at once, frames still drawn at the
+// old size are dropped, and the first one at the new size brings the mode in.
+TEST_F(VulkanDrmVkmsModeChange, ANewExtentIsAdoptedWithTheFirstFrameAtIt) {
+  ASSERT_TRUE(PresentOneFrame());
   ASSERT_TRUE(PresentOneFrame());
   const drmModeModeInfo before = backend_->ScanoutModeForTest();
-  const uint32_t before_ns = backend_->RefreshPeriodNs();
   const auto other = AModeOfADifferentExtent(before);
   if (!other.has_value()) {
     GTEST_SKIP() << "this connector offers one extent";
   }
-  EXPECT_EQ(backend_->RequestModeChange(*other),
+  for (const drmModeModeInfo& want : {*other, before, *other}) {
+    const drmModeModeInfo from = backend_->ScanoutModeForTest();
+    ASSERT_EQ(backend_->RequestModeChange(want),
+              VulkanDrmBackend::ModeDivergence::kExtent);
+    EXPECT_EQ(backend_->width(), want.hdisplay);
+    EXPECT_EQ(backend_->height(), want.vdisplay);
+    const auto size = backend_->PhysicalSize();
+    ASSERT_TRUE(size.has_value());
+    EXPECT_EQ(size->width_px, want.hdisplay);
+    EXPECT_EQ(size->height_px, want.vdisplay);
+
+    const uint64_t presented = backend_->PresentedFramesForTest();
+    EXPECT_TRUE(PresentOneFrameAt(from.hdisplay, from.vdisplay))
+        << "a dropped frame is not an error";
+    EXPECT_EQ(backend_->PresentedFramesForTest(), presented);
+    EXPECT_TRUE(backend_->ModeChangePendingForTest());
+
+    for (int i = 0; i < 4; ++i) {
+      ASSERT_TRUE(PresentOneFrameAt(want.hdisplay, want.vdisplay)) << i;
+    }
+    EXPECT_EQ(backend_->PresentedFramesForTest(), presented + 4);
+    const auto kernel = KernelMode();
+    ASSERT_TRUE(kernel.has_value());
+    EXPECT_EQ(kernel->hdisplay, want.hdisplay);
+    EXPECT_EQ(kernel->vdisplay, want.vdisplay);
+  }
+}
+
+// The same where the engine draws into the root surface.
+TEST_F(VulkanDrmVkmsModeChange, ANewExtentIsAdoptedOnTheRootSurfacePath) {
+  const auto present_root = [](const uint32_t w, const uint32_t h) {
+    FlutterFrameInfo info{};
+    info.struct_size = sizeof(FlutterFrameInfo);
+    info.size = FlutterUIntSize{w, h};
+    const FlutterVulkanImage image =
+        VulkanDrmBackend::GetNextImageForTest(&info);
+    return image.image != 0 && VulkanDrmBackend::PresentImageForTest(&image);
+  };
+  const drmModeModeInfo before = backend_->ScanoutModeForTest();
+  ASSERT_TRUE(present_root(before.hdisplay, before.vdisplay));
+  const auto other = AModeOfADifferentExtent(before);
+  if (!other.has_value()) {
+    GTEST_SKIP() << "this connector offers one extent";
+  }
+  ASSERT_EQ(backend_->RequestModeChange(*other),
             VulkanDrmBackend::ModeDivergence::kExtent);
-  EXPECT_FALSE(backend_->ModeChangePendingForTest());
-  EXPECT_EQ(backend_->RefreshPeriodNs(), before_ns);
-  EXPECT_TRUE(PresentOneFrame());
+  EXPECT_TRUE(present_root(before.hdisplay, before.vdisplay));
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(present_root(other->hdisplay, other->vdisplay)) << i;
+  }
+  const auto kernel = KernelMode();
+  ASSERT_TRUE(kernel.has_value());
+  EXPECT_EQ(kernel->hdisplay, other->hdisplay);
+  EXPECT_EQ(kernel->vdisplay, other->vdisplay);
+}
+
+// One the display refuses: back to the resolution it had, and the view is told.
+TEST_F(VulkanDrmVkmsModeChange, ARefusedExtentGoesBackToTheOldOne) {
+  if (!card_.is_vkms) {
+    GTEST_SKIP() << "no made-up timings on a real card";
+  }
+  ASSERT_TRUE(PresentOneFrame());
+  const drmModeModeInfo before = backend_->ScanoutModeForTest();
+  int told = 0;
+  backend_->SetExtentRevertedHandler([&told] { ++told; });
+  drmModeModeInfo bad = before;
+  bad.hdisplay = static_cast<uint16_t>(before.hdisplay / 2);
+  bad.vdisplay = static_cast<uint16_t>(before.vdisplay / 2);
+  bad.htotal = 1;
+  ASSERT_EQ(backend_->RequestModeChange(bad),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  EXPECT_FALSE(PresentOneFrameAt(bad.hdisplay, bad.vdisplay));
+  EXPECT_EQ(told, 1);
+  EXPECT_EQ(backend_->width(), before.hdisplay);
+  EXPECT_EQ(backend_->height(), before.vdisplay);
+
+  const uint64_t presented = backend_->PresentedFramesForTest();
+  EXPECT_TRUE(PresentOneFrameAt(bad.hdisplay, bad.vdisplay)) << "dropped";
+  EXPECT_EQ(backend_->PresentedFramesForTest(), presented);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(PresentOneFrame()) << i;
+  }
+  EXPECT_EQ(backend_->PresentedFramesForTest(), presented + 3);
+  EXPECT_EQ(told, 1);
   const auto kernel = KernelMode();
   ASSERT_TRUE(kernel.has_value());
   EXPECT_EQ(kernel->hdisplay, before.hdisplay);
-  EXPECT_EQ(kernel->vdisplay, before.vdisplay);
 }
 
 // A timing the display refuses must not be the end of the picture: the

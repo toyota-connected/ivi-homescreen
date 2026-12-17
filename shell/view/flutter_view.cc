@@ -1229,22 +1229,12 @@ bool FlutterView::Initialize() {
   // to be re-sent -- the display metadata alone only tells Flutter the size, it
   // does not resize the view (#765).
   if (auto* drm_backend = dynamic_cast<DrmBackend*>(m_backend.get())) {
-    drm_backend->SetExtentAdoptedHandler([this]() {
-      // The adopted mode is the one the ratio has to go with. Resolved again
-      // here so it holds whatever PhysicalSize() said when the change was
-      // queued; SetWindowSize sends it with the new extent.
-      if (const std::optional<double> ratio = ReResolvePixelRatio()) {
-        m_flutter_engine->SetInitialPixelRatio(*ratio);
-      }
-      const homescreen::ViewExtent extent = ResolveViewExtent();
-      const auto result =
-          m_flutter_engine->SetWindowSize(static_cast<size_t>(extent.height),
-                                          static_cast<size_t>(extent.width));
-      ihs::log::info(
-          "[FlutterView] extent adopted: SendWindowMetrics {}x{} result={}",
-          extent.width, extent.height, static_cast<int>(result));
-      UpdateDisplayMetadata();
-    });
+    drm_backend->SetExtentAdoptedHandler([this]() { ResizeToOutput(); });
+  }
+#endif
+#if BUILD_BACKEND_DRM_KMS_VULKAN
+  if (auto* vk = dynamic_cast<VulkanDrmBackend*>(m_backend.get())) {
+    vk->SetExtentRevertedHandler([this]() { ResizeToOutput(); });
   }
 #endif
 
@@ -1423,6 +1413,24 @@ std::optional<double> FlutterView::ReResolvePixelRatio() {
   return after;
 }
 
+void FlutterView::ResizeToOutput() {
+  // Resolved again here so it holds whatever PhysicalSize() said when the
+  // change was queued; SetWindowSize sends it with the new extent.
+  if (const std::optional<double> ratio = ReResolvePixelRatio()) {
+    m_flutter_engine->SetInitialPixelRatio(*ratio);
+  }
+  const homescreen::ViewExtent extent = ResolveViewExtent();
+  const auto result = m_flutter_engine->SetWindowSize(
+      static_cast<size_t>(extent.height), static_cast<size_t>(extent.width));
+  ihs::log::info(
+      "[FlutterView] output resized: SendWindowMetrics {}x{} "
+      "result={}",
+      extent.width, extent.height, static_cast<int>(result));
+  m_display->OnViewOutputChanged(m_state->engine_state->view_controller, 0,
+                                 std::make_pair(extent.width, extent.height));
+  UpdateDisplayMetadata();
+}
+
 bool FlutterView::OnOutputReconfigured() {
   if (m_backend == nullptr || !m_backend->OnOutputReconfigured()) {
     return false;
@@ -1430,8 +1438,16 @@ bool FlutterView::OnOutputReconfigured() {
   // The output may now be a different panel, so a ratio taken from its
   // density has to be taken again. Added views are not this output; they
   // follow their own connectors (OnAdditionalOutputChanged).
-  const std::optional<double> ratio = ReResolvePixelRatio();
   const bool running = m_flutter_engine && m_flutter_engine->IsRunning();
+#if BUILD_BACKEND_DRM_KMS_VULKAN
+  // The backend brings a new extent in with the first frame drawn at it, so
+  // the view is resized now; it sends the display metadata too.
+  if (running && dynamic_cast<VulkanDrmBackend*>(m_backend.get()) != nullptr) {
+    ResizeToOutput();
+    return false;
+  }
+#endif
+  const std::optional<double> ratio = ReResolvePixelRatio();
 #if BUILD_BACKEND_DRM_KMS_EGL
   // An extent change still to be adopted brings its own window metrics and
   // display metadata (the extent-adopted handler): only record the ratio for

@@ -308,14 +308,21 @@ class VulkanDrmBackend final : public Backend {
       return std::nullopt;
     }
     const std::lock_guard<std::mutex> lock(mode_mu_);
-    return PhysicalOutputSize{scanout_mode_.hdisplay, scanout_mode_.vdisplay,
-                              scanout_width_mm_, scanout_height_mm_};
+    // The size is read with the mode latched, if there is one.
+    const drmModeModeInfo& mode =
+        mode_change_pending_.load(std::memory_order_acquire) ? pending_mode_
+                                                             : scanout_mode_;
+    return PhysicalOutputSize{mode.hdisplay, mode.vdisplay, scanout_width_mm_,
+                              scanout_height_mm_};
   }
 
-  // |Backend| Re-resolve the connector's mode and adopt it if only the timing
-  // moved (RequestModeChange). Returns true when it did, so the app re-reports
-  // the display to the engine; an extent change is reported and not adopted.
+  // |Backend| Re-resolve the connector's mode and latch it (RequestModeChange).
+  // Returns true when it or the physical size moved, so the app re-reports the
+  // display to the engine; width() and height() are the new extent by then.
   bool OnOutputReconfigured() override;
+  // Called on the platform strand when the display refused a resolution and
+  // the first output goes back to the last one, so the view follows.
+  void SetExtentRevertedHandler(std::function<void()> handler);
 
   // Drive @p connector_name as view @p view_id as well (#968): its own CRTC,
   // scene and scanout buffers, drawn by this backend's Vulkan device, as
@@ -345,7 +352,7 @@ class VulkanDrmBackend final : public Backend {
 
   // |Backend| An additional output's connector was reconfigured. A refresh
   // change is adopted at its next present, as the primary's is; an extent
-  // change is reported and not adopted.
+  // change with the first frame drawn at it.
   std::optional<ViewOutputSpec> OnAdditionalOutputReconfigured(
       std::string_view connector_name,
       std::string_view device) override;
@@ -376,8 +383,9 @@ class VulkanDrmBackend final : public Backend {
   // here on, because the caller re-reports the display to the engine as soon
   // as this returns; pacing switches with the modeset.
   //
-  // An extent change is not adopted: it means rebuilding the scanout ring and
-  // every backing store with frames in flight. kNone is a mode already driven.
+  // An extent change is latched as well, and width() and height() follow at
+  // once: the caller resizes the view, and the first frame drawn at the new
+  // size replaces the buffers. kNone is a mode already driven.
   ModeDivergence RequestModeChange(const drmModeModeInfo& mode);
 
   // Whether a frame has a platform view in it, the only kind the repaint
@@ -656,9 +664,9 @@ class VulkanDrmBackend final : public Backend {
   // Scanout mode selector ("<W>x<H>[@<R>]"); empty = connector preferred mode.
   std::string mode_spec_;
   // The mode being driven: what SetupCompositor selected, then whatever was
-  // adopted since (#765): a refresh-only change, or any on an additional
-  // output. Read on the platform thread to classify a reconfigure and written
-  // by the raster thread when it applies one, so both go through mode_mu_.
+  // adopted since (#765). Read on the platform thread to classify a reconfigure
+  // and written by the raster thread when it applies one, so both go through
+  // mode_mu_.
   drmModeModeInfo scanout_mode_{};
   uint32_t scanout_fourcc_{0};
   uint32_t scanout_connector_id_{0};
@@ -683,8 +691,7 @@ class VulkanDrmBackend final : public Backend {
   // @p extent_ready: the buffers are already the latched mode's size. Without
   // it, a change of resolution stays latched.
   bool ApplyPendingModeChange(bool extent_ready = false);
-  // The latched mode, when its resolution is not the one being driven. Only an
-  // additional output latches such a mode.
+  // The latched mode, when its resolution is not the one being driven.
   [[nodiscard]] std::optional<drmModeModeInfo> PendingExtentMode() const;
   // A new resolution is bound and no commit has shown it yet. Raster thread.
   [[nodiscard]] bool ExtentUnconfirmed() const;
@@ -697,6 +704,16 @@ class VulkanDrmBackend final : public Backend {
   // Drop this output's frames, as for an unplugged one, until its connector
   // next changes.
   void ParkOutput(std::string_view why);
+  // A frame of a parked output was dropped. Raster thread.
+  void HoldParkedFrame();
+  // The new resolution cannot be shown: send the first output back to
+  // @p previous, park an additional one. Raster thread.
+  void GiveUpExtent(const drmModeModeInfo& previous, std::string_view why);
+  // From GiveUpExtent until a commit shows the mode gone back to, so that one
+  // failing as well parks the output.
+  std::atomic<bool> reverting_extent_{false};
+  // Under mode_mu_.
+  std::function<void()> extent_reverted_;
   // Rebind the scene to @p mode and move the pacing to it. Raster thread.
   bool BindMode(const drmModeModeInfo& mode);
   // After the commit that followed a BindMode: confirm the change, or bind
