@@ -1016,6 +1016,10 @@ class DrmBackend : public Backend, public IFlipSink {
   // Give @p output, just added, a cursor.
   void CreateCursorFor(ExtraOutput& output, const DrmOutputContext& out) const;
   [[nodiscard]] static ViewOutputSpec SpecFor(const ExtraOutput& o);
+  // The physical size of the display now on @p output's connector. True when
+  // it is another one.
+  static bool TakePhysicalSize(ExtraOutput& output,
+                               const drmModeConnector& connector);
   // The additional output on @p connector_name of @p device (empty: this
   // backend's card), or null.
   [[nodiscard]] ExtraOutput* FindAdditionalOutput(

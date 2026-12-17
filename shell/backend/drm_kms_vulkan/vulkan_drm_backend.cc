@@ -35,6 +35,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -838,6 +839,7 @@ struct VulkanDrmBackend::CompositorState {
     scene.reset();
     ring_owner.reset();
     slots.clear();
+    retired.clear();
     // The turn targets' framebuffers went with the ring above.
     turn_targets.clear();
     if (barrier_fence != VK_NULL_HANDLE) {
@@ -953,6 +955,9 @@ struct VulkanDrmBackend::CompositorState {
   };
   std::vector<Slot> slots;
   std::unordered_map<const void*, size_t> key_to_slot;
+  // Stores of an extent this output no longer has that the engine had not
+  // collected when it changed: freed by their collect. Raster thread only.
+  std::vector<std::unique_ptr<drm_kms_vulkan::VulkanBackingStore>> retired;
   // Single-layer path: the engine cycles slots and one persistent layer
   // presents whichever is ready. Unused when every layer gets its own plane.
   std::unique_ptr<VkScanoutRing>
@@ -1513,33 +1518,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     }
   }
 
-  // The panel-sized buffers the GPU turns each frame into, made the way the
-  // probe above settled and imported as the ring the scene scans out.
-  if (state->turn) {
-    state->ring_owner = std::make_unique<VkScanoutRing>();
-    state->ring = state->ring_owner.get();
-    for (size_t i = 0; i < CompositorState::kTurnTargets; ++i) {
-      std::string turn_err;
-      auto store =
-          state->contiguous
-              ? drm_kms_vulkan::VulkanBackingStore::CreateImported(
-                    physical_device_, device_, state->crtc_width,
-                    state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM, state->fourcc,
-                    *state->contiguous, turn_err, has_drm_modifiers_)
-              : drm_kms_vulkan::VulkanBackingStore::Create(
-                    physical_device_, device_, state->crtc_width,
-                    state->crtc_height, VK_FORMAT_B8G8R8A8_UNORM, state->fourcc,
-                    state->scanout_modifiers, turn_err);
-      if (!store) {
-        err = "turned scanout buffer allocation failed: " + turn_err;
-        return false;
-      }
-      if (!state->ring->AddSlot(state->device, *store, state->fourcc)) {
-        err = "turned scanout buffer framebuffer import failed";
-        return false;
-      }
-      state->turn_targets.push_back(std::move(store));
-    }
+  if (state->turn && !CreateTurnTargets(*state, err)) {
+    return false;
   }
 
   // Command pool + fence for the per-frame scanout hand-off barriers.
@@ -1758,6 +1738,36 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   return true;
 }
 
+// The panel-sized buffers the GPU turns each frame into, made the way the
+// setup probe settled and imported as the ring the scene scans out.
+bool VulkanDrmBackend::CreateTurnTargets(CompositorState& c,
+                                         std::string& err) const {
+  c.ring_owner = std::make_unique<VkScanoutRing>();
+  c.ring = c.ring_owner.get();
+  for (size_t i = 0; i < CompositorState::kTurnTargets; ++i) {
+    std::string turn_err;
+    auto store = c.contiguous
+                     ? drm_kms_vulkan::VulkanBackingStore::CreateImported(
+                           physical_device_, device_, c.crtc_width,
+                           c.crtc_height, VK_FORMAT_B8G8R8A8_UNORM, c.fourcc,
+                           *c.contiguous, turn_err, has_drm_modifiers_)
+                     : drm_kms_vulkan::VulkanBackingStore::Create(
+                           physical_device_, device_, c.crtc_width,
+                           c.crtc_height, VK_FORMAT_B8G8R8A8_UNORM, c.fourcc,
+                           c.scanout_modifiers, turn_err);
+    if (!store) {
+      err = "turned scanout buffer allocation failed: " + turn_err;
+      return false;
+    }
+    if (!c.ring->AddSlot(c.device, *store, c.fourcc)) {
+      err = "turned scanout buffer framebuffer import failed";
+      return false;
+    }
+    c.turn_targets.push_back(std::move(store));
+  }
+  return true;
+}
+
 void VulkanDrmBackend::CreateCursor(
     [[maybe_unused]] const uint32_t connector_id,
     [[maybe_unused]] const drmModeModeInfo& mode) {
@@ -1908,12 +1918,18 @@ VulkanDrmBackend* VulkanDrmBackend::OutputForViewForTest(
 
 VulkanDrmBackend* VulkanDrmBackend::OwnerOfStore(
     const FlutterBackingStore* store) {
-  if (compositor_ && compositor_->key_to_slot.count(store->user_data) != 0) {
+  const auto owns = [store](const CompositorState* c) {
+    return c != nullptr && (c->key_to_slot.count(store->user_data) != 0 ||
+                            std::any_of(c->retired.begin(), c->retired.end(),
+                                        [store](const auto& r) {
+                                          return r.get() == store->user_data;
+                                        }));
+  };
+  if (owns(compositor_.get())) {
     return this;
   }
   for (auto& o : extra_outputs_) {
-    if (o->compositor_ &&
-        o->compositor_->key_to_slot.count(store->user_data) != 0) {
+    if (owns(o->compositor_.get())) {
       return o.get();
     }
   }
@@ -1965,6 +1981,11 @@ bool VulkanDrmBackend::CreateBackingStoreImpl(
 
 int VulkanDrmBackend::AcquireScanoutSlot(const uint32_t w, const uint32_t h) {
   CompositorState& c = *compositor_;
+  // The first frame drawn at a resolution just latched brings it in.
+  if (const auto mode = PendingExtentMode();
+      mode && std::make_pair(w, h) == RenderExtent(*mode)) {
+    AdoptExtent(*mode);
+  }
   // Reuse a ring slot that the engine has released and the scanout engine is no
   // longer scanning or about to scan; otherwise grow the ring.
   int slot = -1;
@@ -2092,6 +2113,15 @@ bool VulkanDrmBackend::CollectBackingStoreImpl(
   if (const auto it = compositor_->key_to_slot.find(store->user_data);
       it != compositor_->key_to_slot.end()) {
     compositor_->slots[it->second].engine_owned = false;
+  } else if (auto& retired = compositor_->retired; !retired.empty()) {
+    const auto old = std::find_if(
+        retired.begin(), retired.end(),
+        [store](const auto& r) { return r.get() == store->user_data; });
+    if (old != retired.end()) {
+      ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_,
+                                                   d().vkDeviceWaitIdle);
+      retired.erase(old);
+    }
   }
   return true;
 }
@@ -4300,6 +4330,11 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   if (unplugged_.load(std::memory_order_acquire)) {
     return true;
   }
+  // Another resolution is latched and this frame was drawn before the engine
+  // heard of it. The next one brings it in (AcquireScanoutSlot).
+  if (PendingExtentMode()) {
+    return true;
+  }
   // Lease revoked: the leased KMS objects are gone from this fd's view, so
   // every atomic commit naming them fails -- and a failed commit produces no
   // PAGE_FLIP_EVENT, so the flip path would churn rather than settle. Park the
@@ -4565,7 +4600,10 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   c.commit_target_ns.store(0, std::memory_order_release);
   auto report = c.scene->commit(flags, this);
   if (!report) {
-    SettleModeChange(false, IsMasterRevoked(report.error()));
+    // A new resolution is not given up on yet: the blend path tries it next.
+    if (!ExtentUnconfirmed()) {
+      SettleModeChange(false, IsMasterRevoked(report.error()));
+    }
     // Same EACCES reasoning as the ring path below.
     if (IsMasterRevoked(report.error())) {
       if (!session_paused_.load(std::memory_order_acquire)) {
@@ -5761,9 +5799,10 @@ VulkanDrmBackend::OnAdditionalOutputReturned(
     // Whatever the CRTC was left doing, the next commit re-establishes it, as
     // after a session resume; then the gate opens.
     o->ResumeOutput(fd, /*after_unplug=*/true);
-    o->unplugged_.store(false, std::memory_order_release);
-    // The mode it comes back at, picked as a reconfigure picks it.
+    // The mode it comes back at, picked as a reconfigure picks it. Before the
+    // gate opens: another monitor need not have the old one.
     o->OnOutputReconfigured();
+    o->unplugged_.store(false, std::memory_order_release);
     return o->SpecForView();
   }
   return std::nullopt;
@@ -5852,13 +5891,11 @@ bool VulkanDrmBackend::OnOutputReconfigured() {
 
   drm_kms_vulkan::ScanoutTarget target{};
   std::string err;
-  const bool discovered = injected_fd_ >= 0
-                              ? drm_kms_vulkan::DiscoverScanoutTarget(
-                                    injected_fd_, scanout_fourcc_, mode_spec_,
-                                    scanout_connector_id_, target, err)
-                              : drm_kms_vulkan::DiscoverScanoutTarget(
-                                    drm_device_, scanout_fourcc_, mode_spec_,
-                                    connector_name_, target, err);
+  // On the fd that drives the display: the kernel probes a connector's modes
+  // again only for the master, and any other fd can read the last monitor's.
+  const bool discovered = drm_kms_vulkan::DiscoverScanoutTarget(
+      compositor_->device.fd(), scanout_fourcc_, mode_spec_,
+      scanout_connector_id_, target, err);
   if (!discovered) {
     ihs::log::warn(
         "[VulkanDrmBackend] reconfigure: cannot re-resolve connector {}: {}; "
@@ -5875,7 +5912,9 @@ bool VulkanDrmBackend::OnOutputReconfigured() {
     scanout_width_mm_ = target.width_mm;
     scanout_height_mm_ = target.height_mm;
   }
-  return RequestModeChange(target.mode) == ModeDivergence::kRefresh ||
+  const ModeDivergence diverged = RequestModeChange(target.mode);
+  return diverged == ModeDivergence::kRefresh ||
+         (diverged == ModeDivergence::kExtent && primary_ != nullptr) ||
          size_changed;
 }
 
@@ -5905,10 +5944,11 @@ VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
     return diverged;
   }
 
-  if (diverged == ModeDivergence::kExtent) {
+  if (diverged == ModeDivergence::kExtent && primary_ == nullptr) {
     // Not adopted: the scanout ring and every backing store are sized to the
     // extent, and rebuilding them with frames in flight is a larger change
-    // than re-timing the CRTC. Said once per divergence (#765).
+    // than re-timing the CRTC. Said once per divergence (#765). An additional
+    // output does adopt it (AdoptExtent).
     ihs::log::warn(
         "[VulkanDrmBackend] connector {} reports {}x{} at {} ns, we are "
         "driving {}x{} at {} ns (extent changed); not adopted, still scanning "
@@ -5918,13 +5958,22 @@ VulkanDrmBackend::ModeDivergence VulkanDrmBackend::RequestModeChange(
     return diverged;
   }
 
-  // Refresh only. Latch it for the raster thread, which is the one thread
-  // that touches the scene, and get a frame out so it has a commit to apply
-  // it on.
-  ihs::log::info(
-      "[VulkanDrmBackend] {}x{} timing changed, {} ns -> {} ns; re-modesetting "
-      "on the next present",
-      mode.hdisplay, mode.vdisplay, driving_ns, wanted_ns);
+  // Latch it for the raster thread, which is the one thread that touches the
+  // scene, and get a frame out so it has a commit to apply it on.
+  if (diverged == ModeDivergence::kExtent) {
+    ihs::log::info(
+        "[VulkanDrmBackend] output '{}' (view {}) {}x{} at {} ns -> {}x{} at "
+        "{} ns; adopting it with the first frame drawn at that size",
+        scanout_connector_name_, view_id_, driving.hdisplay, driving.vdisplay,
+        driving_ns, mode.hdisplay, mode.vdisplay, wanted_ns);
+    // What the view is laid out at, for the caller to pass on.
+    std::tie(width_, height_) = RenderExtent(mode);
+  } else {
+    ihs::log::info(
+        "[VulkanDrmBackend] {}x{} timing changed, {} ns -> {} ns; "
+        "re-modesetting on the next present",
+        mode.hdisplay, mode.vdisplay, driving_ns, wanted_ns);
+  }
   {
     const std::lock_guard<std::mutex> lock(mode_mu_);
     pending_mode_ = mode;
@@ -5968,9 +6017,117 @@ FlutterEngineResult VulkanDrmBackend::ScheduleFrameOnPlatform(
   return kSuccess;
 }
 
-bool VulkanDrmBackend::ApplyPendingModeChange() {
+std::pair<uint32_t, uint32_t> VulkanDrmBackend::RenderExtent(
+    const drmModeModeInfo& mode) const {
+  if (rotation_ == 90 || rotation_ == 270) {
+    return {mode.vdisplay, mode.hdisplay};
+  }
+  return {mode.hdisplay, mode.vdisplay};
+}
+
+std::optional<drmModeModeInfo> VulkanDrmBackend::PendingExtentMode() const {
+  if (!mode_change_pending_.load(std::memory_order_acquire)) {
+    return std::nullopt;
+  }
+  const std::lock_guard<std::mutex> lock(mode_mu_);
+  if (pending_mode_.hdisplay == scanout_mode_.hdisplay &&
+      pending_mode_.vdisplay == scanout_mode_.vdisplay) {
+    return std::nullopt;
+  }
+  return pending_mode_;
+}
+
+bool VulkanDrmBackend::ExtentUnconfirmed() const {
+  return mode_unconfirmed_ &&
+         (mode_before_change_.hdisplay != scanout_mode_.hdisplay ||
+          mode_before_change_.vdisplay != scanout_mode_.vdisplay);
+}
+
+void VulkanDrmBackend::ParkOutput(const std::string_view why) {
+  ihs::log::error(
+      "[VulkanDrmBackend] output '{}' (view {}): {}; dropping its frames "
+      "until its connector changes",
+      scanout_connector_name_, view_id_, why);
+  unplugged_.store(true, std::memory_order_release);
+}
+
+void VulkanDrmBackend::AdoptExtent(const drmModeModeInfo& mode) {
+  CompositorState& c = *compositor_;
+  // The frame KMS is still flipping to is one of the buffers below.
+  for (int spin_ms = 0;
+       spin_ms < 100 && c.flip_pending.load(std::memory_order_acquire);
+       ++spin_ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_, d().vkDeviceWaitIdle);
+
+  // Framebuffers go with the layers, then the images behind them. The output
+  // is dark from here to the modeset that follows, as it is in any modeset.
+#if BUILD_COMPOSITOR
+  DropPlaneLayers(c);
+  plane_backoff_.Accepted();  // what was turned down was the old size
+  // Cached per image view, and a new view can take a freed one's handle.
+  if (layer_compositor_) {
+    layer_compositor_->ClearFramebuffers();
+  }
+  if (hud_cursor_compositor_) {
+    hud_cursor_compositor_->ClearFramebuffers();
+  }
+#endif
+#if BUILD_HUD
+  if (hud_) {
+    hud_->DropFramebuffers();
+  }
+#endif
+  if (c.layer) {
+    c.scene->remove_layer(*c.layer);
+    c.layer.reset();
+  }
+  c.ring = nullptr;
+  c.ring_owner.reset();
+  c.turn_targets.clear();
+  for (auto& [store, engine_owned, scene_source] : c.slots) {
+    scene_source.reset();
+    if (engine_owned) {
+      c.retired.push_back(std::move(store));
+    }
+  }
+  c.slots.clear();
+  c.key_to_slot.clear();
+  c.scanning_slot = -1;
+  c.pending_slot = -1;
+  c.turn_scanning = -1;
+  c.turn_pending = -1;
+  c.turn_target = 0;
+  c.plane_scanning_slots.clear();
+  c.plane_pending_slots.clear();
+
+  c.crtc_width = mode.hdisplay;
+  c.crtc_height = mode.vdisplay;
+  std::tie(c.width, c.height) = RenderExtent(mode);
+  if (c.turn) {
+    c.turn = DisplayRotation{rotation_, static_cast<int32_t>(c.width),
+                             static_cast<int32_t>(c.height),
+                             static_cast<int32_t>(c.crtc_width),
+                             static_cast<int32_t>(c.crtc_height)};
+    if (std::string err; !CreateTurnTargets(c, err)) {
+      ParkOutput(err);
+      return;
+    }
+  }
+  // Binds the scene to it, and takes a refresh latched since as well.
+  if (!ApplyPendingModeChange(/*extent_ready=*/true)) {
+    ParkOutput("the scene cannot be bound to the new mode");
+  }
+}
+
+bool VulkanDrmBackend::ApplyPendingModeChange(const bool extent_ready) {
   drmModeModeInfo mode{};
   drmModeModeInfo driving{};
+  // Latched since this present began; the buffers are still the old size.
+  if (!extent_ready && PendingExtentMode()) {
+    return true;
+  }
   {
     const std::lock_guard<std::mutex> lock(mode_mu_);
     if (!mode_change_pending_.exchange(false, std::memory_order_acq_rel)) {
@@ -6058,6 +6215,13 @@ void VulkanDrmBackend::SettleModeChange(const bool committed,
   }
   if (master_revoked) {
     return;  // says nothing about the mode; resume modesets with it again
+  }
+  if (ExtentUnconfirmed()) {
+    // Another resolution: the buffers for the old one are gone and the view is
+    // laid out at the new one, so there is nothing to go back to.
+    mode_unconfirmed_ = false;
+    ParkOutput("the display refused the new resolution");
+    return;
   }
   // The display refused the timing. A failed atomic commit changes nothing,
   // so the CRTC is still on the old one: bind the scene back to it, or every

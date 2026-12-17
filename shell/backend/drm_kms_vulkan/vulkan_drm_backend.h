@@ -655,10 +655,10 @@ class VulkanDrmBackend final : public Backend {
 
   // Scanout mode selector ("<W>x<H>[@<R>]"); empty = connector preferred mode.
   std::string mode_spec_;
-  // The mode being driven: what SetupCompositor selected, then whatever a
-  // refresh-only change adopted since (#765). Read on the platform thread to
-  // classify a reconfigure and written by the raster thread when it applies
-  // one, so both go through mode_mu_.
+  // The mode being driven: what SetupCompositor selected, then whatever was
+  // adopted since (#765): a refresh-only change, or any on an additional
+  // output. Read on the platform thread to classify a reconfigure and written
+  // by the raster thread when it applies one, so both go through mode_mu_.
   drmModeModeInfo scanout_mode_{};
   uint32_t scanout_fourcc_{0};
   uint32_t scanout_connector_id_{0};
@@ -670,7 +670,8 @@ class VulkanDrmBackend final : public Backend {
   uint32_t scanout_width_mm_{0};
   uint32_t scanout_height_mm_{0};
   uint32_t scanout_crtc_id_{0};
-  // A refresh-only change waiting for the raster thread's next commit.
+  // A change waiting for the raster thread: a refresh-only one for its next
+  // commit, another resolution for the first frame drawn at it.
   // mode_change_pending_ is the cheap per-commit check; the mode itself is
   // under mode_mu_.
   mutable std::mutex mode_mu_;
@@ -679,7 +680,23 @@ class VulkanDrmBackend final : public Backend {
   // Raster thread, at the start of a commit with no flip in flight: rebind the
   // scene to the latched mode and make this commit the modeset. Returns false
   // only when the rebind failed.
-  bool ApplyPendingModeChange();
+  // @p extent_ready: the buffers are already the latched mode's size. Without
+  // it, a change of resolution stays latched.
+  bool ApplyPendingModeChange(bool extent_ready = false);
+  // The latched mode, when its resolution is not the one being driven. Only an
+  // additional output latches such a mode.
+  [[nodiscard]] std::optional<drmModeModeInfo> PendingExtentMode() const;
+  // A new resolution is bound and no commit has shown it yet. Raster thread.
+  [[nodiscard]] bool ExtentUnconfirmed() const;
+  // What a view is laid out at on @p mode: turned by the rotation.
+  [[nodiscard]] std::pair<uint32_t, uint32_t> RenderExtent(
+      const drmModeModeInfo& mode) const;
+  // Free every buffer sized to the old resolution and bind the scene to
+  // @p mode. Raster thread, before the first frame at the new size is drawn.
+  void AdoptExtent(const drmModeModeInfo& mode);
+  // Drop this output's frames, as for an unplugged one, until its connector
+  // next changes.
+  void ParkOutput(std::string_view why);
   // Rebind the scene to @p mode and move the pacing to it. Raster thread.
   bool BindMode(const drmModeModeInfo& mode);
   // After the commit that followed a BindMode: confirm the change, or bind
@@ -797,6 +814,9 @@ class VulkanDrmBackend final : public Backend {
   // the drm-cxx scene/device headers stay out of this header (it is included by
   // FlutterView and other GL-free translation units).
   struct CompositorState;
+  // Allocate the buffers the GPU turns frames into, when it does, and the ring
+  // the scene scans them out of.
+  bool CreateTurnTargets(CompositorState& c, std::string& err) const;
   std::unique_ptr<CompositorState> compositor_;
   // The renderer-config callbacks (get_next_image / present_image) receive the
   // engine state as user_data, not the backend, and there is no route from one

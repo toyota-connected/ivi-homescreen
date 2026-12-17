@@ -3273,6 +3273,188 @@ TEST_F(VulkanDrmVkmsDual, AGoneOutputIsNotPresentedToUntilItIsBack) {
   EXPECT_GT(second->PresentedFramesForTest(), parked);
 }
 
+// A monitor swapped for one of another resolution (#1035): the output takes the
+// new one with the first frame drawn at it. Run with the stores scanned out as
+// they are, turned a quarter on the GPU, and on a plane per layer.
+struct NewExtentCase {
+  const char* name;
+  int rotation;
+  const char* env;  // set to 1 for the case, or null
+  size_t stores;    // layers per frame
+};
+
+class VulkanDrmVkmsDualNewExtent
+    : public VulkanDrmVkmsDual,
+      public ::testing::WithParamInterface<NewExtentCase> {
+ protected:
+  void SetUp() override {
+    if (GetParam().env != nullptr) {
+      ::setenv(GetParam().env, "1", 1);
+    }
+    VulkanDrmVkmsDual::SetUp();
+    if (IsSkipped()) {
+      return;
+    }
+    if (!backend_->AddOutput(card_.connectors[1], 1, GetParam().rotation)) {
+      GTEST_SKIP() << "no output at rotation " << GetParam().rotation;
+    }
+    second_ = backend_->OutputForViewForTest(1);
+    ASSERT_NE(second_, nullptr);
+    first_ = second_->ScanoutModeForTest();
+  }
+  void TearDown() override {
+    VulkanDrmVkmsDual::TearDown();
+    if (GetParam().env != nullptr) {
+      ::unsetenv(GetParam().env);
+    }
+  }
+
+  [[nodiscard]] std::optional<drmModeModeInfo> OtherExtent() const {
+    std::optional<drmModeModeInfo> found;
+    drmModeConnector* conn = drmModeGetConnector(
+        backend_->DrmFdForTest(), second_->ScanoutConnectorForTest());
+    if (conn == nullptr) {
+      return found;
+    }
+    for (int m = 0; m < conn->count_modes && !found; ++m) {
+      if (conn->modes[m].hdisplay != first_.hdisplay &&
+          conn->modes[m].vdisplay != first_.vdisplay) {
+        found = conn->modes[m];
+      }
+    }
+    drmModeFreeConnector(conn);
+    return found;
+  }
+
+  // One frame of view 1 laid out for @p mode.
+  [[nodiscard]] bool PresentAt(const drmModeModeInfo& mode) const {
+    const bool swap = GetParam().rotation == 90 || GetParam().rotation == 270;
+    return PresentView(1, swap ? mode.vdisplay : mode.hdisplay,
+                       swap ? mode.hdisplay : mode.vdisplay, GetParam().stores);
+  }
+
+  void ExpectCrtcAt(const drmModeModeInfo& mode) const {
+    drmModeCrtc* crtc =
+        drmModeGetCrtc(backend_->DrmFdForTest(), second_->ScanoutCrtcForTest());
+    ASSERT_NE(crtc, nullptr);
+    EXPECT_NE(crtc->mode_valid, 0);
+    EXPECT_EQ(crtc->mode.hdisplay, mode.hdisplay);
+    EXPECT_EQ(crtc->mode.vdisplay, mode.vdisplay);
+    EXPECT_NE(crtc->buffer_id, 0u) << "nothing is being scanned out";
+    drmModeFreeCrtc(crtc);
+  }
+
+  VulkanDrmBackend* second_{nullptr};
+  drmModeModeInfo first_{};
+};
+
+TEST_P(VulkanDrmVkmsDualNewExtent, ItIsAdoptedWithTheFirstFrameDrawnAtIt) {
+  const auto other = OtherExtent();
+  if (!other) {
+    GTEST_SKIP() << card_.connectors[1] << " offers one extent";
+  }
+  ASSERT_TRUE(PresentAt(first_));
+  ASSERT_TRUE(PresentAt(first_));
+  ASSERT_TRUE(backend_->OnAdditionalOutputRemoved(card_.connectors[1], ""));
+  ASSERT_TRUE(backend_->OnAdditionalOutputReturned(card_.connectors[1], ""));
+
+  ASSERT_EQ(second_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  const bool swap = GetParam().rotation == 90 || GetParam().rotation == 270;
+  const auto views = backend_->AdditionalViews();
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].width, swap ? other->vdisplay : other->hdisplay);
+  EXPECT_EQ(views[0].height, swap ? other->hdisplay : other->vdisplay);
+  EXPECT_EQ(views[0].physical.width_px, other->hdisplay);
+  EXPECT_EQ(views[0].physical.height_px, other->vdisplay);
+
+  // Drawn before the engine heard: dropped, and the change still waits.
+  const uint64_t before = second_->PresentedFramesForTest();
+  EXPECT_TRUE(PresentAt(first_)) << "a dropped frame is not an error";
+  EXPECT_EQ(second_->PresentedFramesForTest(), before);
+  EXPECT_TRUE(second_->ModeChangePendingForTest());
+
+  ASSERT_TRUE(PresentAt(*other));
+  EXPECT_FALSE(second_->ModeChangePendingForTest());
+  ExpectCrtcAt(*other);
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_TRUE(PresentAt(*other)) << "frame " << i;
+    ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+  }
+  EXPECT_EQ(second_->PresentedFramesForTest(), before + 9);
+  ExpectCrtcAt(*other);
+}
+
+// Every round frees the old buffers and allocates new ones, so a leak or a
+// stale framebuffer shows up on a later one.
+TEST_P(VulkanDrmVkmsDualNewExtent, ItCanChangeBackAndForth) {
+  const auto other = OtherExtent();
+  if (!other) {
+    GTEST_SKIP() << card_.connectors[1] << " offers one extent";
+  }
+  ASSERT_TRUE(PresentAt(first_));
+  for (int round = 0; round < 6; ++round) {
+    const drmModeModeInfo& want = round % 2 == 0 ? *other : first_;
+    ASSERT_EQ(second_->RequestModeChange(want),
+              VulkanDrmBackend::ModeDivergence::kExtent);
+    for (int i = 0; i < 4; ++i) {
+      ASSERT_TRUE(PresentAt(want)) << "round " << round << " frame " << i;
+    }
+    ExpectCrtcAt(want);
+  }
+}
+
+// Swapped and swapped back before a frame went out: nothing to adopt.
+TEST_P(VulkanDrmVkmsDualNewExtent, ChangedBackBeforeAFrameIsNoChange) {
+  const auto other = OtherExtent();
+  if (!other) {
+    GTEST_SKIP() << card_.connectors[1] << " offers one extent";
+  }
+  ASSERT_TRUE(PresentAt(first_));
+  ASSERT_EQ(second_->RequestModeChange(*other),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  ASSERT_EQ(second_->RequestModeChange(first_),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  const uint64_t before = second_->PresentedFramesForTest();
+  ASSERT_TRUE(PresentAt(first_));
+  EXPECT_EQ(second_->PresentedFramesForTest(), before + 1);
+  ExpectCrtcAt(first_);
+}
+
+// A resolution the display refuses parks the output rather than failing every
+// frame, and its connector's next change brings it back.
+TEST_P(VulkanDrmVkmsDualNewExtent, OneTheDisplayRefusesParksTheOutput) {
+  ASSERT_TRUE(PresentAt(first_));
+  drmModeModeInfo bad = first_;
+  bad.hdisplay = static_cast<uint16_t>(first_.hdisplay / 2);
+  bad.vdisplay = static_cast<uint16_t>(first_.vdisplay / 2);
+  bad.htotal = 1;  // less than hdisplay: never a valid timing
+  ASSERT_EQ(second_->RequestModeChange(bad),
+            VulkanDrmBackend::ModeDivergence::kExtent);
+  (void)PresentAt(bad);
+  const uint64_t parked = second_->PresentedFramesForTest();
+  EXPECT_TRUE(PresentAt(bad)) << "a dropped frame is not an error";
+  EXPECT_EQ(second_->PresentedFramesForTest(), parked);
+  EXPECT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0]));
+
+  ASSERT_TRUE(backend_->OnAdditionalOutputReturned(card_.connectors[1], ""));
+  ASSERT_TRUE(PresentAt(first_));
+  EXPECT_GT(second_->PresentedFramesForTest(), parked);
+  ExpectCrtcAt(first_);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Paths,
+    VulkanDrmVkmsDualNewExtent,
+    ::testing::Values(
+        NewExtentCase{"Scanout", 0, nullptr, 1},
+        NewExtentCase{"Blend", 0, nullptr, 2},
+        NewExtentCase{"TurnedOnGpu", 90, "IVI_DRMVK_GPU_ROTATION", 1},
+        NewExtentCase{"PlaneLayers", 0, "IVI_DRMVK_PLANE_LAYERS", 1}),
+    [](const ::testing::TestParamInfo<NewExtentCase>& info) {
+      return std::string(info.param.name);
+    });
+
 // A session resume reopens every output it paused, but not one that is gone.
 TEST_F(VulkanDrmVkmsDual, ASessionResumeLeavesAGoneOutputParked) {
   ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 1));

@@ -293,16 +293,20 @@ class FlutterView {
   /**
    * @brief Forget the output this view was placed on, because it is gone.
    *
-   * Wayland only, and only where the view recorded its own placement: the DRM
-   * binding comes from the backend, which corrects itself when it re-modesets.
-   * Without this the record outlives the output, and a replug of the same name
-   * looks like "already there" -- so the view would never be told to
-   * renegotiate against the new one.
+   * Until NoteOutputReturned(), BoundOutputRef() reports none, whatever the
+   * backend says: a DRM backend goes on naming the connector it drives while
+   * that is unplugged. Without this a replug of the same name looks like
+   * "already there", and the view is never resumed.
    *
    * @relation
    * internal
    */
-  void NoteOutputLost() { m_wayland_bound_output.reset(); }
+  void NoteOutputLost() {
+    m_wayland_bound_output.reset();
+    m_output_lost = true;
+  }
+  /// The view has an output again; BoundOutputRef() says which.
+  void NoteOutputReturned() { m_output_lost = false; }
 
   /**
    * @brief Park the view: tell its platform views to stop producing.
@@ -624,6 +628,8 @@ class FlutterView {
   // BoundOutput() asks it rather than keeping a second copy that could
   // disagree.
   std::optional<homescreen::OutputRef> m_wayland_bound_output;
+  // Between NoteOutputLost() and NoteOutputReturned(). Platform thread.
+  bool m_output_lost{false};
 
   // Parked: the view's output went away and its platform views were told to
   // stop producing. Not a teardown -- the engine and surface are untouched.
