@@ -618,6 +618,13 @@ a plane where one can rotate and turns on the GPU where none can.
   with that card, and its connector changes are followed as the first card's
   are. On a lease the outputs are the lease's, all on one card, and `device`
   is refused.
+  When the last of its outputs is unplugged the card is given up, so another
+  process can drive it: the flip reader stops, the buffers and framebuffers
+  go, and the card is closed, through the seat session when there is one. A
+  suspended view goes on drawing, into buffers no card shows. The first output
+  to come back takes the card again and is set up as at startup. If the card
+  cannot be had then, that is logged and tried again at the next connector
+  event, or when the session is switched back to. The first card is kept.
 
 ```toml
 [[view.output]]

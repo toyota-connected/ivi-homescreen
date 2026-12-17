@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -172,7 +173,15 @@ class DrmDisplay final : public IDisplay {
   using OtherCardFn = std::function<void(const std::string& device,
                                          homescreen::OutputEvent event,
                                          const homescreen::OutputInfo& output)>;
+  using OtherCardRescanFn =
+      std::function<void(const std::string& device,
+                         const std::vector<homescreen::OutputInfo>& outputs)>;
   void SetOtherCardListener(OtherCardFn fn);
+  // Called after every connector event, and when the session is back, with the
+  // outputs of each other card, connected or not, changed or not: one whose
+  // card could not be had when it came back is tried again then (#1035). App
+  // reactor.
+  void SetOtherCardRescanListener(OtherCardRescanFn fn);
 
   [[nodiscard]] homescreen::DrmSession* session() const {
     return session_.get();
@@ -393,6 +402,14 @@ class DrmDisplay final : public IDisplay {
   struct OtherCard;
   std::vector<std::unique_ptr<OtherCard>> other_cards_;
   OtherCardFn other_card_fn_;
+  OtherCardRescanFn other_card_rescan_fn_;
+  // Look at every other card's connectors again and tell the two above.
+  void RescanOtherCards();
+  // The app reactor, once hotplug runs on it: a session resume posts a rescan
+  // there, as a card cannot be taken while the session is away (#1035).
+  std::atomic<asio::io_context*> app_ioc_{nullptr};
+  // Expires with this, for a rescan still queued then.
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   // Connector hotplug, owned here rather than on DrmSession: the monitor is a
   // plain udev netlink socket and needs no seat, while the session is absent
   // on the direct-open path (--drm-no-seat) that headless and kiosk targets

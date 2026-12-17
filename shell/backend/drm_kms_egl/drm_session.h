@@ -84,6 +84,11 @@ class DrmSession {
   // re-modeset after OnResume.
   [[nodiscard]] int TakeDevice(const std::string& path);
 
+  // Give back the device TakeDevice(@p path) opened as @p fd, and close it:
+  // libseat leaves the fd to its client. Not from a pause or resume handler's
+  // lock: those run with the seat held.
+  void ReleaseDevice(const std::string& path, int fd);
+
   // Opener to hand to drm::input::Seat::open so libinput's
   // open_restricted/close_restricted route through libseat.
   [[nodiscard]] drm::input::InputDeviceOpener InputOpener();

@@ -19,7 +19,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <xf86drmMode.h>
 
@@ -191,9 +194,26 @@ class DrmCursor final : public ICursorShapeSink {
   // cursor plane). Fixed for the cursor's lifetime.
   [[nodiscard]] uint32_t plane_id() const;
 
+  // For a cursor on a card that is given up and taken again (#1035), while the
+  // seat keeps its pointer to it. Detach() frees what is on the card, before
+  // its fd closes; until Attach() the calls above do nothing. Attach() takes
+  // over @p fresh, made on the card as it is now, with the sprite last set.
+  void Detach();
+  void Attach(DrmCursor& fresh);
+
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  // Guards impl_ itself: Detach() runs on the platform thread while the seat
+  // thread may be moving the cursor. Recursive: SetPosition() calls Move().
+  mutable std::recursive_mutex impl_mu_;
+  std::unique_ptr<Impl> impl_;  // null while detached
+  // What SetShape() or SetImage() last asked for, for Attach().
+  std::string last_shape_;
+  std::vector<uint32_t> last_argb_;
+  uint32_t last_argb_w_ = 0;
+  uint32_t last_argb_h_ = 0;
+  int32_t last_argb_hot_x_ = 0;
+  int32_t last_argb_hot_y_ = 0;
 
   // Apply a pending SetShape() or SetImage() request on the render-owning
   // thread. Called at the head of Stage()/Move(); no-op when nothing is

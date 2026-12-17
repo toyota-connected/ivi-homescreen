@@ -34,31 +34,63 @@ std::unique_ptr<DrmOtherCard> DrmOtherCard::Open(
     std::string& err) {
   auto card = std::unique_ptr<DrmOtherCard>(new DrmOtherCard());
   card->path_ = path;
-  if (session != nullptr) {
+  card->session_ = session;
+  if (!card->Reopen(err)) {
+    return nullptr;
+  }
+  return card;
+}
+
+bool DrmOtherCard::Reopen(std::string& err) {
+  if (is_open()) {
+    return true;
+  }
+  if (session_ != nullptr) {
     // The seat's: libseat hands master over with the session and keeps the
     // fd across a pause, so the card resumes with the primary one.
-    const int fd = session->TakeDevice(path);
+    const int fd = session_->TakeDevice(path_);
     if (fd < 0) {
-      err = "the session would not give " + path;
-      return nullptr;
+      err = "the session would not give " + path_;
+      return false;
     }
-    card->device_.emplace(drm::Device::from_fd(fd));
+    device_.emplace(drm::Device::from_fd(fd));
   } else {
-    auto dev = drm::Device::open(path);
+    auto dev = drm::Device::open(path_);
     if (!dev) {
-      err = "drm::Device::open(" + path + "): " + dev.error().message();
-      return nullptr;
+      err = "drm::Device::open(" + path_ + "): " + dev.error().message();
+      return false;
     }
-    card->device_.emplace(std::move(dev.value()));
-    if (drmSetMaster(card->device_->fd()) != 0) {
-      err = "cannot be DRM master on " + path + ": " + std::strerror(errno);
-      return nullptr;
+    if (drmSetMaster(dev->fd()) != 0) {
+      err = "cannot be DRM master on " + path_ + ": " + std::strerror(errno);
+      return false;
     }
-    card->own_master_ = true;
+    device_.emplace(std::move(dev.value()));
+    own_master_ = true;
   }
-  (void)card->device_->enable_universal_planes();
-  (void)card->device_->enable_atomic();
-  return card;
+  (void)device_->enable_universal_planes();
+  (void)device_->enable_atomic();
+  open_.store(true, std::memory_order_release);
+  return true;
+}
+
+void DrmOtherCard::Close() {
+  if (!is_open()) {
+    return;
+  }
+  StopFlipReader();
+  open_.store(false, std::memory_order_release);
+  const int fd = device_->fd();
+  if (own_master_) {
+    (void)drmDropMaster(fd);
+    own_master_ = false;
+  }
+  device_.reset();
+  if (session_ != nullptr) {
+    session_->ReleaseDevice(path_, fd);  // device_ only borrowed it
+  }
+  used_crtcs_.clear();
+  const std::lock_guard<std::mutex> lock(reserved_mu_);
+  reserved_.clear();
 }
 
 DrmOtherCard::~DrmOtherCard() {

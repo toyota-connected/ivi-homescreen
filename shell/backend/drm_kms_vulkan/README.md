@@ -463,7 +463,11 @@ bundle = '/path/to/bundle'
   through the seat session (or opened, with master, when there is no seat),
   its scanout path is found by probing its planes, and it reads its own
   flips. A VT switch resumes each card's outputs on that card, and its
-  connector changes are followed as the primary card's are.
+  connector changes are followed as the primary card's are. When the last of
+  its outputs is unplugged the card is given up, so another process can drive
+  it, and the first output to come back takes it again. If it cannot be had
+  then, that is logged and tried again at the next connector event, or when
+  the session is switched back to. The primary card is kept.
 
   ```toml
     [[view.output]]

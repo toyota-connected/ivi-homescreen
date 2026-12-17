@@ -904,6 +904,9 @@ bool DrmCompositor::EnsurePlaneFormats() {
   if (plane_registry_.has_value()) {
     return true;
   }
+  if (!has_crtc()) {
+    return false;
+  }
   // Enumerating planes needs the DRM device and nothing else -- no GL context,
   // no EGL. InitPlaneAllocator runs from EnsureGlCapsProbed, which is lazy and
   // waits for a current context, so it lands on the first present. A platform
@@ -1307,6 +1310,10 @@ void DrmCompositor::EnsureGlCapsProbed() {
         "[DrmCompositor] rotation {}: GL composite turns {}x{} onto the {}x{} "
         "panel; plane path off",
         rot->degrees, rot->render_w, rot->render_h, rot->panel_w, rot->panel_h);
+  } else if (!has_crtc()) {
+    // Between a card given up and taken again: frames are drawn, not shown.
+    ihs::log::debug("[DrmCompositor] view {} has no CRTC; no plane path",
+                    clock_view_id_);
   } else if (out_.resolved().use_plane_compositor) {
     if (!InitPlaneAllocator()) {
       ihs::log::warn(
@@ -3609,7 +3616,15 @@ void DrmCompositor::VerifyPipeRunning() const {
 bool DrmCompositor::PresentView(const int64_t /*view_id*/,
                                 const FlutterLayer** layers,
                                 const size_t layer_count) {
-  // The backend has already routed this view to this compositor's output.
+  // The backend has already routed this view to this compositor's output. A
+  // store of the compositor this one replaced (DetachFromCard) was drawn before
+  // that: ack the frame unshown, the next one is drawn here.
+  for (size_t i = 0; i < layer_count; ++i) {
+    if (layers[i]->type == kFlutterLayerContentTypeBackingStore &&
+        OwnerOf(layers[i]->backing_store) != this) {
+      return true;
+    }
+  }
   return PresentLayers(layers, layer_count);
 }
 
@@ -6322,6 +6337,54 @@ void DrmCompositor::ApplyPendingOutputMode() {
         out_.crtc_id(), next->mode.hdisplay, next->mode.vdisplay,
         next->mode.vrefresh);
   }
+}
+
+void DrmCompositor::DetachFromCard() {
+  SetUnplugged(true);
+  flip_pending_.store(false, std::memory_order_release);
+  DrainDeferredScanoutReleases();
+  ReleaseAllSlots();
+  {
+    const std::lock_guard<std::mutex> lock(scene_mu_);
+    if (scene_) {
+      for (void* tag : scene_pv_tags_) {
+        if (auto* layer = scene_->find_by_identity_tag(tag)) {
+          scene_->remove_layer(layer->handle());
+        }
+      }
+    }
+    scene_pv_tags_.clear();
+    pv_layer_tags_.Clear();
+    // Hands back what the producers are waiting for, into the list below.
+    scene_.reset();
+  }
+  DrainDeferredScanoutReleases();
+  allocator_.reset();
+  modeset_.reset();
+  plane_registry_.reset();
+  planes_available_ = false;
+
+  const auto drop_fbs = [this](GbmBackingStore& store) {
+    for (auto& slot : store.pool) {
+      if (slot.drm_fb_id != 0) {
+        drmModeRmFB(card_fd(), slot.drm_fb_id);
+        slot.drm_fb_id = 0;
+      }
+    }
+  };
+  for (auto& [baton, store] : stores_) {
+    baton->scene_source.reset();
+    drop_fbs(*store);
+  }
+  for (auto& idle : store_pool_) {
+    if (idle) {
+      drop_fbs(*idle);
+    }
+  }
+  for (auto& comp_buf : comp_bufs_) {
+    drop_fbs(comp_buf);
+  }
+  drop_fbs(bg_store_);
 }
 
 void DrmCompositor::SetPaused(const bool paused) {

@@ -267,6 +267,19 @@ class DrmCompositor : public IFlipSink {
   // listener -- is on the platform thread. A second request before that
   // present replaces the first. Not for the primary, whose backend rebuilds
   // its own scanout surfaces and calls OnModeChanged itself (#856).
+  // Its card is being given up (#1035): free everything this has on it, the
+  // framebuffers and the scene, while the card is still open. What is left is
+  // the engine's: the stores it has not collected, and GL objects, which the
+  // destructor frees with a context current. Presents nothing after this.
+  // The card's flip reader has stopped: its handler looks at the scene.
+  void DetachFromCard();
+  // Let the last flip land, bounded, before that reader is stopped.
+  void WaitForLastFlip() const { (void)WaitForPendingFlip(); }
+  // False for the compositor an output has while its card is given up.
+  [[nodiscard]] bool has_crtc() const { return out_.crtc_id() != 0; }
+  // Whether the engine still holds a store made here.
+  [[nodiscard]] bool HoldsEngineStores() const { return !stores_.empty(); }
+
   void RequestOutputMode(const drmModeModeInfo& mode,
                          uint32_t fb_w,
                          uint32_t fb_h,

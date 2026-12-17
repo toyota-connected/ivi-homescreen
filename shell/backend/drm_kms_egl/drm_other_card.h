@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -59,13 +60,23 @@ class DrmOtherCard {
                                             std::string& err);
   ~DrmOtherCard();
 
+  // Give the card up while no output on it is connected (#1035), and take it
+  // again when one is back. Closed, fd() is -1 and device() must not be used;
+  // the driver probe stays. Platform thread, and not with a lock held that a
+  // session handler takes.
+  void Close();
+  [[nodiscard]] bool Reopen(std::string& err);
+  [[nodiscard]] bool is_open() const {
+    return open_.load(std::memory_order_acquire);
+  }
+
   DrmOtherCard(const DrmOtherCard&) = delete;
   DrmOtherCard& operator=(const DrmOtherCard&) = delete;
 
   [[nodiscard]] const std::string& path() const { return path_; }
   [[nodiscard]] const drm::Device& device() const { return *device_; }
   [[nodiscard]] drm::Device& device() { return *device_; }
-  [[nodiscard]] int fd() const { return device_->fd(); }
+  [[nodiscard]] int fd() const { return is_open() ? device_->fd() : -1; }
 
   // Starts the card's flip reader, dispatching each event to @p handler with
   // the committing compositor as user_data. Idempotent.
@@ -94,6 +105,8 @@ class DrmOtherCard {
 
   std::string path_;
   std::optional<drm::Device> device_;
+  std::atomic<bool> open_{false};
+  homescreen::DrmSession* session_ = nullptr;
   bool own_master_ = false;
   std::unique_ptr<homescreen::driver_probe::Resolved> resolved_;
   std::vector<uint32_t> used_crtcs_;

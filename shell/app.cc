@@ -244,6 +244,21 @@ void App::WireReactor([[maybe_unused]] IDisplay& display) {
         }
       }
     });
+    // One that came back while its card could not be had (#1035).
+    d->SetOtherCardRescanListener(
+        [this, d](const std::string& device,
+                  const std::vector<homescreen::OutputInfo>& outputs) {
+          for (const auto& view : m_views) {
+            if (!view || view->GetIDisplay() != d) {
+              continue;
+            }
+            for (const auto& output : outputs) {
+              if (output.connected) {
+                view->BringBackAdditionalOutput(output.name, device);
+              }
+            }
+          }
+        });
     return;
   }
 #endif
