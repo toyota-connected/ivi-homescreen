@@ -172,6 +172,12 @@ class FlutterView {
   void OnAdditionalOutputChanged(std::string_view output_name,
                                  std::string_view device = {});
 
+  // The part of the above for an output that went away: present it again if
+  // it is connected and can be set up. False when it was not away, or cannot
+  // be yet.
+  bool BringBackAdditionalOutput(std::string_view output_name,
+                                 std::string_view device);
+
   // That output's connector went away (#1009): the backend stops presenting
   // to it, and its [[view.output]] on_disconnect decides the view's fate --
   // suspend keeps it in the engine, teardown removes it until the connector

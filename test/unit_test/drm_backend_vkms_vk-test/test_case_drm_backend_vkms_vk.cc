@@ -49,6 +49,7 @@
 #endif
 
 #include "backend/backend_registry.h"
+#include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_vulkan/vulkan_drm_backend.h"
 #include "backend/register_backends.h"
 #include "config/common.h"
@@ -3603,6 +3604,18 @@ VkmsOther FindOtherVkms(const std::string& not_path) {
   return {};
 }
 
+// What another process would get of the card at @p path: an open file that is
+// its DRM master, which the kernel makes of the first to open a card that has
+// none. -1 when someone else is.
+int TakeMaster(const std::string& path) {
+  const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+  if (fd >= 0 && drmIsMaster(fd) == 0) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 // One engine across two cards (#968): the primary on the dual vkms card, an
 // additional output on another vkms card.
 class VulkanDrmVkmsCrossCard : public VulkanDrmVkmsDual {
@@ -3714,6 +3727,196 @@ TEST_F(VulkanDrmVkmsCrossCard, AGoneOutputIsMatchedByCard) {
       backend_->OnAdditionalOutputReturned(other_.connector, other_.path);
   ASSERT_TRUE(back.has_value());
   EXPECT_EQ(back->view_id, 1);
+}
+
+// With its outputs all gone another process can have the card (#1035), and
+// while one has it an output that is back waits.
+TEST_F(VulkanDrmVkmsCrossCard, ACardWithNoOutputLeftIsGivenUpAndTakenAgain) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  ASSERT_NE(other, nullptr);
+  ASSERT_TRUE(PresentView(1, other_.mode_w, other_.mode_h));
+  EXPECT_EQ(TakeMaster(other_.path), -1);
+  for (int round = 0; round < 3; ++round) {
+    ASSERT_TRUE(
+        backend_->OnAdditionalOutputRemoved(other_.connector, other_.path));
+    const int theirs = TakeMaster(other_.path);
+    ASSERT_GE(theirs, 0) << "round " << round << ": the card is still held";
+    EXPECT_FALSE(
+        backend_->OnAdditionalOutputReturned(other_.connector, other_.path));
+    EXPECT_TRUE(PresentView(1, other_.mode_w, other_.mode_h));
+    ::close(theirs);
+    ASSERT_TRUE(
+        backend_->OnAdditionalOutputReturned(other_.connector, other_.path));
+    EXPECT_EQ(TakeMaster(other_.path), -1);
+    const uint64_t before = other->PresentedFramesForTest();
+    for (int i = 0; i < 4; ++i) {
+      ASSERT_TRUE(PresentView(1, other_.mode_w, other_.mode_h)) << i;
+      ASSERT_TRUE(PresentView(0, card_.mode_w[0], card_.mode_h[0])) << i;
+    }
+    EXPECT_GE(other->PresentedFramesForTest(), before + 3);
+    for (int i = 0; i < 100 && other->LastFlipNsForTest() == 0; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_NE(other->LastFlipNsForTest(), 0u) << "its flips are not read again";
+  }
+}
+
+// The engine goes on with a suspended view: stores it held when the card went,
+// and frames it draws meanwhile.
+TEST_F(VulkanDrmVkmsCrossCard, TheEngineKeepsItsStoresWhileTheCardIsAway) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  const auto create = [&](FlutterBackingStore& bs) {
+    FlutterBackingStoreConfig cfg{};
+    cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+    cfg.size = FlutterSize{static_cast<double>(other_.mode_w),
+                           static_cast<double>(other_.mode_h)};
+    cfg.view_id = 1;
+    return compositor_.create_backing_store_callback(&cfg, &bs,
+                                                     compositor_.user_data);
+  };
+  const auto present = [&](FlutterBackingStore& bs) {
+    FlutterLayer layer{};
+    layer.struct_size = sizeof(FlutterLayer);
+    layer.type = kFlutterLayerContentTypeBackingStore;
+    layer.backing_store = &bs;
+    layer.size = FlutterSize{static_cast<double>(other_.mode_w),
+                             static_cast<double>(other_.mode_h)};
+    const FlutterLayer* layers[] = {&layer};
+    FlutterPresentViewInfo info{};
+    info.struct_size = sizeof(FlutterPresentViewInfo);
+    info.view_id = 1;
+    info.layers = layers;
+    info.layers_count = 1;
+    info.user_data = compositor_.user_data;
+    return compositor_.present_view_callback(&info);
+  };
+  const auto collect = [&](FlutterBackingStore& bs) {
+    return compositor_.collect_backing_store_callback(&bs,
+                                                      compositor_.user_data);
+  };
+  FlutterBackingStore before{};
+  FlutterBackingStore during{};
+  FlutterBackingStore across{};
+  ASSERT_TRUE(create(before));
+  ASSERT_TRUE(
+      backend_->OnAdditionalOutputRemoved(other_.connector, other_.path));
+  EXPECT_TRUE(present(before)) << "a frame drawn before the card went";
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(create(during)) << i;
+    EXPECT_TRUE(present(during)) << i;
+    EXPECT_TRUE(collect(during)) << i;
+  }
+  ASSERT_TRUE(create(across));
+  ASSERT_TRUE(
+      backend_->OnAdditionalOutputReturned(other_.connector, other_.path));
+  EXPECT_TRUE(present(across)) << "a frame drawn while the card was away";
+  EXPECT_TRUE(collect(across));
+  EXPECT_TRUE(collect(before)) << "a store from before the card went";
+  const VulkanDrmBackend* other = backend_->OutputForViewForTest(1);
+  EXPECT_EQ(other->PresentedFramesForTest(), 0u);
+  EXPECT_TRUE(PresentView(1, other_.mode_w, other_.mode_h));
+  EXPECT_EQ(other->PresentedFramesForTest(), 1u);
+}
+
+// The engine presents on its raster thread while the platform thread gives the
+// card up and takes it again.
+TEST_F(VulkanDrmVkmsCrossCard, TheCardComesAndGoesUnderThePresents) {
+  ASSERT_TRUE(backend_->AddOutput(other_.connector, 1, 0, other_.path));
+  const FlutterCompositor& engine = compositor_;
+  std::atomic<bool> stop{false};
+  std::atomic<int> failed{0};
+  std::thread raster([&] {
+    while (!stop.load()) {
+      for (int64_t view = 0; view < 2; ++view) {
+        FlutterBackingStoreConfig cfg{};
+        cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+        cfg.size = FlutterSize{
+            static_cast<double>(view == 0 ? card_.mode_w[0] : other_.mode_w),
+            static_cast<double>(view == 0 ? card_.mode_h[0] : other_.mode_h)};
+        cfg.view_id = view;
+        FlutterBackingStore bs{};
+        if (!engine.create_backing_store_callback(&cfg, &bs,
+                                                  engine.user_data)) {
+          ++failed;
+          continue;
+        }
+        FlutterLayer layer{};
+        layer.struct_size = sizeof(FlutterLayer);
+        layer.type = kFlutterLayerContentTypeBackingStore;
+        layer.backing_store = &bs;
+        layer.size = cfg.size;
+        const FlutterLayer* layers[] = {&layer};
+        FlutterPresentViewInfo info{};
+        info.struct_size = sizeof(FlutterPresentViewInfo);
+        info.view_id = view;
+        info.layers = layers;
+        info.layers_count = 1;
+        info.user_data = engine.user_data;
+        failed += engine.present_view_callback(&info) ? 0 : 1;
+        failed += engine.collect_backing_store_callback(&bs, engine.user_data)
+                      ? 0
+                      : 1;
+      }
+    }
+  });
+  for (int i = 0; i < 15; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(7 * (i % 5)));
+    EXPECT_TRUE(
+        backend_->OnAdditionalOutputRemoved(other_.connector, other_.path));
+    const int theirs = TakeMaster(other_.path);
+    EXPECT_GE(theirs, 0) << i;
+    if (theirs >= 0) {
+      ::close(theirs);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5 * (i % 4)));
+    EXPECT_TRUE(
+        backend_->OnAdditionalOutputReturned(other_.connector, other_.path));
+  }
+  stop = true;
+  raster.join();
+  EXPECT_EQ(failed.load(), 0);
+}
+
+// The cards the other way round: both additional outputs on the dual card.
+TEST_F(VulkanDrmVkmsCrossCard, TheCardGoesWithTheLastAndComesWithEither) {
+  backend_ = VulkanDrmBackend::Create(
+      other_.path, /*enable_validation=*/false, /*session=*/nullptr,
+      /*shared_device=*/nullptr, "", other_.connector, /*rotation=*/0);
+  ASSERT_NE(backend_, nullptr);
+  compositor_ = backend_->GetCompositorConfig();
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[0], 1, 0, card_.path));
+  ASSERT_TRUE(backend_->AddOutput(card_.connectors[1], 2, 0, card_.path));
+  const homescreen::ViewInput input = backend_->InputForView(1);
+  for (const int first : {1, 0}) {
+    ASSERT_TRUE(
+        backend_->OnAdditionalOutputRemoved(card_.connectors[0], card_.path));
+    EXPECT_EQ(TakeMaster(card_.path), -1) << "one output is still there";
+    ASSERT_TRUE(PresentView(2, card_.mode_w[1], card_.mode_h[1]));
+    ASSERT_TRUE(
+        backend_->OnAdditionalOutputRemoved(card_.connectors[1], card_.path));
+    const int theirs = TakeMaster(card_.path);
+    ASSERT_GE(theirs, 0);
+    ::close(theirs);
+    // The seat does not know, and goes on moving it.
+    if (input.cursor != nullptr) {
+      input.cursor->Move(5, 5);
+    }
+    for (const int i : {first, 1 - first}) {
+      ASSERT_TRUE(backend_->OnAdditionalOutputReturned(card_.connectors[i],
+                                                       card_.path));
+      ASSERT_TRUE(PresentView(i + 1, card_.mode_w[i], card_.mode_h[i]));
+      // One that has not come back yet is drawn, not shown.
+      ASSERT_TRUE(PresentView(2 - i, card_.mode_w[1 - i], card_.mode_h[1 - i]));
+    }
+    EXPECT_NE(backend_->OutputForViewForTest(1)->ScanoutCrtcForTest(),
+              backend_->OutputForViewForTest(2)->ScanoutCrtcForTest());
+    EXPECT_EQ(backend_->InputForView(1).cursor, input.cursor);
+    if (input.cursor != nullptr) {
+      input.cursor->Move(50, 50);
+      EXPECT_NE(input.cursor->plane_id(), 0u);
+    }
+  }
 }
 
 #endif  // BUILD_COMPOSITOR

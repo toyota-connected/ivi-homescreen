@@ -509,6 +509,7 @@ DrmBackend::~DrmBackend() {
     view_outputs_.erase(extra.view_id);
   }
   extra_outputs_.clear();
+  retired_compositors_.clear();
   compositor_.reset();
   other_cards_.clear();
 #endif
@@ -1871,6 +1872,7 @@ void DrmBackend::OnSessionPaused() {
   }
   // Each additional output commits on its own CRTC with the same revoked
   // master, so each is gated the same way (#856).
+  const std::lock_guard<std::mutex> lock(outputs_mu_);
   for (const auto& extra : extra_outputs_) {
     extra.compositor->SetPaused(true);
   }
@@ -1904,6 +1906,7 @@ void DrmBackend::OnSessionResumed(const int new_fd) {
   if (compositor_) {
     compositor_->OnResume();
   }
+  const std::lock_guard<std::mutex> lock(outputs_mu_);
   // Whoever held the card meanwhile may have reprogrammed these CRTCs too;
   // each re-modesets on its next commit. The frame scheduled below is every
   // view's.
@@ -2911,8 +2914,12 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
       [](const FlutterBackingStoreConfig* config, FlutterBackingStore* out,
          void* user_data) -> bool {
     auto* self = static_cast<DrmBackend*>(user_data);
-    return self->CompositorForView(config->view_id)
-        ->CreateBackingStore(config, out);
+    std::unique_lock<std::mutex> lock(self->outputs_mu_);
+    DrmCompositor* target = self->CompositorForView(config->view_id);
+    if (target->card() == nullptr) {
+      lock.unlock();  // this card is never given up
+    }
+    return target->CreateBackingStore(config, out);
   };
   compositor.collect_backing_store_callback =
       [](const FlutterBackingStore* store, void* user_data) -> bool {
@@ -2920,8 +2927,14 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
     // pool); fall back to the primary if the store carries no owner.
     auto* self = static_cast<DrmBackend*>(user_data);
     DrmCompositor* owner = DrmCompositor::OwnerOf(store);
-    return (owner != nullptr ? owner : self->compositor_.get())
-        ->CollectBackingStore(store);
+    if (owner == nullptr) {
+      owner = self->compositor_.get();
+    }
+    std::unique_lock<std::mutex> lock(self->outputs_mu_, std::defer_lock);
+    if (owner->card() != nullptr) {
+      lock.lock();
+    }
+    return owner->CollectBackingStore(store);
   };
   // Multi-view present: route per view_id. present_view_callback is
   // mutually exclusive with the deprecated present_layers_callback and is
@@ -2930,7 +2943,12 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
   compositor.present_view_callback =
       [](const FlutterPresentViewInfo* info) -> bool {
     auto* self = static_cast<DrmBackend*>(info->user_data);
+    std::unique_lock<std::mutex> lock(self->outputs_mu_);
+    self->ReapRetiredCompositorsLocked();
     DrmCompositor* target = self->CompositorForView(info->view_id);
+    if (target->card() == nullptr) {
+      lock.unlock();
+    }
     // With a compositor the engine presents here and never through
     // open_gl.present, so a queued extent change for this backend's own output
     // is adopted here (#985). Added outputs latch theirs in their own
@@ -3172,6 +3190,10 @@ void DrmBackend::CreateCursorFor(
   // staged into this output's frames, or take its vblanks; drawn into them
   // instead it needs neither.
   DrmOtherCard* const card = compositor.card();
+  if (output.gl_cursor) {
+    compositor.SetGlCursor(output.gl_cursor.get());
+    return;
+  }
   auto cursor = homescreen::DrmCursor::Create(
       card != nullptr ? card->device() : *drm_dev_, out.crtc_id(),
       out.connector_id(), out.mode(), out.mode_width(), out.mode_height(),
@@ -3179,11 +3201,22 @@ void DrmBackend::CreateCursorFor(
   if (cursor && !cursor->commits_atomically()) {
     // The scene must not turn the plane off under it.
     compositor.ReserveCursorPlane(cursor->plane_id());
-    output.cursor = std::move(cursor);
+    if (output.cursor) {
+      output.cursor->Attach(*cursor);  // the seat has a pointer to this one
+    } else {
+      output.cursor = std::move(cursor);
+    }
+    return;
+  }
+  if (output.cursor) {
+    ihs::log::warn("[DrmBackend] output '{}': its cursor plane is gone",
+                   output.connector_name);
     return;
   }
 #endif
-  output.gl_cursor = std::make_unique<homescreen::GlCursor>();
+  if (!output.gl_cursor) {
+    output.gl_cursor = std::make_unique<homescreen::GlCursor>();
+  }
   compositor.SetGlCursor(output.gl_cursor.get());
   ihs::log::info("[DrmBackend] output '{}': drawing the cursor into the frame",
                  output.connector_name);
@@ -3240,12 +3273,15 @@ std::vector<std::string> DrmBackend::OtherCards() const {
 
 void DrmBackend::ResumeOtherCard(const std::string_view device) {
   bool resumed = false;
-  for (const auto& extra : extra_outputs_) {
-    const DrmOtherCard* card = extra.compositor->card();
-    if (card != nullptr &&
-        homescreen::DrmSession::SameDevice(card->path(), device)) {
-      extra.compositor->OnResume();
-      resumed = true;
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    for (const auto& extra : extra_outputs_) {
+      const DrmOtherCard* card = extra.compositor->card();
+      if (card != nullptr && card->is_open() &&
+          homescreen::DrmSession::SameDevice(card->path(), device)) {
+        extra.compositor->OnResume();
+        resumed = true;
+      }
     }
   }
   if (resumed) {
@@ -3294,6 +3330,9 @@ DrmBackend::OnAdditionalOutputReconfigured(
     return std::nullopt;
   }
   const DrmOtherCard* card = it->compositor->card();
+  if (card != nullptr && !card->is_open()) {
+    return std::nullopt;  // given up; OnAdditionalOutputReturned takes it
+  }
   drmModeConnector* connector = drmModeGetConnector(
       card != nullptr ? card->fd() : drm_dev_->fd(), it->connector_id);
   if (connector == nullptr || connector->connection != DRM_MODE_CONNECTED ||
@@ -3317,7 +3356,7 @@ DrmBackend::OnAdditionalOutputReconfigured(
 std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
     const std::string_view connector_name,
     const std::string_view device) {
-  const ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
+  ExtraOutput* const it = FindAdditionalOutput(connector_name, device);
   if (it == nullptr || it->compositor->unplugged()) {
     return std::nullopt;
   }
@@ -3326,7 +3365,114 @@ std::optional<int64_t> DrmBackend::OnAdditionalOutputRemoved(
       "[DrmBackend] output '{}' (view {}) went away; dropping its frames "
       "until it is back",
       it->connector_name, it->view_id);
+  if (DrmOtherCard* card = it->compositor->card(); card != nullptr) {
+    ReleaseCardIfUnused(*card);
+  }
   return it->view_id;
+}
+
+void DrmBackend::ReapRetiredCompositorsLocked() {
+  retired_compositors_.erase(
+      std::remove_if(retired_compositors_.begin(), retired_compositors_.end(),
+                     [](const auto& c) { return !c->HoldsEngineStores(); }),
+      retired_compositors_.end());
+}
+
+void DrmBackend::ReplaceCompositorLocked(ExtraOutput& output,
+                                         const DrmOutputContext& ctx,
+                                         const bool unplugged) {
+  auto next =
+      std::make_unique<DrmCompositor>(this, ctx, output.compositor->card());
+  next->SetDrivesVsync(false);
+  next->SetClockViewId(output.view_id);
+  next->CopySurfacesFrom(*output.compositor);
+  next->SetUnplugged(unplugged);
+  if (session_paused_.load(std::memory_order_acquire)) {
+    next->SetPaused(true);
+  }
+  view_outputs_[output.view_id] = next.get();
+  retired_compositors_.push_back(std::move(output.compositor));
+  output.compositor = std::move(next);
+}
+
+void DrmBackend::ReleaseCardIfUnused(DrmOtherCard& card) {
+  if (!card.is_open() ||
+      std::any_of(extra_outputs_.begin(), extra_outputs_.end(),
+                  [&card](const ExtraOutput& o) {
+                    return o.compositor->card() == &card &&
+                           !o.compositor->unplugged();
+                  })) {
+    return;
+  }
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    // The reader goes before anything it could be looking at: an event names
+    // the compositor it is for.
+    for (const auto& o : extra_outputs_) {
+      if (o.compositor->card() == &card) {
+        o.compositor->WaitForLastFlip();
+      }
+    }
+    card.StopFlipReader();
+    for (auto& o : extra_outputs_) {
+      if (o.compositor->card() != &card) {
+        continue;
+      }
+#if HAVE_DRM_CURSOR
+      if (o.cursor) {
+        o.cursor->Detach();
+      }
+#endif
+      o.compositor->DetachFromCard();
+      // Frames of its view go on being drawn into buffers no card has.
+      const Extents ext =
+          ExtentsForMode(std::nullopt, std::nullopt, o.rotation, o.mode);
+      ReplaceCompositorLocked(
+          o,
+          DrmOutputContext(0, 0, 0, o.mode, ext.fb_w, ext.fb_h, card.resolved(),
+                           o.rotation, ext.render_w, ext.render_h),
+          /*unplugged=*/true);
+      if (o.gl_cursor) {
+        o.compositor->SetGlCursor(o.gl_cursor.get());
+      }
+    }
+  }
+  card.Close();
+  ihs::log::info("[DrmBackend] released {}: none of its outputs is connected",
+                 card.path());
+  // The frame that frees what was retired.
+  KickFrameForModeChange();
+}
+
+bool DrmBackend::ReacquireCard(ExtraOutput& output) {
+  DrmOtherCard& card = *output.compositor->card();
+  if (std::string err; !card.Reopen(err)) {
+    ihs::log::warn(
+        "[DrmBackend] output '{}' (view {}) is back, but its card is not to be "
+        "had: {}. Trying again at the next connector event",
+        output.connector_name, output.view_id, err);
+    return false;
+  }
+  DrmOutputContext ctx;
+  if (!ResolveOutputContext(output.connector_name, output.rotation, ctx,
+                            output.width_mm, output.height_mm, &card,
+                            output.mode_spec)) {
+    ReleaseCardIfUnused(card);
+    return false;
+  }
+  output.mode = ctx.mode();
+  output.width = ctx.render_width();
+  output.height = ctx.render_height();
+  output.connector_id = ctx.connector_id();
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    ReplaceCompositorLocked(output, ctx, /*unplugged=*/false);
+    CreateCursorFor(output, ctx);
+  }
+  card.StartFlipReader(&DrmBackend::UnifiedPageFlipHandler);
+  ihs::log::info("[DrmBackend] output '{}' (view {}) is back on {}",
+                 output.connector_name, output.view_id, card.path());
+  return true;
 }
 
 std::optional<DrmBackend::ViewOutputSpec>
@@ -3337,6 +3483,11 @@ DrmBackend::OnAdditionalOutputReturned(const std::string_view connector_name,
     return std::nullopt;
   }
   const DrmOtherCard* card = it->compositor->card();
+  // Given up with its card: no CRTC since, even when an output that came back
+  // first has the card open again.
+  if (card != nullptr && !it->compositor->has_crtc()) {
+    return ReacquireCard(*it) ? std::optional(SpecFor(*it)) : std::nullopt;
+  }
   drmModeConnector* connector = drmModeGetConnector(
       card != nullptr ? card->fd() : drm_dev_->fd(), it->connector_id);
   if (connector == nullptr || connector->connection != DRM_MODE_CONNECTED ||

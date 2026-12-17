@@ -67,6 +67,11 @@ class DrmOutputProvider final : public IOutputProvider {
    * Must run on the thread the listener expects -- the caller marshals.
    */
   void RescanAndNotify();
+  // What the last rescan found, or SetOutputListener before any. Empty without
+  // a listener.
+  [[nodiscard]] const std::vector<OutputInfo>& LastOutputs() const {
+    return last_;
+  }
 
   /// Tells the provider a hotplug source is live, so SupportsHotplug() stops
   /// reporting that no callbacks are delivered.

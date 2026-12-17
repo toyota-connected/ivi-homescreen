@@ -150,6 +150,13 @@ int DrmSession::TakeDevice(const std::string& path) {
   return handle->fd;
 }
 
+void DrmSession::ReleaseDevice(const std::string& path, const int fd) {
+  seat_.release_device(path);
+  if (fd >= 0) {
+    ::close(fd);
+  }
+}
+
 drm::input::InputDeviceOpener DrmSession::InputOpener() {
   return seat_.input_opener();
 }

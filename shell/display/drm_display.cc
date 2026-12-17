@@ -37,6 +37,7 @@
 #include <drm-cxx/core/device.hpp>
 
 #include "asio/error.hpp"
+#include "asio/post.hpp"
 
 #include "backend/drm_kms_egl/drm_session.h"
 #include "cursor_kind.h"
@@ -251,10 +252,17 @@ DrmDisplay::DrmDisplay(SessionMode mode,
           [drm_seat]() { drm_seat->OnSessionPaused(); }));
       // Once per resume: when this display's card comes back.
       session_handlers_.push_back(session_->AddResumeHandler(
-          [drm_seat, path = device_path_](const std::string_view device,
-                                          int /*fd*/) {
+          [this, drm_seat, path = device_path_](const std::string_view device,
+                                                int /*fd*/) {
             if (homescreen::DrmSession::SameDevice(device, path)) {
               drm_seat->OnSessionResumed();
+              if (auto* ioc = app_ioc_.load(std::memory_order_acquire)) {
+                asio::post(*ioc, [this, alive = std::weak_ptr<bool>(alive_)] {
+                  if (!alive.expired()) {
+                    RescanOtherCards();
+                  }
+                });
+              }
             }
           }));
     }
@@ -612,6 +620,7 @@ void DrmDisplay::SetEventLoop(asio::io_context& ioc) {
   });
 
   hotplug_fd_.emplace(ioc, hotplug_->fd());
+  app_ioc_.store(&ioc, std::memory_order_release);
   ArmHotplugWait();
   output_provider_.SetHotplugAvailable(true);
   ihs::log::debug("[DrmDisplay] connector hotplug wired to the App reactor");
@@ -637,6 +646,19 @@ void DrmDisplay::SetOtherCardListener(OtherCardFn fn) {
   other_card_fn_ = std::move(fn);
 }
 
+void DrmDisplay::SetOtherCardRescanListener(OtherCardRescanFn fn) {
+  other_card_rescan_fn_ = std::move(fn);
+}
+
+void DrmDisplay::RescanOtherCards() {
+  for (const auto& card : other_cards_) {
+    card->provider.RescanAndNotify();
+    if (other_card_rescan_fn_) {
+      other_card_rescan_fn_(card->path, card->provider.LastOutputs());
+    }
+  }
+}
+
 void DrmDisplay::ArmHotplugWait() {
   if (!hotplug_fd_.has_value()) {
     return;
@@ -656,9 +678,7 @@ void DrmDisplay::ArmHotplugWait() {
         }
         if (hotplug_pending_) {
           output_provider_.RescanAndNotify();
-          for (const auto& card : other_cards_) {
-            card->provider.RescanAndNotify();
-          }
+          RescanOtherCards();
         }
         ArmHotplugWait();
       });

@@ -320,10 +320,18 @@ DrmCursor::DrmCursor(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 DrmCursor::~DrmCursor() = default;
 
 uint32_t DrmCursor::plane_id() const {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return 0;
+  }
   return impl_->renderer.reserved_plane_id();
 }
 
 void DrmCursor::Move(const int fb_x, const int fb_y) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   ApplyPendingShape();
   const int crtc_x = fb_x + impl_->letterbox_x;
   const int crtc_y = fb_y + impl_->letterbox_y;
@@ -334,23 +342,43 @@ void DrmCursor::Move(const int fb_x, const int fb_y) {
 }
 
 void DrmCursor::SetStagedMode(const bool enabled) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   impl_->staged = enabled;
 }
 
 bool DrmCursor::commits_atomically() const {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return false;
+  }
   return impl_->renderer.path() != drm::cursor::PlanePath::kLegacy;
 }
 
 void DrmCursor::SetMoveListener(std::function<void()> listener) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   const std::lock_guard<std::mutex> lock(impl_->listener_mtx);
   impl_->move_listener = std::move(listener);
 }
 
 bool DrmCursor::dirty() const {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return false;
+  }
   return impl_->dirty.load(std::memory_order_acquire);
 }
 
 void DrmCursor::Hide() {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   // In staged mode the compositor drives the plane; a self-commit here would
   // race it, so its next commit carries the change, as it does a move.
   if (impl_->staged) {
@@ -364,6 +392,10 @@ void DrmCursor::Hide() {
 }
 
 void DrmCursor::Show() {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   if (impl_->staged) {
     impl_->hidden.store(false, std::memory_order_release);
     MarkDirty();
@@ -375,6 +407,10 @@ void DrmCursor::Show() {
 }
 
 void DrmCursor::SetPosition(const int fb_x, const int fb_y) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return;
+  }
   if (!impl_->staged) {
     Move(fb_x, fb_y);  // legacy self-commit path (non-staging drivers)
     return;
@@ -393,6 +429,10 @@ void DrmCursor::MarkDirty() {
 }
 
 bool DrmCursor::Stage(drm::AtomicRequest& req, bool* const needs_modeset) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return false;
+  }
   ApplyPendingShape();
   if (needs_modeset != nullptr) {
     *needs_modeset = false;
@@ -438,6 +478,10 @@ bool DrmCursor::StageOff(drm::AtomicRequest& req) {
 }
 
 bool DrmCursor::StageEnabled(drm::AtomicRequest& req) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  if (!impl_) {
+    return false;
+  }
   if (!impl_->enabled) {
     return false;
   }
@@ -448,6 +492,12 @@ bool DrmCursor::SetShape(const char* const xcursor_name) {
   if (xcursor_name == nullptr) {
     // "none": the HW cursor's visibility is gated by pointer motion, not the
     // sprite, so leave the current sprite in place.
+    return true;
+  }
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  last_shape_.assign(xcursor_name);
+  last_argb_.clear();
+  if (!impl_) {
     return true;
   }
   const std::lock_guard<std::mutex> lock(impl_->shape_mtx);
@@ -466,6 +516,15 @@ bool DrmCursor::SetImage(const uint32_t* const argb,
   }
   const auto count = static_cast<size_t>(width) * height;
   std::vector<uint32_t> copy(argb, argb + count);
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  last_argb_ = copy;
+  last_argb_w_ = width;
+  last_argb_h_ = height;
+  last_argb_hot_x_ = hot_x;
+  last_argb_hot_y_ = hot_y;
+  if (!impl_) {
+    return true;
+  }
   const std::lock_guard<std::mutex> lock(impl_->shape_mtx);
   impl_->pending_argb = std::move(copy);
   impl_->pending_argb_w = width;
@@ -477,6 +536,27 @@ bool DrmCursor::SetImage(const uint32_t* const argb,
   // silently undo it.
   impl_->shape_dirty = false;
   return true;
+}
+
+void DrmCursor::Detach() {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  impl_.reset();
+}
+
+void DrmCursor::Attach(DrmCursor& fresh) {
+  const std::lock_guard<std::recursive_mutex> guard(impl_mu_);
+  {
+    const std::lock_guard<std::recursive_mutex> other(fresh.impl_mu_);
+    impl_ = std::move(fresh.impl_);
+  }
+  if (!last_argb_.empty()) {
+    const std::vector<uint32_t> argb = last_argb_;
+    (void)SetImage(argb.data(), last_argb_w_, last_argb_h_, last_argb_hot_x_,
+                   last_argb_hot_y_);
+  } else if (!last_shape_.empty()) {
+    const std::string shape = last_shape_;
+    (void)SetShape(shape.c_str());
+  }
 }
 
 void DrmCursor::ApplyPendingShape() {

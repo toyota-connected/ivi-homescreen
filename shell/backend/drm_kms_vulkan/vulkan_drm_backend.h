@@ -23,6 +23,7 @@
 #include <memory>
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -65,6 +66,10 @@
 namespace drm::scene {
 struct CommitReport;
 }  // namespace drm::scene
+
+namespace drm_kms_vulkan {
+class VulkanBackingStore;
+}  // namespace drm_kms_vulkan
 
 namespace homescreen {
 class DrmSession;
@@ -634,7 +639,37 @@ class VulkanDrmBackend final : public Backend {
   // fd and reads its own flips. own_card_master_ when it opened that card
   // itself (no seat) and so holds master on it.
   bool other_card_ = false;
+  // On the primary: guards the outputs on another card while the raster thread
+  // is in one, as that card is given up and taken again (#1035) on the
+  // platform thread. Never held while calling the session, whose pause and
+  // resume handlers take it.
+  std::mutex outputs_mu_;
+  // An output whose card is given up: its card, opened again for
+  // SetupCompositor to adopt. Platform thread.
+  std::optional<drm::Device> reopened_card_;
+  // What the engine draws into while the card is given up, and the buffers it
+  // held when that happened. Raster thread, under outputs_mu_.
+  struct OffscreenStore {
+    std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> store;
+    bool engine_owned = false;
+  };
+  std::vector<OffscreenStore> offscreen_;
+  std::vector<uint64_t> offscreen_modifiers_;
+  bool CreateOffscreenStore(uint32_t w, uint32_t h, FlutterBackingStore* out);
+  [[nodiscard]] bool IsOffscreen(const void* key) const;
+  // The output that owns its card's fd, or null: the others there borrow it.
+  [[nodiscard]] VulkanDrmBackend* CardOwner(std::string_view device) const;
+  // Give up the card at @p device if every output on it is gone.
+  void ReleaseCardIfUnused(const std::string& device);
+  // Free what this output has on its card. Under outputs_mu_.
+  void DetachFromCard();
+  // Take the card of @p output again and set it up as AddOutput does. False
+  // when the card or its connector is not to be had.
+  bool ReacquireCard(VulkanDrmBackend& output);
   bool own_card_master_ = false;
+  // This output opened its card, or took it from the session; the others on
+  // that card borrow its fd.
+  bool owns_card_fd_ = false;
   // On the primary: the outputs AddOutput made, in view order. Platform thread
   // grows it before the engine runs; read on every thread after.
   std::vector<std::unique_ptr<VulkanDrmBackend>> extra_outputs_;
@@ -831,6 +866,11 @@ class VulkanDrmBackend final : public Backend {
   // the drm-cxx scene/device headers stay out of this header (it is included by
   // FlutterView and other GL-free translation units).
   struct CompositorState;
+  // Make a fresh @p store drawable, with @p c's pool, and describe it to the
+  // engine.
+  void HandOver(CompositorState& c,
+                const drm_kms_vulkan::VulkanBackingStore& store,
+                FlutterBackingStore* out);
   // Allocate the buffers the GPU turns frames into, when it does, and the ring
   // the scene scans them out of.
   bool CreateTurnTargets(CompositorState& c, std::string& err) const;

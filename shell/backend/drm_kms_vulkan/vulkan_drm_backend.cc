@@ -557,6 +557,16 @@ VulkanDrmBackend::~VulkanDrmBackend() {
   // read() for good, and this destructor joining it. Then last first: an
   // output on another card can borrow the fd of the one added before it there.
   StopFlipReaders();
+  // After a card was given up and taken again the one that owns the fd need
+  // not be the first: the borrowers go before any owner.
+  for (auto& o : extra_outputs_) {
+    if (o->other_card_ && CardOwner(o->drm_device_) != o.get()) {
+      o.reset();
+    }
+  }
+  extra_outputs_.erase(
+      std::remove(extra_outputs_.begin(), extra_outputs_.end(), nullptr),
+      extra_outputs_.end());
   while (!extra_outputs_.empty()) {
     extra_outputs_.pop_back();
   }
@@ -1118,10 +1128,11 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // the whole card and could pick one the compositor is still driving -- and
   // may not be permitted at all.
   const bool discovered =
-      injected_fd_ >= 0
+      injected_fd_ >= 0 || reopened_card_.has_value()
           ? drm_kms_vulkan::DiscoverScanoutTarget(
-                injected_fd_, scanout_fourcc, mode_spec_, lease_connector_id_,
-                target, err, connector_name_, taken_crtcs_)
+                injected_fd_ >= 0 ? injected_fd_ : reopened_card_->fd(),
+                scanout_fourcc, mode_spec_, lease_connector_id_, target, err,
+                connector_name_, taken_crtcs_)
           : drm_kms_vulkan::DiscoverScanoutTarget(drm_device_, scanout_fourcc,
                                                   mode_spec_, connector_name_,
                                                   target, err, taken_crtcs_);
@@ -1193,6 +1204,10 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   std::optional<drm::Device> dev;
   if (injected_fd_ >= 0) {
     dev.emplace(drm::Device::from_fd(injected_fd_));
+  } else if (reopened_card_.has_value()) {
+    dev = std::move(reopened_card_);
+    reopened_card_.reset();
+    owns_card_fd_ = primary_->CardOwner(drm_device_) == nullptr;
   } else if (primary_ != nullptr && other_card_) {
     // Another card: through the session when there is one, so it is paused
     // and resumed with the rest, else opened here, taking master below. A
@@ -1214,6 +1229,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         return false;
       }
       dev.emplace(drm::Device::from_fd(fd));
+      owns_card_fd_ = true;
     } else {
       auto dev_exp = drm::Device::open(drm_device_);
       if (!dev_exp) {
@@ -1222,6 +1238,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
       }
       dev.emplace(std::move(dev_exp.value()));
       own_card_master_ = true;
+      owns_card_fd_ = true;
     }
   } else if (primary_ != nullptr) {
     // An additional output commits on the primary's fd, so the primary's flip
@@ -1707,7 +1724,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     bool reads_own = other_card_;
     if (other_card_) {
       for (const auto& o : primary_->extra_outputs_) {
-        if (o->other_card_ && o->compositor_ &&
+        // Itself is among them when its card was taken again.
+        if (o.get() != this && o->other_card_ && o->compositor_ &&
             o->compositor_->device.fd() == compositor_->device.fd()) {
           reads_own = false;
           break;
@@ -1782,20 +1800,32 @@ void VulkanDrmBackend::CreateCursor(
   // size, not the (possibly rotation-swapped) render size. The seat transforms
   // pointer positions from render space into this panel space before placing
   // the sprite.
-  cursor_ = homescreen::DrmCursor::Create(compositor_->device, scanout_crtc_id_,
-                                          connector_id, mode, mode.hdisplay,
-                                          mode.vdisplay, rotation_);
-  if (cursor_ && primary_ != nullptr && cursor_->commits_atomically()) {
+  auto cursor = homescreen::DrmCursor::Create(
+      compositor_->device, scanout_crtc_id_, connector_id, mode, mode.hdisplay,
+      mode.vdisplay, rotation_);
+  if (cursor && primary_ != nullptr && cursor->commits_atomically()) {
     // An overlay, or blocking commits: an additional output draws its cursor
     // into the frame instead, so it takes no plane from the others' layers.
-    cursor_.reset();
+    cursor.reset();
   }
+  if (cursor_) {
+    // Its card was given up and taken again; the seat has a pointer to this
+    // one.
+    if (cursor) {
+      cursor_->Attach(*cursor);
+    } else {
+      ihs::log::warn("[VulkanDrmBackend] view {}: its cursor plane is gone",
+                     view_id_);
+    }
+    return;
+  }
+  cursor_ = std::move(cursor);
 #endif
 #if BUILD_COMPOSITOR
   // No plane to show a cursor on (no cursor plane, no free overlay -- an i.MX
   // 8M Plus LCDIF has only its primary), or the HW cursor turned off: draw it
   // into the frame instead, as drm_kms_egl's GlCursor does.
-  if (!cursor_) {
+  if (!cursor_ && !composited_cursor_) {
     composited_cursor_ =
         homescreen::VulkanCursor::Create(physical_device_, device_);
     ihs::log::info(
@@ -1881,12 +1911,18 @@ bool VulkanDrmBackend::CreateBackingStoreCb(
                     config->view_id);
     return false;
   }
+  std::unique_lock<std::mutex> lock(self->outputs_mu_, std::defer_lock);
+  if (output->other_card_) {
+    lock.lock();
+  }
   return output->CreateBackingStoreImpl(config, out);
 }
 
 bool VulkanDrmBackend::CollectBackingStoreCb(const FlutterBackingStore* store,
                                              void* user_data) {
   auto* self = static_cast<VulkanDrmBackend*>(user_data);
+  // Looking for the owner reads every output.
+  const std::lock_guard<std::mutex> lock(self->outputs_mu_);
   VulkanDrmBackend* owner = self->OwnerOfStore(store);
   return (owner != nullptr ? owner : self)->CollectBackingStoreImpl(store);
 }
@@ -1898,6 +1934,10 @@ bool VulkanDrmBackend::PresentViewCb(const FlutterPresentViewInfo* info) {
     ihs::log::error("[VulkanDrmBackend] present for unknown view {}",
                     info->view_id);
     return false;
+  }
+  std::unique_lock<std::mutex> lock(self->outputs_mu_, std::defer_lock);
+  if (output->other_card_) {
+    lock.lock();
   }
   if (output != self) {
     // The engine set the ratio this view is laid out at on the primary, the
@@ -1933,7 +1973,7 @@ VulkanDrmBackend* VulkanDrmBackend::OwnerOfStore(
     return this;
   }
   for (auto& o : extra_outputs_) {
-    if (owns(o->compositor_.get())) {
+    if (owns(o->compositor_.get()) || o->IsOffscreen(store->user_data)) {
       return o.get();
     }
   }
@@ -1969,12 +2009,12 @@ void VulkanDrmBackend::ReportIfEngineNeverPresents() {
 bool VulkanDrmBackend::CreateBackingStoreImpl(
     const FlutterBackingStoreConfig* config,
     FlutterBackingStore* out) {
-  if (!compositor_) {
-    return false;
-  }
-  ReportIfEngineNeverPresents();
   const auto w = static_cast<uint32_t>(config->size.width);
   const auto h = static_cast<uint32_t>(config->size.height);
+  if (!compositor_) {
+    return CreateOffscreenStore(w, h, out);
+  }
+  ReportIfEngineNeverPresents();
 
   const int slot = AcquireScanoutSlot(w, h);
   if (slot < 0) {
@@ -2088,27 +2128,87 @@ bool VulkanDrmBackend::FinishBackingStore(const int slot,
   // Hand the engine an image in the layout it renders into. UNDEFINED as the
   // old layout discards the slot's prior contents — the engine fully repaints
   // each frame (avoid_backing_store_cache), so nothing is lost.
+  HandOver(c, *store, out);
+  return true;
+}
+
+void VulkanDrmBackend::HandOver(CompositorState& c,
+                                const drm_kms_vulkan::VulkanBackingStore& store,
+                                FlutterBackingStore* out) {
   SubmitImageBarrier(device_, c.barrier_pool, c.barrier_fence, graphics_queue_,
                      QueueMutex(),
-                     ColorBarrier(store->image(), VK_IMAGE_LAYOUT_UNDEFINED,
+                     ColorBarrier(store.image(), VK_IMAGE_LAYOUT_UNDEFINED,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
                                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
-  const void* key = store.get();
+  const void* key = &store;
   out->struct_size = sizeof(FlutterBackingStore);
   out->type = kFlutterBackingStoreTypeVulkan;
   out->user_data = const_cast<void*>(key);
   out->vulkan.struct_size = sizeof(FlutterVulkanBackingStore);
-  out->vulkan.image = store->flutter_image();
+  out->vulkan.image = store.flutter_image();
   out->vulkan.user_data = const_cast<void*>(key);
   out->vulkan.destruction_callback = [](void*) {};
+}
+
+bool VulkanDrmBackend::IsOffscreen(const void* key) const {
+  return std::any_of(
+      offscreen_.begin(), offscreen_.end(),
+      [key](const OffscreenStore& o) { return o.store.get() == key; });
+}
+
+bool VulkanDrmBackend::CreateOffscreenStore(const uint32_t w,
+                                            const uint32_t h,
+                                            FlutterBackingStore* out) {
+  if (primary_ == nullptr || !primary_->compositor_) {
+    return false;
+  }
+  auto it = std::find_if(offscreen_.begin(), offscreen_.end(),
+                         [w, h](const OffscreenStore& o) {
+                           return !o.engine_owned && o.store->width() == w &&
+                                  o.store->height() == h;
+                         });
+  if (it == offscreen_.end()) {
+    std::string err;
+    auto store = drm_kms_vulkan::VulkanBackingStore::Create(
+        physical_device_, device_, w, h, VK_FORMAT_B8G8R8A8_UNORM,
+        scanout_fourcc_, offscreen_modifiers_, err);
+    if (!store) {
+      ihs::log::error("[VulkanDrmBackend] view {}: offscreen store {}x{}: {}",
+                      view_id_, w, h, err);
+      return false;
+    }
+    offscreen_.push_back({std::move(store), false});
+    it = std::prev(offscreen_.end());
+  }
+  it->engine_owned = true;
+  // Recorded with the primary's pool: both are the raster thread's.
+  HandOver(*primary_->compositor_, *it->store, out);
   return true;
 }
 
 bool VulkanDrmBackend::CollectBackingStoreImpl(
     const FlutterBackingStore* store) {
+  for (auto it = offscreen_.begin(); it != offscreen_.end(); ++it) {
+    if (it->store.get() != store->user_data) {
+      continue;
+    }
+    it->engine_owned = false;
+    const bool another_idle = std::any_of(
+        offscreen_.begin(), offscreen_.end(), [&it](const OffscreenStore& o) {
+          return !o.engine_owned && o.store != it->store;
+        });
+    if (compositor_ || another_idle) {
+      // The card is back and nothing else will draw into it, or one is enough
+      // to draw frames nobody sees into.
+      ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_,
+                                                   d().vkDeviceWaitIdle);
+      offscreen_.erase(it);
+    }
+    return true;
+  }
   if (!compositor_) {
     return false;
   }
@@ -2282,6 +2382,7 @@ void VulkanDrmBackend::StartFlipReader() {
 }
 
 void VulkanDrmBackend::OnSessionPaused() {
+  const std::lock_guard<std::mutex> lock(outputs_mu_);
   for (auto& o : extra_outputs_) {
     o->PauseOutput();
   }
@@ -2318,12 +2419,15 @@ void VulkanDrmBackend::OnSessionResumed(const std::string_view device,
   // The additional outputs first: those on this card commit on the same fd,
   // and the baton this resume hands back asks for a frame every view draws.
   bool other_card_back = false;
-  for (auto& o : extra_outputs_) {
-    if (o->other_card_
-            ? homescreen::DrmSession::SameDevice(device, o->drm_device_)
-            : ours) {
-      o->ResumeOutput(new_fd);
-      other_card_back = other_card_back || o->other_card_;
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    for (auto& o : extra_outputs_) {
+      if (o->other_card_
+              ? homescreen::DrmSession::SameDevice(device, o->drm_device_)
+              : ours) {
+        o->ResumeOutput(new_fd);
+        other_card_back = other_card_back || o->other_card_;
+      }
     }
   }
   if (ours) {
@@ -4323,8 +4427,19 @@ bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
   if (count > 0) {
     layers_presented_ = true;
   }
+  if (!compositor_ && unplugged_.load(std::memory_order_acquire)) {
+    return true;  // its card is given up
+  }
   if (!compositor_ || !compositor_->scene) {
     return false;
+  }
+  // Drawn while its card was given up: ack it unshown, the next one is drawn
+  // into a buffer the card has.
+  for (size_t i = 0; i < count; ++i) {
+    if (layers[i]->type == kFlutterLayerContentTypeBackingStore &&
+        IsOffscreen(layers[i]->backing_store->user_data)) {
+      return true;
+    }
   }
   // Notes a previous present left without committing were for a frame that
   // never reached the display.
@@ -5746,7 +5861,8 @@ VulkanDrmBackend::OnAdditionalOutputReconfigured(
         device.empty() ? !o->other_card_
                        : o->other_card_ && homescreen::DrmSession::SameDevice(
                                                device, o->drm_device_);
-    if (on_card && o->scanout_connector_name_ == connector_name) {
+    if (on_card && o->compositor_ &&
+        o->scanout_connector_name_ == connector_name) {
       return o->OnOutputReconfigured() ? std::optional(o->SpecForView())
                                        : std::nullopt;
     }
@@ -5772,9 +5888,208 @@ std::optional<int64_t> VulkanDrmBackend::OnAdditionalOutputRemoved(
         "[VulkanDrmBackend] output '{}' (view {}) went away; dropping its "
         "frames until it is back",
         o->scanout_connector_name_, o->view_id_);
+    if (o->other_card_) {
+      ReleaseCardIfUnused(o->drm_device_);
+    }
     return o->view_id_;
   }
   return std::nullopt;
+}
+
+VulkanDrmBackend* VulkanDrmBackend::CardOwner(
+    const std::string_view device) const {
+  // Sharing an fd, the owner is the one that reads its flips.
+  for (const auto& o : extra_outputs_) {
+    if (o && o->other_card_ && o->compositor_ && o->owns_card_fd_ &&
+        homescreen::DrmSession::SameDevice(o->drm_device_, device)) {
+      return o.get();
+    }
+  }
+  return nullptr;
+}
+
+void VulkanDrmBackend::DetachFromCard() {
+  CompositorState& c = *compositor_;
+  // The card's reader is still running and lands the last flip.
+  for (int spin_ms = 0;
+       spin_ms < 100 && c.flip_pending.load(std::memory_order_acquire);
+       ++spin_ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  c.flip_pending.store(false, std::memory_order_release);
+  ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_, d().vkDeviceWaitIdle);
+#if HAVE_DRM_CURSOR
+  if (cursor_) {
+    cursor_->Detach();
+  }
+#endif
+#if BUILD_COMPOSITOR
+  // Cached per image view, and a new view can take a freed one's handle.
+  if (layer_compositor_) {
+    layer_compositor_->ClearFramebuffers();
+  }
+  if (turn_compositor_) {
+    turn_compositor_->ClearFramebuffers();
+  }
+  if (hud_cursor_compositor_) {
+    hud_cursor_compositor_->ClearFramebuffers();
+  }
+  DropPlaneLayers(c);
+  plane_backoff_.Accepted();
+  plane_layers_latched_off_ = false;
+#endif
+#if BUILD_HUD
+  if (hud_) {
+    hud_->DropFramebuffers();
+  }
+#endif
+  if (c.layer) {
+    c.scene->remove_layer(*c.layer);
+    c.layer.reset();
+  }
+  // Hands back what the platform views' producers are waiting for.
+  c.ring = nullptr;
+  c.scene.reset();
+#if BUILD_COMPOSITOR
+  DrainDeferredScanoutReleases(c);
+#endif
+  c.ring_owner.reset();
+  for (auto& [store, engine_owned, scene_source] : c.slots) {
+    scene_source.reset();
+    if (engine_owned) {
+      offscreen_.push_back({std::move(store), true});
+    }
+  }
+  for (auto& store : c.retired) {
+    offscreen_.push_back({std::move(store), true});
+  }
+  offscreen_modifiers_ = c.turn ? c.render_modifiers : c.scanout_modifiers;
+  {
+    const std::lock_guard<std::mutex> lock(mode_mu_);
+    mode_change_pending_.store(false, std::memory_order_release);
+  }
+  mode_unconfirmed_ = false;
+  reverting_extent_.store(false, std::memory_order_release);
+  if (plane_claims_) {
+    plane_claims_->Release(this);
+  }
+}
+
+void VulkanDrmBackend::ReleaseCardIfUnused(const std::string& device) {
+  std::vector<VulkanDrmBackend*> on_card;
+  for (const auto& o : extra_outputs_) {
+    if (!o->other_card_ ||
+        !homescreen::DrmSession::SameDevice(o->drm_device_, device)) {
+      continue;
+    }
+    if (!o->unplugged_.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (o->compositor_) {
+      on_card.push_back(o.get());
+    }
+  }
+  VulkanDrmBackend* const owner = CardOwner(device);
+  if (owner == nullptr) {
+    return;  // given up already
+  }
+  const int fd = owner->compositor_->device.fd();
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    for (VulkanDrmBackend* o : on_card) {
+      o->DetachFromCard();
+    }
+    // Before anything here waits for a flip on that fd itself.
+    owner->compositor_->StopFlipReader();
+    for (VulkanDrmBackend* o : on_card) {
+      if (o != owner) {
+        o->compositor_.reset();
+      }
+    }
+    // Drops master and closes the fd when it is ours.
+    owner->compositor_.reset();
+    owner->owns_card_fd_ = false;
+    owner->own_card_master_ = false;
+  }
+  if (session_ != nullptr) {
+    session_->ReleaseDevice(owner->drm_device_, fd);
+  }
+  ihs::log::info(
+      "[VulkanDrmBackend] released {}: none of its outputs is connected",
+      device);
+}
+
+bool VulkanDrmBackend::ReacquireCard(VulkanDrmBackend& output) {
+  const auto unavailable = [&output](const std::string& why) {
+    ihs::log::warn(
+        "[VulkanDrmBackend] output '{}' (view {}) is back, but cannot be set "
+        "up: {}. Trying again at the next connector event",
+        output.connector_name_, output.view_id_, why);
+    return false;
+  };
+  VulkanDrmBackend* const owner = CardOwner(output.drm_device_);
+  int taken_fd = -1;
+  if (owner != nullptr) {
+    output.reopened_card_.emplace(
+        drm::Device::from_fd(owner->compositor_->device.fd()));
+  } else if (session_ != nullptr) {
+    taken_fd = session_->TakeDevice(output.drm_device_);
+    if (taken_fd < 0) {
+      return unavailable("the session would not give " + output.drm_device_);
+    }
+    output.reopened_card_.emplace(drm::Device::from_fd(taken_fd));
+  } else {
+    auto dev = drm::Device::open(output.drm_device_);
+    if (!dev) {
+      return unavailable("drm::Device::open: " + dev.error().message());
+    }
+    if (drmSetMaster(dev->fd()) != 0) {
+      return unavailable("cannot be DRM master on " + output.drm_device_ +
+                         ": " + std::strerror(errno));
+    }
+    output.reopened_card_.emplace(std::move(dev.value()));
+    output.own_card_master_ = true;
+  }
+  (void)output.reopened_card_->enable_universal_planes();
+  (void)output.reopened_card_->enable_atomic();
+  output.taken_crtcs_.clear();
+  for (const auto& o : extra_outputs_) {
+    if (o.get() != &output && o->compositor_ &&
+        homescreen::DrmSession::SameDevice(o->drm_device_,
+                                           output.drm_device_)) {
+      output.taken_crtcs_.push_back(o->scanout_crtc_id_);
+    }
+  }
+  std::string err;
+  bool ok = false;
+  {
+    const std::lock_guard<std::mutex> lock(outputs_mu_);
+    ok = output.SetupCompositor(err);
+    if (ok) {
+      // Free the buffers the engine has handed back; the rest go as it does.
+      ihs::vulkan::QueueInterposer::DeviceWaitIdle(device_,
+                                                   d().vkDeviceWaitIdle);
+      output.offscreen_.erase(
+          std::remove_if(
+              output.offscreen_.begin(), output.offscreen_.end(),
+              [](const OffscreenStore& o) { return !o.engine_owned; }),
+          output.offscreen_.end());
+      output.session_paused_.store(
+          session_paused_.load(std::memory_order_acquire),
+          std::memory_order_release);
+    }
+  }
+  if (!ok) {
+    output.compositor_.reset();
+    output.reopened_card_.reset();
+    output.own_card_master_ = false;
+    output.owns_card_fd_ = false;
+    if (taken_fd >= 0) {
+      session_->ReleaseDevice(output.drm_device_, taken_fd);
+    }
+    return unavailable(err);
+  }
+  return true;
 }
 
 std::optional<Backend::ViewOutputSpec>
@@ -5787,8 +6102,15 @@ VulkanDrmBackend::OnAdditionalOutputReturned(
                        : o->other_card_ && homescreen::DrmSession::SameDevice(
                                                device, o->drm_device_);
     if (!on_card || o->scanout_connector_name_ != connector_name ||
-        !o->unplugged_.load(std::memory_order_acquire) || !o->compositor_) {
+        !o->unplugged_.load(std::memory_order_acquire)) {
       continue;
+    }
+    if (!o->compositor_) {
+      if (!o->other_card_ || !ReacquireCard(*o)) {
+        return std::nullopt;
+      }
+      o->unplugged_.store(false, std::memory_order_release);
+      return o->SpecForView();
     }
     const int fd = o->compositor_->device.fd();
     drmModeConnector* connector =

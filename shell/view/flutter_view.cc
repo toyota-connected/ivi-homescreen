@@ -1470,10 +1470,10 @@ bool FlutterView::OnOutputReconfigured() {
   return true;
 }
 
-void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
+bool FlutterView::BringBackAdditionalOutput(const std::string_view output_name,
                                             const std::string_view device) {
   if (!m_backend || !m_flutter_engine || !m_flutter_engine->IsRunning()) {
-    return;
+    return false;
   }
   // A parked output back first: it needs its view, and a frame, whatever its
   // mode now is.
@@ -1508,6 +1508,15 @@ void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
         back->view_id, output_name, back->width, back->height,
         was_removed ? "added it back" : "presenting again",
         static_cast<int>(r));
+    return true;
+  }
+  return false;
+}
+
+void FlutterView::OnAdditionalOutputChanged(const std::string_view output_name,
+                                            const std::string_view device) {
+  if (!m_backend || !m_flutter_engine || !m_flutter_engine->IsRunning() ||
+      BringBackAdditionalOutput(output_name, device)) {
     return;
   }
   const auto spec =

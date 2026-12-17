@@ -982,6 +982,18 @@ class DrmBackend : public Backend, public IFlipSink {
   std::unordered_map<int64_t, DrmCompositor*> view_outputs_;
   [[nodiscard]] DrmCompositor* CompositorForView(int64_t view_id) const;
 
+  // Guards which compositor each view has, and the compositors of outputs on
+  // another card while the raster thread is in one: that card is given up and
+  // taken again (#1035) on the platform thread. Never held while calling the
+  // session, whose pause and resume handlers take it.
+  mutable std::mutex outputs_mu_;
+  // Compositors whose card was given up, until the engine has collected their
+  // stores. Freed on the raster thread, with the GL context. Under outputs_mu_.
+  std::vector<std::unique_ptr<DrmCompositor>> retired_compositors_;
+  void ReapRetiredCompositorsLocked();
+  // Give up @p card if every output on it is gone.
+  void ReleaseCardIfUnused(DrmOtherCard& card);
+
   // Additional outputs this backend drives for one engine: each owns a
   // compositor bound to its own CRTC, sharing this backend's EGL/GBM. Built by
   // AddOutput; destroyed with the backend.
@@ -1013,6 +1025,14 @@ class DrmBackend : public Backend, public IFlipSink {
     // display's preferred one.
     std::string mode_spec{};
   };
+  // A compositor for @p output on @p ctx, and the output's from now on; the one
+  // it had is retired. Under outputs_mu_.
+  void ReplaceCompositorLocked(ExtraOutput& output,
+                               const DrmOutputContext& ctx,
+                               bool unplugged);
+  // Take the card of @p output again if it was given up, and set the output up
+  // as AddOutput does. False when the card or its connector is not to be had.
+  bool ReacquireCard(ExtraOutput& output);
   // Give @p output, just added, a cursor.
   void CreateCursorFor(ExtraOutput& output, const DrmOutputContext& out) const;
   [[nodiscard]] static ViewOutputSpec SpecFor(const ExtraOutput& o);
