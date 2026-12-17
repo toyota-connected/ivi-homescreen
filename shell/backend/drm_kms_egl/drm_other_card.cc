@@ -147,16 +147,18 @@ void DrmOtherCard::StopFlipReader() {
   if (flip_ioc_ == nullptr) {
     return;
   }
+  // The reader first: it re-arms the descriptor from its own thread, and a
+  // descriptor is not to be used from two at once. stop() wakes it.
+  flip_work_.reset();
+  flip_ioc_->stop();
+  if (flip_thread_.joinable()) {
+    flip_thread_.join();
+  }
   if (flip_descriptor_.has_value()) {
     std::error_code ec;
     flip_descriptor_->cancel(ec);
     (void)flip_descriptor_->release();
     flip_descriptor_.reset();
-  }
-  flip_work_.reset();
-  flip_ioc_->stop();
-  if (flip_thread_.joinable()) {
-    flip_thread_.join();
   }
   flip_ioc_.reset();
 }

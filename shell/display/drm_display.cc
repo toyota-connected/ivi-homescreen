@@ -557,18 +557,21 @@ void DrmDisplay::StopFlipReader() {
   if (!flip_reader_running_) {
     return;
   }
-  if (flip_descriptor_.has_value()) {
-    std::error_code ec;
-    flip_descriptor_->cancel(ec);       // wake the reader out of epoll_wait
-    (void)flip_descriptor_->release();  // detach the fd; drm_dev_ closes it
-    flip_descriptor_.reset();
-  }
+  // The reader first: it re-arms the descriptor from its own thread, and a
+  // descriptor is not to be used from two at once. stop() wakes it out of
+  // epoll_wait.
   flip_work_.reset();  // drop the work guard so run() can return
   if (flip_ioc_) {
     flip_ioc_->stop();
   }
   if (flip_thread_.joinable()) {
     flip_thread_.join();
+  }
+  if (flip_descriptor_.has_value()) {
+    std::error_code ec;
+    flip_descriptor_->cancel(ec);
+    (void)flip_descriptor_->release();  // detach the fd; drm_dev_ closes it
+    flip_descriptor_.reset();
   }
   flip_ioc_.reset();
   flip_reader_running_ = false;
