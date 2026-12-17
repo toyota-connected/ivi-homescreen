@@ -1369,7 +1369,11 @@ class PooledBuffer {
     if (bo_ == nullptr) {
       return false;
     }
-    const int fd = gbm_bo_get_fd(bo_);
+    // Read-write: every later fd is the same file with the first one's mode.
+    // Mesa 25's gbm exports read-only, and lavapipe maps an import to write.
+    int fd = -1;
+    drmPrimeHandleToFD(drm_fd, gbm_bo_get_handle(bo_).u32,
+                       DRM_CLOEXEC | DRM_RDWR, &fd);
     struct stat st{};
     if (fd < 0 || fstat(fd, &st) != 0) {
       return false;
@@ -1430,6 +1434,8 @@ TEST_F(VulkanDrmVkms, AFreedImportIsReusedForTheSameDmabuf) {
     GTEST_SKIP() << "this device does not import a LINEAR dma-buf";
   }
   const VkImage image = first.image;
+  // What an import holds is the driver's business: one fd, or two on lavapipe.
+  const int imported = FdsOn(buffer.ino());
   importer.Destroy(&first);
   EXPECT_EQ(importer.Pooled(), 1u);
 
@@ -1437,7 +1443,7 @@ TEST_F(VulkanDrmVkms, AFreedImportIsReusedForTheSameDmabuf) {
   ASSERT_TRUE(importer.Import(buffer.Frame(), &second));
   EXPECT_EQ(second.image, image) << "imported again rather than reused";
   EXPECT_EQ(importer.Pooled(), 0u);
-  EXPECT_LE(FdsOn(buffer.ino()), base + 1)
+  EXPECT_EQ(FdsOn(buffer.ino()), imported)
       << "the submitted fd was kept beside the pooled import";
 
   importer.Destroy(&second);
