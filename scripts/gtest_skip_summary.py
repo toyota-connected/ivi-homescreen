@@ -11,14 +11,19 @@
 # unnoticed (#857).  This puts the skips in the job summary, and prints a
 # workflow warning when there are any, so a skip reads as a skip.
 #
-#   scripts/gtest_skip_summary.py <report-dir> [<summary-file>]
+#   scripts/gtest_skip_summary.py [--fail-on <regex>] <report-dir> [<summary-file>]
 #
 # The table goes to <summary-file> (appended; $GITHUB_STEP_SUMMARY in CI), or
 # to stdout without one.  The warning always goes to stdout, where the runner
 # reads workflow commands.
+#
+# --fail-on makes a skip whose reason matches the regex an error: the job set up
+# what those cases need, so a skip means they lost it.
 
+import argparse
 import io
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -47,27 +52,38 @@ def plural(count, word, words):
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        raise SystemExit("usage: gtest_skip_summary.py <report-dir> [<summary-file>]")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fail-on", metavar="REGEX", type=re.compile)
+    parser.add_argument("report_dir", type=Path)
+    parser.add_argument("summary_file", nargs="?")
+    args = parser.parse_args()
     out = io.StringIO()
-    warning = summarize(Path(sys.argv[1]), out)
-    if len(sys.argv) == 3:
-        with open(sys.argv[2], "a") as summary:
+    warning, refused = summarize(args.report_dir, out, args.fail_on)
+    if args.summary_file:
+        with open(args.summary_file, "a") as summary:
             summary.write(out.getvalue())
     else:
         sys.stdout.write(out.getvalue())
     if warning:
         print(warning)
+    for binary, suite, reason, count in refused:
+        print(
+            f"::error title=Skipped tests::{binary}: "
+            f"{plural(count, 'case', 'cases')} of {suite} skipped, and this job "
+            f"set up what they need: {reason}"
+        )
+    return 1 if refused else 0
 
 
-def summarize(report_dir, out):
-    """Writes the table to `out`; returns the warning command, or None."""
+def summarize(report_dir, out, fail_on=None):
+    """Writes the table to `out`; returns the warning command, or None, and the
+    skips whose reason matches `fail_on`."""
     reports = sorted(report_dir.glob("*.json"))
     if not reports:
         # The tests did not run (a failed build, say); that failure is already
         # reported where it happened.
         print(f"No googletest reports in {report_dir}.", file=out)
-        return None
+        return None, []
 
     rows = []
     reasons = {}
@@ -97,7 +113,7 @@ def summarize(report_dir, out):
         file=out,
     )
     if not total_skipped:
-        return None
+        return None, []
     print(file=out)
     print("### Skipped", file=out)
     print(file=out)
@@ -107,13 +123,19 @@ def summarize(report_dir, out):
         reason = reason.replace("|", "\\|").replace("\n", " ") or "(none given)"
         print(f"| {binary} | {suite} | {count} | {reason} |", file=out)
     binaries = len({key[0] for key in reasons})
-    return (
+    refused = [
+        (binary, suite, " ".join(reason.split()), count)
+        for (binary, suite, reason), count in sorted(reasons.items())
+        if fail_on and fail_on.search(reason)
+    ]
+    warning = (
         f"::warning title=Skipped tests::"
         f"{plural(total_skipped, 'test case', 'test cases')} skipped in "
         f"{plural(binaries, 'binary', 'binaries')}; the job summary lists them "
         "and why"
     )
+    return warning, refused
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

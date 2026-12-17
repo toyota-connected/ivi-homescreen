@@ -412,15 +412,10 @@ jobs:
             # never the file, so the retry decided every download failure was
             # "something other than a download" and gave up on the first
             # attempt. The retry has therefore never once fired.
-            # ENABLE_OSGI because these artifacts are the only ones that can
-            # answer the question CI cannot. The OSGi multi-bundle harness needs
-            # two connected scanout connectors on one card, and a hosted runner
-            # has none: vkms gives one connector per card, and the configfs
-            # interface that would provision a pair registers no subsystem on
-            # 6.17.0-1022-azure. A Pi 4 has two HDMI connectors on one vc4 card,
-            # which is exactly that topology -- so B1 (two engines), B2 (both
-            # outputs) and B3 (critical-first ordering) can finally run there.
-            # B3 is the one unit tests can only assert against a fake.
+            # ENABLE_OSGI so the OSGi multi-bundle harness can run on a board.
+            # It needs two connected scanout connectors on one card, and a Pi 4
+            # has two HDMI connectors on one vc4 card. The vkms-smoke job in
+            # drm-kms.yml runs it on a virtual card; this is for real hardware.
             #
             # Without the define the binary carries no [osgi] strings, and
             # osgi_multi_bundle.sh reports "osgi-build skip" -- a skip that

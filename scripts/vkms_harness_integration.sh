@@ -153,20 +153,18 @@ if [[ -n "${OSGI_BUNDLE}" ]]; then
 
     # The same two bundles again, headless: software backend, 'none' sink.
     #
-    # The KMS legs above need one card carrying two connectors, and a hosted
-    # runner cannot supply one. Its vkms has no configfs interface -- configfs is
-    # mounted, /sys/kernel/config simply has no vkms subsystem -- so vkms_dual.sh
-    # dies in ensure_module and provisions nothing. Both legs then skip at the
-    # connector gate, which is how B3, the critical-first ordering guarantee and
-    # the one property unit tests can only assert against a fake host, came to be
-    # asserted nowhere on CI while the job stayed green.
+    # The KMS legs above need one card carrying two connectors, which vkms can
+    # make only on a kernel with its configfs interface. Where the runner has
+    # none, both legs skip at the connector gate, and B3, the critical-first
+    # ordering guarantee and the one property unit tests can only assert against
+    # a fake host, would be asserted nowhere.
     #
     # Headless drops the display and keeps everything else: two engines, the full
     # lifecycle state machine, and the activator handshake over both transports.
     # B2 and B5 skip there, because per-bundle output pinning and real page flips
     # are claims about hardware this mode does not have. This does not replace the
-    # KMS legs -- they remain the only proof of those two -- it covers what they
-    # cannot reach on this runner.
+    # KMS legs -- they remain the only proof of those two -- it covers what is
+    # left without such a card.
     #
     # REQUIRE_RUN=1 unconditionally, unlike the legs above, which take it from
     # whether vkms_dual.sh provisioned. Headless has no such prerequisite: there
