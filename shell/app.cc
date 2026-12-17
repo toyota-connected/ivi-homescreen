@@ -639,6 +639,9 @@ void App::OnDisplayOutputsChanged(IDisplay* display,
         // Its output is back, so undo the park. The view is not moved onto it
         // here -- that needs the rebind path -- but a parked view must not
         // stay parked once the display it was waiting for is present.
+        view->NoteOutputReturned();
+        // It may be another monitor, at another mode.
+        view->OnOutputReconfigured();
         view->Resume();
         break;
       case homescreen::OutputTransition::kLost:

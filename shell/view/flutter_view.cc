@@ -948,6 +948,9 @@ std::optional<std::string> FlutterView::BoundOutput() const {
 }
 
 std::optional<homescreen::OutputRef> FlutterView::BoundOutputRef() const {
+  if (m_output_lost) {
+    return std::nullopt;
+  }
   // Ask the backend first: it is the only party that knows which output was
   // actually programmed, including the connector it picked on its own when no
   // [view.output] constraint applied. Only the Wayland backends have nothing
