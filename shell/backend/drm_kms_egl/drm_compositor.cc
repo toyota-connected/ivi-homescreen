@@ -398,6 +398,9 @@ DrmCompositor::DrmCompositor(DrmBackend* backend,
                            : static_cast<uint32_t>(std::min<uint64_t>(
                                  repaint_window_base_ns_, UINT32_MAX)),
                        std::memory_order_release);
+  // Last: a flip reader may call either from here on.
+  FlipSinks::Add(this);
+  FlipSinks::Add(&cursor_flip_sink_);
 }
 
 const drm::Device& DrmCompositor::card_device() const {
@@ -450,6 +453,10 @@ DrmCompositor::~DrmCompositor() {
     cursor_thread_.join();
   }
   (void)WaitForPendingFlip();
+  // Before anything a handler looks at goes. Waits out one still running: the
+  // flag it clears is not the end of it.
+  FlipSinks::Remove(&cursor_flip_sink_);
+  FlipSinks::Remove(this);
   // The final flip is done, so anything held for its post-flip release is now
   // off the plane -- return it so producers aren't left blocked on a ring slot.
   DrainDeferredScanoutReleases();

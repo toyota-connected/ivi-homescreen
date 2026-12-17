@@ -441,6 +441,8 @@ DrmBackend::DrmBackend(DrmConfig cfg, homescreen::DrmSession* session)
   // DrmSeat feeds RecordInput, both marshaled onto the platform task runner.
   InitMotionToPhoton();
   BuildStallDetector();
+  // Last: a flip reader may call it from here on.
+  FlipSinks::Add(this);
 }
 
 homescreen::ICursorPositionSink* DrmBackend::gl_cursor() const {
@@ -463,6 +465,9 @@ DrmBackend::~DrmBackend() {
   // otherwise commit a frame while we are tearing the surface down.
   DropQueuedFlip();
   (void)WaitForPendingFlip();
+  // Before the compositors and the stall detector its handler uses go. Waits
+  // out a handler still running: it clears the flag above partway through.
+  FlipSinks::Remove(this);
 
   // Release the GL-composited cursor's GL objects while the context is current.
   if (gl_cursor_ && egl_display_ != EGL_NO_DISPLAY &&
@@ -2067,7 +2072,12 @@ void DrmBackend::UnifiedPageFlipHandler(int /*fd*/,
   // for the vsync-driving output, returns the baton (see DeliverVsyncFromFlip).
   // This lets one backend's flip reader serve several compositors (one per
   // output) without a CRTC id in the v2 event.
-  static_cast<IFlipSink*>(user_data)->OnFlipEvent(sequence, tv_sec, tv_usec);
+  //
+  // Only to a sink that still exists: a late event for one already destroyed
+  // is dropped (see FlipSinks).
+  if (!FlipSinks::Dispatch(user_data, sequence, tv_sec, tv_usec)) {
+    ihs::log::debug("[DrmBackend] flip event for a sink that is gone; dropped");
+  }
 }
 
 void DrmBackend::DeliverVsyncFromFlip(const unsigned int tv_sec,
@@ -2093,6 +2103,11 @@ void DrmBackend::DeliverVsyncFromFlip(const unsigned int tv_sec,
 void DrmBackend::OnFlipEvent(const unsigned int sequence,
                              const unsigned int tv_sec,
                              const unsigned int tv_usec) {
+  // Present() wrote the pending fields before arming the latch, with a
+  // release. The kernel orders that before this event, but nothing the
+  // language can see does; reading the latch first makes those writes visible
+  // here.
+  (void)flip_pending_.load(std::memory_order_acquire);
   // The frame this flip shows, read before the completion promotes a queued
   // one into pending.
   const uint64_t shown = pending_serial_;
