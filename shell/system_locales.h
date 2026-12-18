@@ -35,8 +35,9 @@ struct SystemLocale {
 // environment variables, read close to the way glibc's gettext reads them:
 // the locale is the first set of LC_ALL, LC_MESSAGES and LANG, and LANGUAGE
 // (a list such as "ja:en") goes before it, but only when the locale names a
-// language. Codeset and modifier are dropped ("ja_JP.UTF-8" is ja-JP).
-// Empty when no language is set.
+// language. C or POSIX in LANGUAGE ends the list there, without the locale.
+// Codeset and modifier are dropped ("ja_JP.UTF-8" is ja-JP). Empty when no
+// language is set.
 //
 // Unlike gettext, C.UTF-8 counts as C, and a locale that is not installed
 // still counts: the app has its own translations, so the system does not
