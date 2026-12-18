@@ -48,14 +48,25 @@ std::string Upper(std::string_view s) {
   return out;
 }
 
+// "ja_JP.UTF-8@modifier" -> "ja_JP".
+std::string_view StripCodesetAndModifier(std::string_view value) {
+  value = value.substr(0, value.find('@'));
+  return value.substr(0, value.find('.'));
+}
+
+// C or POSIX, with or without a codeset: the user wants no translation.
+bool IsUntranslated(std::string_view value) {
+  value = StripCodesetAndModifier(value);
+  return value == "C" || value == "POSIX";
+}
+
 // "ja_JP.UTF-8@modifier" -> ja-JP; nullopt for C, POSIX and anything that
 // is not language[_territory].
 std::optional<SystemLocale> ParseOne(std::string_view value) {
-  value = value.substr(0, value.find('@'));
-  value = value.substr(0, value.find('.'));
-  if (value.empty() || value == "C" || value == "POSIX") {
+  if (IsUntranslated(value)) {
     return std::nullopt;
   }
+  value = StripCodesetAndModifier(value);
   const auto underscore = value.find('_');
   const std::string_view language = value.substr(0, underscore);
   if (language.size() < 2 || language.size() > 3 || !AllAlpha(language)) {
@@ -106,7 +117,12 @@ std::vector<SystemLocale> ParseSystemLocales(const std::string_view language,
   std::string_view rest = language;
   while (!rest.empty()) {
     const auto colon = rest.find(':');
-    if (const auto locale = ParseOne(rest.substr(0, colon))) {
+    const auto entry = rest.substr(0, colon);
+    // Nothing after C counts, the locale itself included.
+    if (IsUntranslated(entry)) {
+      return locales;
+    }
+    if (const auto locale = ParseOne(entry)) {
       add(*locale);
     }
     rest = colon == std::string_view::npos ? std::string_view()

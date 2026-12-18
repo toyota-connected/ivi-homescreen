@@ -60,6 +60,18 @@ TEST(SystemLocales, LanguageListGoesFirstOnlyWithARealLocale) {
   EXPECT_TRUE(ParseSystemLocales("ja", "", "", "").empty());
 }
 
+TEST(SystemLocales, CEndsTheLanguageList) {
+  EXPECT_TRUE(ParseSystemLocales("C", "", "", "ja_JP.UTF-8").empty());
+  EXPECT_TRUE(ParseSystemLocales("C:de", "", "", "en_US.UTF-8").empty());
+  EXPECT_TRUE(ParseSystemLocales("POSIX:de", "", "", "en_US.UTF-8").empty());
+  EXPECT_TRUE(ParseSystemLocales("C.UTF-8:de", "", "", "en_US.UTF-8").empty());
+  EXPECT_EQ(ParseSystemLocales("de:C:fr", "", "", "ja_JP.UTF-8"),
+            (Locales{{"de", ""}}));
+  // An entry that names no language is only skipped.
+  EXPECT_EQ(ParseSystemLocales("english:de", "", "", "en_US.UTF-8"),
+            (Locales{{"de", ""}, {"en", "US"}}));
+}
+
 TEST(SystemLocales, NoLanguageWithoutALocale) {
   EXPECT_TRUE(ParseSystemLocales("", "", "", "").empty());
   EXPECT_TRUE(ParseSystemLocales("", "", "", "C").empty());
