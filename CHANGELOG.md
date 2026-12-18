@@ -1,5 +1,146 @@
 # Changelog
 
+## v3.2.0
+
+One engine can drive several outputs on both DRM backends and both Wayland
+ones, each with its own view. Apps can ask for system, output and backlight
+information over a new `ihs/platform` channel, and Flutter gets the system's
+languages.
+
+### Upgrading
+
+- Flutter gets the languages in `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`,
+  where it always got en-US. A device that sets one of them to another language
+  switches its apps to it. With none set, or `C`, it is still en-US (#1055,
+  #1057)
+- the Flutter pin goes from 3.47.2 to 3.50.2 (#923, #951)
+- plugins are destroyed when the shell shuts down, after the engine stops.
+  Their destructors never ran before (#927)
+- the `ihs_shared` ABI goes from 1.23 to 1.31, with additions only
+
+### Several outputs
+
+- each additional `[[view.output]]` is a view of its own, with its own display,
+  pixel ratio and frame clock, on drm-kms-vulkan, wayland-egl and
+  wayland-vulkan as on drm-kms-egl (#970, #972, #975, #981, #1000)
+- platform views work in any of an engine's views (#978)
+- on the DRM backends, outputs can be on more than one card, with one seat
+  session for all of them. A card is released once its outputs are all gone
+  (#1001, #1003, #1019, #1050)
+- an additional output takes a `mode` (#1045), is parked while its connector is
+  gone (#1034), and follows a monitor of another resolution, as the first
+  output does (#1047, #1049)
+- pointer, touch, cursor, HUD and view focus reach additional DRM outputs
+  (#1040, #1044)
+- outputs of one card stay off each other's planes on drm-kms-vulkan (#1017)
+- keyboard focus and text input go per view on Wayland (#1020)
+- view 0 binds to its output by handle, for compositors that send no output
+  names (#976)
+
+### The ihs/platform channel
+
+- system, memory and network information (#993)
+- each view's output, and an event when one changes (#994)
+- `setPixelRatio` and `resetPixelRatio`, `resize` and `resetSize` (#996, #997)
+- the screen backlight: read and set it, matched to its output (#999, #1014)
+- the Dart side is `packages/ihs_platform`
+
+### Configuration
+
+- `[view] reference_dpi` and `--reference-dpi` derive the pixel ratio from the
+  panel's density, on the DRM backends (#948, #969)
+- `[global] memory_pressure` tells the engines when memory runs low, so apps
+  drop their caches. Off by default (#1015)
+- `[view.engine] runtime_mode = "jit_release"` turns Dart asserts off for a
+  jit_release engine (#988)
+
+### Security
+
+- `BUILD_SECURITY_HARDENING` adds a `[security]` table that can log, or stop
+  the shell, when a tracer is attached or a library is injected through the
+  loader, and check the engine's persistent cache for tampering. Off by
+  default, in the build and in the table (#1026, #1027, #1028, #1030, #1032)
+
+### DRM/KMS
+
+- `drm-lease-manager-{vulkan,egl,software}` scan out on a lease from the AGL
+  DRM lease manager (#1011, #1013). A lease can hold several outputs (#1018)
+- drm-kms-vulkan runs on GPUs with no DRM format modifiers, and on VeriSilicon
+  (i.MX 8M Plus) with linear images and CPU fences (#928, #929, #930, #934)
+- drm-kms-vulkan draws the cursor into the frame when there is no cursor plane
+  (#932), and adopts a refresh-only mode change (#944)
+- on a Raspberry Pi 4, drm-kms-vulkan always scans out contiguous memory, where
+  the screen could stay black (#1039), and a view whose buffers the display
+  cannot follow is composited, where it could stop and jump between old frames
+  (#1046)
+- only a frame with a platform view waits for the repaint window, and on
+  drm-kms-egl the window follows the composite time (#982, #984, #998)
+- drm-kms-egl: races between flips and teardown are fixed, and a platform view
+  on a plane no longer starts at 30 fps on a Raspberry Pi 4 (#1053)
+- drm-kms-egl adopts a resolution change with the compositor on (#986)
+- a card that comes from the seat without DRM master is refused at startup,
+  with the reason (#945)
+- plugin textures show on drm-kms-egl (#917)
+- exit no longer frees the GBM device twice on Vivante EGL (#942)
+- drm-cxx 5.4.0: the cursor does not flash at its old place when it crosses
+  outputs, and a console switch leaks no fds (#1048, #1051, #1054)
+
+### Wayland
+
+- every seat's pointer, keyboard and touch work at the same time (#1021)
+- the engine is called on its platform thread, on every backend, and the
+  pointer event sequence is fixed (#960)
+
+### Headless
+
+- plugin textures show on headless-egl (#917, #920)
+- headless-egl keeps rendering when the encoder cannot start, and
+  `IVI_ENC_SINK=none` renders without one (#989, #990)
+
+### Platform views and textures
+
+- a texture producer can pace itself to the engine's frames, or to the display
+  of any view (#952, #981)
+- a factory is told which Flutter view to expect (#987)
+- the shell reports how long a view's frame takes to reach the screen (#939)
+- a GL texture the producer names again each frame (#950), and the texture
+  registrar for a library with no plugin registrar (#949)
+- plugins can hold off teardown while they use the GPU, and teardown waits up
+  to 500 ms for them (#922, #926)
+- the native context queries work with `BUILD_COMPOSITOR=OFF` (#925)
+- a create that makes no view is reported to the app, and shared-memory views
+  find a device on Vulkan drivers that do not name one (#937)
+- wayland-vulkan reports that it has no GL context, so a plugin does not draw
+  into nothing (#924)
+
+### Shell
+
+- a message a plugin sends from its own thread never waits for the platform
+  thread, which could deadlock or hang the exit (#931, #1033)
+- a plugin that waits for the Vulkan queue to go idle no longer stalls the
+  raster thread (#943)
+- the first log calls from several threads no longer race (#947)
+
+### Location
+
+- `kalman.ctrv` finds its course before it runs on it, uses the one a fix
+  reports, and its noise no longer depends on the measurement rate (#1037,
+  #1041, #1043)
+
+### Build, tests and docs
+
+- packages carry `LICENSE` and `THIRD_PARTY_NOTICES` (#916)
+- the SBOM is also written as SPDX 2.3 (#935)
+- the dual-output display tests and the Wayland smoke test run in CI (#921,
+  #1052), and skipped test cases are listed (#936)
+- `ihs_shared` is built with the sanitizer the build asks for (#940)
+- the vkms tests run one at a time (#1016), and unit tests link without a GL
+  backend (#933)
+
+### Contributors
+
+Daniel Kastl, Joel Winarske, Stefan de Kraker
+
 ## v3.1.0
 
 Platform views now draw every mutation Flutter gives them, `--drm-rotation`
