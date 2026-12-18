@@ -41,6 +41,7 @@ add_executable(${PROJECT_NAME}
         libflutter_engine.cc
         main.cc
         main_loop_waker.cc
+        system_locales.cc
         profiling/frame_profile.cc
         profiling/motion_to_photon.cc
         # Backend-spanning vsync baton machinery (Wayland/DRM/software providers

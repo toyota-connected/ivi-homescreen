@@ -51,6 +51,7 @@
 #include "watchdog/watchdog.h"
 #endif
 #include "main_loop_waker.h"
+#include "system_locales.h"
 #include "utils.h"
 
 #if BUILD_BACKEND_DRM_KMS_EGL
@@ -1082,16 +1083,40 @@ bool Engine::SendPlatformMessage(const char* channel,
   });
 }
 
-// Passes locale information to the Flutter engine.
+// Passes the user's languages to the Flutter engine, so that an app follows
+// the system language (LANG and friends) as it does on other Linux
+// embedders. Falls back to the compiled-in default when none is set.
 void Engine::SetUpLocales() const {
-  constexpr FlutterLocale locale = {.struct_size = sizeof(FlutterLocale),
-                                    .language_code = kDefaultLocaleLanguageCode,
-                                    .country_code = kDefaultLocaleCountryCode,
-                                    .script_code = kDefaultLocaleScriptCode,
-                                    .variant_code = nullptr};
+  std::vector<SystemLocale> system_locales = SystemLocales();
+  // The script code is only known for the compiled-in default.
+  const char* default_script_code = nullptr;
+  if (system_locales.empty()) {
+    system_locales.push_back(
+        {kDefaultLocaleLanguageCode, kDefaultLocaleCountryCode});
+    if (kDefaultLocaleScriptCode[0] != '\0') {
+      default_script_code = kDefaultLocaleScriptCode;
+    }
+  }
 
+  // The engine copies the strings, so they only have to outlive the call.
+  std::vector<FlutterLocale> locales;
+  locales.reserve(system_locales.size());
+  for (const auto& l : system_locales) {
+    locales.push_back({.struct_size = sizeof(FlutterLocale),
+                       .language_code = l.language_code.c_str(),
+                       .country_code = l.country_code.empty()
+                                           ? nullptr
+                                           : l.country_code.c_str(),
+                       .script_code = default_script_code,
+                       .variant_code = nullptr});
+    ihs::log::debug("({}) Locale: {}{}{}", m_index, l.language_code,
+                    l.country_code.empty() ? "" : "_", l.country_code);
+  }
   std::vector<const FlutterLocale*> flutter_locale_list;
-  flutter_locale_list.push_back(&locale);
+  flutter_locale_list.reserve(locales.size());
+  for (const auto& l : locales) {
+    flutter_locale_list.push_back(&l);
+  }
 
   FlutterEngineResult result;
   if (!m_platform_task_runner->IsThreadEqual(pthread_self())) {
