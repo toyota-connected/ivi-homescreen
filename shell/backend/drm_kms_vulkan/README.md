@@ -443,8 +443,8 @@ bundle = '/path/to/bundle'
   and the preferred mode used.
 - An output's own `rotation` turns its picture, as `--drm-rotation` turns the
   first.
-- A timing change on an additional output's connector is adopted as above;
-  an extent change is not.
+- A timing or extent change on an additional output's connector is adopted as
+  above.
 - A VT switch pauses and resumes every output. Platform views are known to
   every output.
 - An additional output blends its layers into its primary plane
