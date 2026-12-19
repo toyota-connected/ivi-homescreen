@@ -385,7 +385,7 @@ class Display : public IDisplay,
    * wayland
    */
   [[nodiscard]] wl_output* GetWlOutput(const uint32_t index) const {
-    if (index <= m_all_outputs.size()) {
+    if (index < m_all_outputs.size()) {
       return m_all_outputs[index]->output;
     }
     return nullptr;
