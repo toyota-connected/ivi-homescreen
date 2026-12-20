@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.2.1
+
+Three fixes for the Wayland backends. Update if a device can start without a
+monitor, or if its windows change size with wayland-vulkan.
+
+- the shell starts when no output is connected. It crashed at startup (#1060)
+- with wayland-vulkan, a frame larger than its window is cut to fit. The shell
+  drew past the edge of the window's image when a window got smaller, and on an
+  i.MX 8M Plus for as long as one was larger than it started (#1061)
+- with wayland-vulkan on an i.MX 8M Plus, a window can grow. Made fullscreen,
+  it showed the top-left part of the picture, stretched (#1062)
+
+On the i.MX 8M Plus the Vulkan validation layer reports
+`VUID-VkSwapchainCreateInfoKHR-pNext-07781` when a window grows. The driver
+gives a wrong size limit there, and it is safe to ignore.
+
 ## v3.2.0
 
 One engine can drive several outputs on both DRM backends and both Wayland
