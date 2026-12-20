@@ -563,10 +563,12 @@ class WaylandVulkanBackend final : public Backend {
   /// ICompositorSurface exposes a VkImage (rendered on this device), transition
   /// it to a transfer source and blit it into @p dst at the layer's rect. No-op
   /// for GL / subsurface platform views. Records into @p cmd (already open).
+  /// What falls outside @p dst, @p extent in size, is left out.
   /// (Overwrite fallback used when the alpha-blend compositor is unavailable.)
   void BlitPlatformViewVulkan(VkCommandBuffer cmd,
                               const FlutterLayer* layer,
-                              VkImage dst);
+                              VkImage dst,
+                              const VkExtent2D& extent);
 
   /// Composite the layer stack into @p target_view with src-over alpha blending
   /// via layer_compositor_ (a render pass): each backing store and Vulkan
@@ -648,9 +650,14 @@ class WaylandVulkanBackend final : public Backend {
   /// Blit @p src onto the given swapchain image, then transition the
   /// swapchain image into PRESENT_SRC_KHR. The command buffer is submitted
   /// and waited on the queue.
+  ///
+  /// @p dst is @p extent in size. A frame can be larger, made before a resize
+  /// or where the driver does not let the image grow: the part outside is left
+  /// out.
   static void BlitStoreToSwapchain(VkCommandBuffer cmd,
                                    VulkanBackingStore& src,
                                    VkImage dst,
+                                   const VkExtent2D& extent,
                                    int32_t dst_x,
                                    int32_t dst_y,
                                    int32_t dst_w,

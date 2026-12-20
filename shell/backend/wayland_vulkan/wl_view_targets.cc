@@ -536,7 +536,7 @@ bool WaylandVulkanBackend::PresentAddedView(ViewTarget& t,
       if (baton == nullptr || !baton->store) {
         continue;
       }
-      BlitStoreToSwapchain(cmd, *baton->store, dst,
+      BlitStoreToSwapchain(cmd, *baton->store, dst, t.extent,
                            static_cast<int32_t>(layer->offset.x),
                            static_cast<int32_t>(layer->offset.y),
                            static_cast<int32_t>(layer->size.width),
