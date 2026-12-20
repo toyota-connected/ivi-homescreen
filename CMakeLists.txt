@@ -32,7 +32,7 @@ if (NOT BUILD_NUMBER)
 endif ()
 
 project(ivi-homescreen
-        VERSION 3.2.0
+        VERSION 3.2.1
         DESCRIPTION "IVI Flutter Shell"
         LANGUAGES CXX C
 )
