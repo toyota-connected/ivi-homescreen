@@ -2508,10 +2508,22 @@ void WaylandVulkanBackend::TransitionLayout(
 void WaylandVulkanBackend::BlitStoreToSwapchain(VkCommandBuffer cmd,
                                                 VulkanBackingStore& src,
                                                 VkImage dst,
+                                                const VkExtent2D& extent,
                                                 int32_t dst_x,
                                                 int32_t dst_y,
                                                 int32_t dst_w,
                                                 int32_t dst_h) {
+  RectF crop{0, 0, static_cast<double>(src.Width()),
+             static_cast<double>(src.Height())};
+  RectI place{dst_x, dst_y, dst_w, dst_h};
+  if (!ClipLayerToRect(&crop, &place, static_cast<uint32_t>(src.Width()),
+                       static_cast<uint32_t>(src.Height()),
+                       BufferTransform::kNormal,
+                       {0, 0, static_cast<int32_t>(extent.width),
+                        static_cast<int32_t>(extent.height)})) {
+    return;
+  }
+
   // Transition source -> TRANSFER_SRC_OPTIMAL.
   VkImageMemoryBarrier src_to_xfer{};
   src_to_xfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -2531,11 +2543,14 @@ void WaylandVulkanBackend::BlitStoreToSwapchain(VkCommandBuffer cmd,
 
   VkImageBlit region{};
   region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.srcOffsets[0] = {0, 0, 0};
-  region.srcOffsets[1] = {src.Width(), src.Height(), 1};
+  region.srcOffsets[0] = {static_cast<int32_t>(std::lround(crop.x)),
+                          static_cast<int32_t>(std::lround(crop.y)), 0};
+  region.srcOffsets[1] = {static_cast<int32_t>(std::lround(crop.x + crop.w)),
+                          static_cast<int32_t>(std::lround(crop.y + crop.h)),
+                          1};
   region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.dstOffsets[0] = {dst_x, dst_y, 0};
-  region.dstOffsets[1] = {dst_x + dst_w, dst_y + dst_h, 1};
+  region.dstOffsets[0] = {place.x, place.y, 0};
+  region.dstOffsets[1] = {place.x + place.w, place.y + place.h, 1};
   d().vkCmdBlitImage(cmd, src.Image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                      VK_FILTER_LINEAR);
@@ -2729,7 +2744,8 @@ bool WaylandVulkanBackend::PresentLayersImpl(const FlutterLayer** layers,
         const auto dy = static_cast<int32_t>(layer->offset.y);
         const auto dw = static_cast<int32_t>(layer->size.width);
         const auto dh = static_cast<int32_t>(layer->size.height);
-        BlitStoreToSwapchain(cmd, *baton->store, dst, dx, dy, dw, dh);
+        BlitStoreToSwapchain(cmd, *baton->store, dst, swapchain_extent_, dx, dy,
+                             dw, dh);
       } else if (layer->type == kFlutterLayerContentTypePlatformView &&
                  layer->platform_view) {
         ok = PresentPlatformView(layer) && ok;
@@ -3463,7 +3479,8 @@ bool WaylandVulkanBackend::CompositeLayersBlend(
 
 void WaylandVulkanBackend::BlitPlatformViewVulkan(VkCommandBuffer cmd,
                                                   const FlutterLayer* layer,
-                                                  VkImage dst) {
+                                                  VkImage dst,
+                                                  const VkExtent2D& extent) {
   std::shared_ptr<ICompositorSurface> surface;
   {
     std::lock_guard<std::mutex> lock(m_compositor_surfaces_mu_);
@@ -3510,7 +3527,13 @@ void WaylandVulkanBackend::BlitPlatformViewVulkan(VkCommandBuffer cmd,
                    static_cast<int32_t>(layer->offset.y),
                    static_cast<int32_t>(layer->size.width),
                    static_cast<int32_t>(layer->size.height)};
-  const std::optional<RectI> clip = ihs::platform_view::ClipRectOf(*layer);
+  // Cut to the image, and to the view's clip when it has one.
+  RectI clip{0, 0, static_cast<int32_t>(extent.width),
+             static_cast<int32_t>(extent.height)};
+  if (const auto own = ihs::platform_view::ClipRectOf(*layer)) {
+    clip = ViewBounds(clip, &*own);
+  }
+  const RectI bounds = ViewBounds(view, &clip);
   for (size_t li = 0, n = surface->GetLayerCount(); li < n; ++li) {
     const auto img = surface->GetLayerVulkanImage(li);
     if (img.image == nullptr || img.width <= 0 || img.height <= 0) {
@@ -3534,7 +3557,7 @@ void WaylandVulkanBackend::BlitPlatformViewVulkan(VkCommandBuffer cmd,
     }
     if (!ClipLayerToRect(&crop, &place, static_cast<uint32_t>(img.width),
                          static_cast<uint32_t>(img.height), g.transform,
-                         ViewBounds(view, clip ? &*clip : nullptr))) {
+                         bounds)) {
       continue;
     }
     presentation_->Note(surface->GetPresentationSink(), img.frame,
@@ -3828,13 +3851,13 @@ bool WaylandVulkanBackend::PresentLayersDmabuf(const FlutterLayer** layers,
         const auto dw = static_cast<int32_t>(layer->size.width);
         const auto dh = static_cast<int32_t>(layer->size.height);
         order_slot_write();
-        BlitStoreToSwapchain(cmd, *baton->store, slot.image->image(), dx, dy,
-                             dw, dh);
+        BlitStoreToSwapchain(cmd, *baton->store, slot.image->image(), {w, h},
+                             dx, dy, dw, dh);
       } else if (layer->type == kFlutterLayerContentTypePlatformView &&
                  layer->platform_view) {
         ok = PresentPlatformView(layer) && ok;
         order_slot_write();
-        BlitPlatformViewVulkan(cmd, layer, slot.image->image());
+        BlitPlatformViewVulkan(cmd, layer, slot.image->image(), {w, h});
       }
     }
 
