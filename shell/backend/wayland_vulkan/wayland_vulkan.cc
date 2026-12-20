@@ -45,6 +45,7 @@
 
 #include "backend/wayland_vulkan/dmabuf_feedback_start.h"
 #include "backend/wayland_vulkan/frame_wait.h"
+#include "backend/wayland_vulkan/swapchain_extent.h"
 #include "backend/wayland_vulkan/wl_dmabuf_present.h"
 #include "backend/wayland_vulkan/wl_explicit_sync.h"
 #if BUILD_HUD
@@ -1064,8 +1065,6 @@ bool WaylandVulkanBackend::InitializeSwapChain() {
   // window size.
   // --------------------------------------------------------------------------
 
-  VkExtent2D clientSize;
-
   VkSurfaceCapabilitiesKHR surface_capabilities;
   if (!SurfaceQueryOk("vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
                       d().vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
@@ -1073,23 +1072,10 @@ bool WaylandVulkanBackend::InitializeSwapChain() {
     return false;
   }
 
-  if (surface_capabilities.currentExtent.width != UINT32_MAX) {
-    // If the surface reports a specific extent, we must use it.
-    clientSize = surface_capabilities.currentExtent;
-  } else {
-    VkExtent2D actual_extent{};
-    actual_extent.width = width_;
-    actual_extent.height = height_;
-
-    clientSize.width =
-        std::max(surface_capabilities.minImageExtent.width,
-                 std::min(surface_capabilities.maxImageExtent.width,
-                          actual_extent.width));
-    clientSize.height =
-        std::max(surface_capabilities.minImageExtent.height,
-                 std::min(surface_capabilities.maxImageExtent.height,
-                          actual_extent.height));
-  }
+  VkPhysicalDeviceProperties device_properties{};
+  d().vkGetPhysicalDeviceProperties(physical_device_, &device_properties);
+  const VkExtent2D clientSize = wl_vulkan::SwapchainExtent(
+      surface_capabilities, {width_, height_}, device_properties);
 
   // --------------------------------------------------------------------------
   // Desired image count

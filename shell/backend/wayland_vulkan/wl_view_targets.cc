@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "logging/logging.h"
+#include "swapchain_extent.h"
 #include "wl_layer_compositor.h"
 
 namespace {
@@ -209,13 +210,10 @@ bool WaylandVulkanBackend::BuildViewSwapchain(ViewTarget& t) {
                                                 &count, modes.data());
   const VkPresentModeKHR mode = PickViewPresentMode(modes);
 
-  VkExtent2D extent = caps.currentExtent;
-  if (extent.width == UINT32_MAX) {
-    extent.width = std::clamp(t.width, caps.minImageExtent.width,
-                              caps.maxImageExtent.width);
-    extent.height = std::clamp(t.height, caps.minImageExtent.height,
-                               caps.maxImageExtent.height);
-  }
+  VkPhysicalDeviceProperties device_properties{};
+  d().vkGetPhysicalDeviceProperties(physical_device_, &device_properties);
+  const VkExtent2D extent =
+      wl_vulkan::SwapchainExtent(caps, {t.width, t.height}, device_properties);
   uint32_t images = caps.minImageCount + 1;
   if (caps.maxImageCount != 0) {
     images = std::min(images, caps.maxImageCount);
