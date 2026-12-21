@@ -261,7 +261,7 @@
   timeout_ms =
 
 [view.backend.wayland]
-  # Present through the compositor (a backing store per layer, platform-view layers, added views) or the root surface (one image a frame). auto takes the compositor under Skia and the root surface under Impeller, since engines before 3.52 cannot render Impeller into a Vulkan backing store and the window stays empty (flutter/flutter#187525); on asks for the compositor under Impeller too, for an engine that can (3.52 and later). Without BUILD_COMPOSITOR it is always the root surface.
+  # Present through the compositor (a backing store per layer, platform-view layers, added views) or the root surface (one image a frame). auto takes the compositor, except under Impeller on an engine that cannot render it into a Vulkan backing store (engines before 3.52, flutter/flutter#187525), where the window would stay empty and it takes the root surface; on takes the compositor whatever the engine. Without BUILD_COMPOSITOR it is always the root surface.
   # type=string default=auto values=auto|on|off applies=wayland-vulkan
   compositor =
 

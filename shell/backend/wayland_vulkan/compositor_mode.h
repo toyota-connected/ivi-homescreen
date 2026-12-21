@@ -29,11 +29,14 @@ namespace wl_vulkan {
  * render target: embedder.cc logs "Unimplemented", "Could not create a surface
  * from an embedder provided render target", and the window stays empty
  * (flutter/flutter#187525, fixed by #193003, first in 3.52.0-0.1.pre).  So
- * under Impeller the compositor is opt-in, as on drm-kms-vulkan.
+ * under Impeller the compositor is taken only when the engine in use is found
+ * to have that code (ihs::vulkan::EngineRendersImpellerIntoStores), as on
+ * drm-kms-vulkan.
  */
 enum class CompositorMode {
-  kAuto,  // the compositor under Skia, the root surface under Impeller
-  kOn,    // the compositor, under Impeller too
+  kAuto,  // the compositor, but the root surface under Impeller on an engine
+          // that cannot render it into a backing store
+  kOn,    // the compositor, whatever the engine
   kOff,   // the root surface
 };
 
@@ -53,14 +56,16 @@ inline std::optional<CompositorMode> ParseCompositorMode(
 }
 
 /// Whether to hand the engine the compositor.  |built| is BUILD_COMPOSITOR:
-/// without it there is nothing to hand over.
+/// without it there is nothing to hand over.  |engine_can| is whether the
+/// engine renders Impeller into Vulkan backing stores.
 inline bool UsesCompositor(const CompositorMode mode,
                            const bool impeller,
-                           const bool built) {
+                           const bool built,
+                           const bool engine_can) {
   if (!built || mode == CompositorMode::kOff) {
     return false;
   }
-  return mode == CompositorMode::kOn || !impeller;
+  return mode == CompositorMode::kOn || !impeller || engine_can;
 }
 
 }  // namespace wl_vulkan

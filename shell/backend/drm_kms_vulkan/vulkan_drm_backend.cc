@@ -20,6 +20,7 @@
 #include <type_traits>
 #include <vulkan/vulkan.hpp>
 
+#include "libflutter_engine.h"
 #include "vulkan_drm_backend.h"
 
 #include <drm_fourcc.h>
@@ -954,6 +955,10 @@ struct VulkanDrmBackend::CompositorState {
   // (avoid_backing_store_cache), rendering into a free slot while KMS scans
   // another; a single persistent layer presents whichever slot is ready.
   static constexpr size_t kMaxRing = 6;
+  // Under Impeller the engine collects a store with the GPU still at work on
+  // it; a slot is free for another frame only once the engine has called the
+  // store's destruction callback (impeller_stores.h).
+  ihs::vulkan::StoreDestructionGate store_gate;
   struct Slot {
     std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> store;
     bool engine_owned = false;  // handed to the engine, not yet collected
@@ -2035,7 +2040,8 @@ int VulkanDrmBackend::AcquireScanoutSlot(const uint32_t w, const uint32_t h) {
   int slot = -1;
   for (size_t i = 0; i < c.slots.size(); ++i) {
     if (const auto& [store, engine_owned, scene_source] = c.slots[i];
-        !engine_owned && static_cast<int>(i) != c.scanning_slot &&
+        !engine_owned && !c.store_gate.Pending(store.get()) &&
+        static_cast<int>(i) != c.scanning_slot &&
         static_cast<int>(i) != c.pending_slot &&
         std::find(c.plane_scanning_slots.begin(), c.plane_scanning_slots.end(),
                   i) == c.plane_scanning_slots.end() &&
@@ -2151,6 +2157,11 @@ void VulkanDrmBackend::HandOver(CompositorState& c,
   out->vulkan.image = store.flutter_image();
   out->vulkan.user_data = const_cast<void*>(key);
   out->vulkan.destruction_callback = [](void*) {};
+  // Not on an engine that cannot render Impeller into the store: it never
+  // calls back, and no slot would come free.
+  if (ihs::engine_switches::ImpellerActive() && EngineRendersImpeller()) {
+    c.store_gate.Arm(key, out->vulkan);
+  }
 }
 
 bool VulkanDrmBackend::IsOffscreen(const void* key) const {
@@ -2165,11 +2176,14 @@ bool VulkanDrmBackend::CreateOffscreenStore(const uint32_t w,
   if (primary_ == nullptr || !primary_->compositor_) {
     return false;
   }
-  auto it = std::find_if(offscreen_.begin(), offscreen_.end(),
-                         [w, h](const OffscreenStore& o) {
-                           return !o.engine_owned && o.store->width() == w &&
-                                  o.store->height() == h;
-                         });
+  // Not one the engine's GPU work is still in (Impeller, impeller_stores.h).
+  const auto& gate = primary_->compositor_->store_gate;
+  auto it =
+      std::find_if(offscreen_.begin(), offscreen_.end(),
+                   [w, h, &gate](const OffscreenStore& o) {
+                     return !o.engine_owned && !gate.Pending(o.store.get()) &&
+                            o.store->width() == w && o.store->height() == h;
+                   });
   if (it == offscreen_.end()) {
     std::string err;
     auto store = drm_kms_vulkan::VulkanBackingStore::Create(
@@ -5683,13 +5697,26 @@ FlutterRendererConfig VulkanDrmBackend::GetRenderConfig() {
   return config;
 }
 
+bool VulkanDrmBackend::EngineRendersImpeller() {
+  // Asked again until the engine is loaded, then kept.
+  if (!LibFlutterEngine::IsPresent()) {
+    return false;
+  }
+  static const bool can = ihs::vulkan::EngineRendersImpellerIntoStores(
+      reinterpret_cast<const void*>(LibFlutterEngine->Initialize));
+  return can;
+}
+
 bool VulkanDrmBackend::UsesCompositor() const {
 #if BUILD_COMPOSITOR
   if (compositor_mode_ == drm_config::Compositor::kGl) {
     return false;
   }
+  // Impeller needs an engine that renders it into Vulkan backing stores
+  // (3.52 and later); --drm-compositor planes takes the compositor regardless.
   return !ihs::engine_switches::ImpellerActive() ||
-         compositor_mode_ == drm_config::Compositor::kPlanes;
+         compositor_mode_ == drm_config::Compositor::kPlanes ||
+         EngineRendersImpeller();
 #else
   return false;
 #endif
@@ -5703,10 +5730,13 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   if (primary_ != nullptr || !compositor_) {
     return false;
   }
+  // Outputs are added before the engine is loaded, so under Impeller there is
+  // no engine to look at yet: an added output needs the compositor asked for.
   if (!UsesCompositor()) {
     ihs::log::warn(
-        "[VulkanDrmBackend] output '{}' not added: presenting through the root "
-        "surface, which has one view; pass --drm-compositor planes",
+        "[VulkanDrmBackend] output '{}' not added: the root surface has one "
+        "view, and under Impeller the compositor is settled only once the "
+        "engine is loaded; pass --drm-compositor planes",
         connector_name);
     return false;
   }
@@ -6168,19 +6198,24 @@ FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
         "surface; platform-view layers will not reach a KMS plane");
     return compositor;
   }
-  if (impeller && compositor_mode_ != drm_config::Compositor::kPlanes) {
+  if (!UsesCompositor()) {
     ihs::log::warn(
         "[VulkanDrmBackend] Impeller: presenting through the root surface, not "
-        "the compositor. Platform-view layers will not reach a KMS plane. With "
-        "an engine that renders Impeller into Vulkan backing stores, pass "
-        "--drm-compositor planes; otherwise run Skia if you need them.");
+        "the compositor. Platform-view layers will not reach a KMS plane. This "
+        "engine does not render Impeller into Vulkan backing stores (Flutter "
+        "3.52 and later do); run Skia if you need them. --drm-compositor "
+        "planes takes the compositor anyway.");
     return compositor;
   }
-  if (impeller) {
+  if (impeller && EngineRendersImpeller()) {
     ihs::log::info(
+        "[VulkanDrmBackend] Impeller: using the compositor; this engine "
+        "renders into Vulkan backing stores");
+  } else if (impeller) {
+    ihs::log::warn(
         "[VulkanDrmBackend] Impeller: using the compositor (--drm-compositor "
-        "planes). An engine without Impeller Vulkan backing stores presents "
-        "nothing here.");
+        "planes), though this engine does not appear to render Impeller into "
+        "Vulkan backing stores. If so, it presents nothing here.");
   }
 #if BUILD_COMPOSITOR
   compositor.user_data = this;

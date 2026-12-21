@@ -127,17 +127,27 @@ views reach a KMS plane.
 
 | `--drm-compositor` | Skia | Impeller |
 |---|---|---|
-| `auto` (default) | compositor | root surface |
+| `auto` (default) | compositor | compositor on an engine that can (3.52 and later), else root surface |
 | `planes` | compositor | compositor |
 | `gl` | root surface | root surface |
 
-**The compositor under Impeller needs engine support.** Engines up to and
-including 3.47 cannot render Impeller into a Vulkan backing store: the
-embedder logs `Unimplemented` and nothing is presented
-([flutter/flutter#187525](https://github.com/flutter/flutter/issues/187525)).
-The engine offers no way to ask, so `auto` keeps Impeller on the root surface,
-which works on either engine, and `planes` is the opt-in for an engine that has
-the render target.
+**The compositor under Impeller needs engine support.** Engines before 3.52
+cannot render Impeller into a Vulkan backing store: the embedder logs
+`Unimplemented` and nothing is presented
+([flutter/flutter#187525](https://github.com/flutter/flutter/issues/187525),
+fixed by [#193003](https://github.com/flutter/flutter/pull/193003), first in
+3.52.0-0.1.pre). The engine offers no way to ask, so the backend looks in the
+loaded engine library for the code that wraps the image: with it `auto` takes
+the compositor, without it the root surface, which works on either engine.
+`planes` takes the compositor whatever the backend found. Tested with 3.50.2
+and 3.52.0-0.2.pre.
+
+Added outputs (views 1..N) are set up before the engine is loaded, so under
+Impeller they still need `--drm-compositor planes`.
+
+Under Impeller the engine collects a backing store while the GPU is still
+drawing into it, and calls the store's destruction callback when that is done.
+A scanout buffer is given to another frame only then.
 
 Asking for `planes` on an engine without it is not silent. Such an engine takes
 backing store after backing store and presents no layer from any of them --

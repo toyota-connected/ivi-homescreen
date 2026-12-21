@@ -39,17 +39,31 @@ TEST(CompositorMode, RefusesOtherValues) {
   }
 }
 
-// The engine cannot render Impeller into a Vulkan backing store, so auto
-// keeps Impeller on the root surface.
-TEST(CompositorMode, AutoTakesTheRootSurfaceUnderImpeller) {
-  EXPECT_TRUE(UsesCompositor(CompositorMode::kAuto, false, true));
-  EXPECT_FALSE(UsesCompositor(CompositorMode::kAuto, true, true));
+// An engine before 3.52 cannot render Impeller into a Vulkan backing store,
+// so auto keeps Impeller on the root surface there.
+TEST(CompositorMode, AutoTakesTheRootSurfaceUnderImpellerOnAnEngineThatCannot) {
+  EXPECT_FALSE(UsesCompositor(CompositorMode::kAuto, true, true, false));
 }
 
-TEST(CompositorMode, OnAndOffApplyToEitherRenderer) {
+TEST(CompositorMode, AutoTakesTheCompositorUnderImpellerOnAnEngineThatCan) {
+  EXPECT_TRUE(UsesCompositor(CompositorMode::kAuto, true, true, true));
+}
+
+// Skia renders into a backing store on any engine.
+TEST(CompositorMode, AutoTakesTheCompositorUnderSkia) {
+  for (const bool engine_can : {false, true}) {
+    EXPECT_TRUE(UsesCompositor(CompositorMode::kAuto, false, true, engine_can));
+  }
+}
+
+TEST(CompositorMode, OnAndOffApplyWhateverTheRendererAndEngine) {
   for (const bool impeller : {false, true}) {
-    EXPECT_TRUE(UsesCompositor(CompositorMode::kOn, impeller, true));
-    EXPECT_FALSE(UsesCompositor(CompositorMode::kOff, impeller, true));
+    for (const bool engine_can : {false, true}) {
+      EXPECT_TRUE(
+          UsesCompositor(CompositorMode::kOn, impeller, true, engine_can));
+      EXPECT_FALSE(
+          UsesCompositor(CompositorMode::kOff, impeller, true, engine_can));
+    }
   }
 }
 
@@ -57,7 +71,7 @@ TEST(CompositorMode, NeverWithoutTheCompositorBuilt) {
   for (const auto mode :
        {CompositorMode::kAuto, CompositorMode::kOn, CompositorMode::kOff}) {
     for (const bool impeller : {false, true}) {
-      EXPECT_FALSE(UsesCompositor(mode, impeller, false));
+      EXPECT_FALSE(UsesCompositor(mode, impeller, false, true));
     }
   }
 }

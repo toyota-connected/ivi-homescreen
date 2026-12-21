@@ -49,6 +49,7 @@
 // queue_interposer.cc is in the source list unconditionally, so guarding only
 // its header left the declaration missing from a build that still compiled the
 // definition.
+#include "backend/vulkan/impeller_stores.h"
 #include "backend/vulkan/queue_interposer.h"
 #include "display/cursor_sprite.h"
 #include "input/view_input.h"
@@ -494,6 +495,9 @@ class VulkanDrmBackend final : public Backend {
   // Whether the engine is handed the compositor (and so can have more than
   // one view) rather than presenting through the root surface.
   [[nodiscard]] bool UsesCompositor() const;
+  // Whether the loaded engine renders Impeller into Vulkan backing stores.
+  // False before the engine is loaded.
+  [[nodiscard]] static bool EngineRendersImpeller();
   // The output owning backing store @p store; null when none does.
   VulkanDrmBackend* OwnerOfStore(const FlutterBackingStore* store);
   [[nodiscard]] ViewOutputSpec SpecForView() const;
