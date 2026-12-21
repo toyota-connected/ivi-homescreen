@@ -120,6 +120,7 @@ META = {
     "backend.drm.pipeline_depth": ("1", "1|2", "drm", "Frames in flight in the EGL present path. 1 waits for the page flip before swapping (lowest latency); 2 queues the frame and commits it from the flip handler, giving the raster thread a frame of headroom."),
     "backend.drm.rotation": ("0", "0|90|180|270", "drm", "Scanout rotation in degrees, counter-clockwise. The Vulkan DRM backends rotate on a hardware plane where one offers the angle and turn the picture on the GPU where none does; the EGL DRM backends always turn it on the GPU. Refused by the software backends; ignored on Wayland, where the compositor rotates."),
     "backend.drm.compositor": ("auto", "auto|planes|gl", "drm", "Compositor strategy."),
+    "backend.wayland.compositor": ("auto", "auto|on|off", "wayland-vulkan", "Present through the compositor (a backing store per layer, platform-view layers, added views) or the root surface (one image a frame). auto takes the compositor under Skia and the root surface under Impeller, since engines before 3.52 cannot render Impeller into a Vulkan backing store and the window stays empty (flutter/flutter#187525); on asks for the compositor under Impeller too, for an engine that can (3.52 and later). Without BUILD_COMPOSITOR it is always the root surface."),
     "backend.drm.modeset": ("auto", "auto|legacy|atomic", "drm", "Modeset API."),
     "backend.drm.allow_nonblock_modeset": ("auto", "auto|yes|no", "drm", "Allow NONBLOCK|ALLOW_MODESET commits."),
     "backend.drm.primary_format": ("auto", "auto|xrgb8888|xbgr8888|argb8888|abgr8888|rgb565", "drm", "Primary plane format."),
@@ -173,6 +174,7 @@ TABLE_ORDER = [
     "[global]", "[sentry]", "[security]", "[[view]]", "[view.args]", "[view.shell]",
     "[view.shell.window]", "[view.shell.window.activation_area]",
     "[view.backend]", "[view.backend.drm]", "[view.backend.lease]",
+    "[view.backend.wayland]",
     "[view.output]", "[view.engine]", "[view.hud]",
     "[osgi]", "[[osgi.bundles]]",
 ]
@@ -199,6 +201,8 @@ def classify(key):
         return "[view.backend.drm]", key.rsplit(".", 1)[1]
     if key.startswith("backend.lease."):
         return "[view.backend.lease]", key.rsplit(".", 1)[1]
+    if key.startswith("backend.wayland."):
+        return "[view.backend.wayland]", key.rsplit(".", 1)[1]
     # Must stay last of the backend.* cases: it is the catch-all.
     if key.startswith("backend."):
         return "[view.backend]", key.rsplit(".", 1)[1]

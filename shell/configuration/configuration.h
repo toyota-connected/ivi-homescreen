@@ -223,6 +223,10 @@ class Configuration {
       // "agl" | "ivi" | "simple". The Display reads it from the first view.
       std::optional<std::string> shell;
       std::optional<std::string> drm_compositor;
+      // wayland-vulkan: "auto" (the compositor under Skia, the root surface
+      // under Impeller) | "on" | "off".  See
+      // backend/wayland_vulkan/compositor_mode.h.
+      std::optional<std::string> wayland_compositor;
       std::optional<std::string> drm_modeset;
       std::optional<std::string> drm_allow_nonblock_modeset;
       std::optional<std::string> drm_primary_format;

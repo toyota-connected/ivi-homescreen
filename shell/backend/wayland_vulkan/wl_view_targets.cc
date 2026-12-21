@@ -64,6 +64,13 @@ bool WaylandVulkanBackend::CreateViewSurface(
     [[maybe_unused]] const int32_t width,
     [[maybe_unused]] const int32_t height) {
 #if BUILD_COMPOSITOR
+  if (!uses_compositor_) {
+    ihs::log::error(
+        "[WaylandVulkanBackend] view {}: added views need the compositor, and "
+        "this run presents through the root surface (--wayland-compositor)",
+        view_id);
+    return false;
+  }
   if (surface == nullptr || width <= 0 || height <= 0 ||
       device_ == VK_NULL_HANDLE) {
     return false;

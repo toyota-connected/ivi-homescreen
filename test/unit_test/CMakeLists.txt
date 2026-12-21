@@ -235,6 +235,7 @@ if (BUILD_BACKEND_WAYLAND_VULKAN)
     add_subdirectory(surface_size_latch-test)
     add_subdirectory(frame_wait-test)
     add_subdirectory(swapchain_extent-test)
+    add_subdirectory(compositor_mode-test)
 endif ()
 # The shared-queue interposer behind both Vulkan backends.
 if (BUILD_BACKEND_WAYLAND_VULKAN OR BUILD_BACKEND_DRM_KMS_VULKAN)

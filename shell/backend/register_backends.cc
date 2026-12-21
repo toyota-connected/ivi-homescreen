@@ -895,10 +895,20 @@ std::shared_ptr<Backend> MakeWaylandVulkanBackend(
         "compositor side (e.g. Weston needs --backend=drm-backend or its "
         "linux-dmabuf support built in).");
   }
-  return std::make_shared<WaylandVulkanBackend>(
+  auto backend = std::make_shared<WaylandVulkanBackend>(
       wl, wl->GetDisplay(), config.view.width.value_or(kDefaultViewWidth),
       config.view.height.value_or(kDefaultViewHeight),
       config.debug_backend.value_or(false));
+  // Read by GetCompositorConfig, which the engine calls after this returns.
+  auto mode = wl_vulkan::ParseCompositorMode(config.view.wayland_compositor);
+  if (!mode.has_value()) {
+    ihs::log::warn(
+        "[FlutterView] wayland-compositor '{}' unrecognized; using auto",
+        config.view.wayland_compositor.value_or(""));
+    mode = wl_vulkan::CompositorMode::kAuto;
+  }
+  backend->SetCompositorMode(*mode);
+  return backend;
 }
 #endif
 
