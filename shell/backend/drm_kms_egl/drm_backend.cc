@@ -62,6 +62,7 @@
 #include "backend/drm_kms_egl/drm_other_card.h"
 #include "backend/drm_kms_egl/drm_session.h"
 #include "backend/drm_kms_egl/gl_cursor.h"
+#include "backend/drm_kms_egl/gl_state_guard.h"
 #if !BUILD_COMPOSITOR
 #include "backend/drm_kms_egl/gl_turn.h"
 #endif
@@ -2928,6 +2929,8 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
   compositor.create_backing_store_callback =
       [](const FlutterBackingStoreConfig* config, FlutterBackingStore* out,
          void* user_data) -> bool {
+    // Runs on the engine's context, between its draws: see ScopedGlFrameState.
+    const homescreen::ScopedGlFrameState engine_gl_state;
     auto* self = static_cast<DrmBackend*>(user_data);
     std::unique_lock<std::mutex> lock(self->outputs_mu_);
     DrmCompositor* target = self->CompositorForView(config->view_id);
@@ -2938,6 +2941,8 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
   };
   compositor.collect_backing_store_callback =
       [](const FlutterBackingStore* store, void* user_data) -> bool {
+    // Runs on the engine's context, between its draws: see ScopedGlFrameState.
+    const homescreen::ScopedGlFrameState engine_gl_state;
     // Route to the compositor that created the store (each output owns its
     // pool); fall back to the primary if the store carries no owner.
     auto* self = static_cast<DrmBackend*>(user_data);
@@ -2957,6 +2962,8 @@ FlutterCompositor DrmBackend::GetCompositorConfig() {
   // implicit view (id 0) unchanged.
   compositor.present_view_callback =
       [](const FlutterPresentViewInfo* info) -> bool {
+    // Runs on the engine's context, between its draws: see ScopedGlFrameState.
+    const homescreen::ScopedGlFrameState engine_gl_state;
     auto* self = static_cast<DrmBackend*>(info->user_data);
     std::unique_lock<std::mutex> lock(self->outputs_mu_);
     self->ReapRetiredCompositorsLocked();
