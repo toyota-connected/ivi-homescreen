@@ -69,7 +69,7 @@ unit tests can exercise individual layers.
   `[global]` table, copying each key only when present and correctly typed.
 - **`get_view_parameters(view_tbl, instance)`** — overlays one `[[view]]`
   (or singular `[view]`) table: geometry, `[view.args]`, `[view.shell]`,
-  `[view.backend]` (+ `.drm` / `.lease`), `[view.output]`, and `[hud]`.
+  `[view.backend]` (+ `.drm` / `.lease` / `.wayland`), `[view.output]`, and `[hud]`.
 - **`get_cli_override(bundle_path, instance, cli)`** — applies CLI values last
   (they win), and sets the resolved `bundle_path`.
 - **`mask_accessibility_features(flags)`** — clamps the accessibility bit-mask to
@@ -242,6 +242,9 @@ Usage:
                                 software backends; ignored on Wayland, where 
                                 the compositor rotates
       --drm-compositor arg      DRM compositor strategy: auto|planes|gl
+      --wayland-compositor arg  wayland-vulkan: the compositor or the root 
+                                surface: auto|on|off. auto takes the root 
+                                surface under Impeller
       --drm-modeset arg         DRM modeset API: auto|legacy|atomic
       --drm-allow-nonblock-modeset arg
                                 Allow NONBLOCK | ALLOW_MODESET atomic commits: 
@@ -381,6 +384,7 @@ with `BUILD_SECURITY_HARDENING=ON`; `all` = always.
 | `[view.backend.lease]` | `name` | `string` | `(none)` | `<card>-<connector>, e.g. card0-HDMI-A-1` | dlm |
 | `[view.backend.lease]` | `on_revoke` | `string` | `exit` | `exit\|gate` | leased |
 | `[view.backend.lease]` | `timeout_ms` | `int` | `5000` | `> 0` | leased |
+| `[view.backend.wayland]` | `compositor` | `string` | `auto` | `auto\|on\|off` | wayland-vulkan |
 | `[view.output]` | `device` | `string` | `(the view's card)` | `/dev/dri/cardN or /dev/dri/by-path/<path>-card` | drm |
 | `[view.output]` | `drm_connector` | `string` | `(none)` | `e.g. HDMI-A-1` | drm |
 | `[view.output]` | `index` | `int` | `(none)` | `int` | all |
@@ -597,6 +601,7 @@ treated as unset.
 | `HOMESCREEN_DRM_CONNECTOR` | *(rank-pick)* | `--drm-connector` |
 | `HOMESCREEN_DRM_MODE` | *(preferred)* | `--drm-mode` |
 | `HOMESCREEN_DRM_COMPOSITOR` | `auto` | `--drm-compositor` |
+| `HOMESCREEN_WAYLAND_COMPOSITOR` | `auto` | `--wayland-compositor` |
 | `HOMESCREEN_DRM_MODESET` | `auto` | `--drm-modeset` |
 | `HOMESCREEN_DRM_ALLOW_NONBLOCK_MODESET` | `auto` | `--drm-allow-nonblock-modeset` |
 | `HOMESCREEN_DRM_PRIMARY_FORMAT` | `auto` | `--drm-primary-format` |

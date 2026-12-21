@@ -49,6 +49,7 @@
 #include "vulkan/vulkan_wayland.h"
 
 #include "backend/backend.h"
+#include "backend/wayland_vulkan/compositor_mode.h"
 #include "backend/wayland_vulkan/surface_size_latch.h"
 #include "config/common.h"
 #include "third_party/flutter/shell/platform/embedder/embedder.h"
@@ -210,6 +211,12 @@ class WaylandVulkanBackend final : public Backend {
    */
   FlutterCompositor GetCompositorConfig() override;
 
+  /// --wayland-compositor.  Set before the engine starts: GetCompositorConfig
+  /// reads it.  See compositor_mode.h.
+  void SetCompositorMode(const wl_vulkan::CompositorMode mode) {
+    compositor_mode_ = mode;
+  }
+
   // An added view's surface (#964): a VkSurfaceKHR and swapchain of its own on
   // @p surface, presented through present_view_callback. Needs
   // BUILD_COMPOSITOR; without it the view is refused.
@@ -248,6 +255,9 @@ class WaylandVulkanBackend final : public Backend {
 #endif
 
  private:
+  wl_vulkan::CompositorMode compositor_mode_{wl_vulkan::CompositorMode::kAuto};
+  // Whether GetCompositorConfig handed the engine the compositor.
+  bool uses_compositor_{false};
   static constexpr VkPresentModeKHR kPreferredPresentMode =
       VK_PRESENT_MODE_FIFO_KHR;
 

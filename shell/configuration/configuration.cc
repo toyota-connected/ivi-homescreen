@@ -467,6 +467,10 @@ void Configuration::get_view_parameters(toml::table* v, Config& instance) {
     instance.view.drm_compositor =
         v->at_path("backend.drm.compositor").as_string()->value_or("");
   }
+  if (v->at_path("backend.wayland.compositor").is_string()) {
+    instance.view.wayland_compositor =
+        v->at_path("backend.wayland.compositor").as_string()->value_or("");
+  }
   if (v->at_path("backend.drm.modeset").is_string()) {
     instance.view.drm_modeset =
         v->at_path("backend.drm.modeset").as_string()->value_or("");
@@ -687,6 +691,9 @@ void Configuration::get_cli_override(const std::string& bundle_path,
   }
   if (cli.view.drm_compositor.has_value()) {
     instance.view.drm_compositor = cli.view.drm_compositor.value();
+  }
+  if (cli.view.wayland_compositor.has_value()) {
+    instance.view.wayland_compositor = cli.view.wayland_compositor.value();
   }
   if (cli.view.drm_modeset.has_value()) {
     instance.view.drm_modeset = cli.view.drm_modeset.value();
@@ -1106,8 +1113,12 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
         cxxopts::value<int>())("drm-compositor",
                                "DRM compositor strategy: auto|planes|gl",
                                cxxopts::value<std::string>())(
-        "drm-modeset", "DRM modeset API: auto|legacy|atomic",
-        cxxopts::value<std::string>())(
+        "wayland-compositor",
+        "wayland-vulkan: the compositor or the root surface: auto|on|off. auto "
+        "takes the root surface under Impeller",
+        cxxopts::value<std::string>())("drm-modeset",
+                                       "DRM modeset API: auto|legacy|atomic",
+                                       cxxopts::value<std::string>())(
         "drm-allow-nonblock-modeset",
         "Allow NONBLOCK | ALLOW_MODESET atomic commits: auto|yes|no",
         cxxopts::value<std::string>())(
@@ -1371,6 +1382,8 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
     pick_string("drm-mode", "HOMESCREEN_DRM_MODE", config.view.drm_mode);
     pick_string("drm-compositor", "HOMESCREEN_DRM_COMPOSITOR",
                 config.view.drm_compositor);
+    pick_string("wayland-compositor", "HOMESCREEN_WAYLAND_COMPOSITOR",
+                config.view.wayland_compositor);
     pick_string("drm-modeset", "HOMESCREEN_DRM_MODESET",
                 config.view.drm_modeset);
     pick_string("drm-allow-nonblock-modeset",

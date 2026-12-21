@@ -260,6 +260,11 @@
   # type=int default=5000 values=> 0 applies=leased
   timeout_ms =
 
+[view.backend.wayland]
+  # Present through the compositor (a backing store per layer, platform-view layers, added views) or the root surface (one image a frame). auto takes the compositor under Skia and the root surface under Impeller, since engines before 3.52 cannot render Impeller into a Vulkan backing store and the window stays empty (flutter/flutter#187525); on asks for the compositor under Impeller too, for an engine that can (3.52 and later). Without BUILD_COMPOSITOR it is always the root surface.
+  # type=string default=auto values=auto|on|off applies=wayland-vulkan
+  compositor =
+
 [view.output]
   # Card of an additional [[view.output]] (entries 2..N) on a card other than the view's. drm-kms-egl draws its frames on the view's card and imports them LINEAR; refused on a lease.
   # type=string default=(the view's card) values=/dev/dri/cardN or /dev/dri/by-path/<path>-card applies=drm

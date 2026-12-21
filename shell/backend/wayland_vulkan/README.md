@@ -143,6 +143,7 @@ internal wall-clock scheduler. The decision is logged once at startup.
 | [vulkan_backing_store.h](vulkan_backing_store.h) / [vulkan_backing_store.cc](vulkan_backing_store.cc) | `VulkanBackingStore` — device-local `VkImage` render target (optionally dma-buf-exported), layout tracking (`BUILD_COMPOSITOR`) |
 | [wl_layer_compositor.h](wl_layer_compositor.h) / [wl_layer_compositor.cc](wl_layer_compositor.cc) | `LayerCompositor` — premultiplied src-over layer composition into a slot image (`BUILD_COMPOSITOR`) |
 | [wl_dmabuf_present.h](wl_dmabuf_present.h) / [wl_dmabuf_present.cc](wl_dmabuf_present.cc) | `DmabufImage` / `WlDmabufBuffer` + `NegotiateModifiers` — modifier-tiled dma-buf slots and modifier negotiation (`IVI_VK_DMABUF`) |
+| [compositor_mode.h](compositor_mode.h) | `CompositorMode` / `UsesCompositor` — the compositor or the root surface, from `--wayland-compositor` and whether Impeller is on |
 | [dmabuf_feedback_start.h](dmabuf_feedback_start.h) | `StartDmabufFeedback` — where the compositor's modifiers come from: per-surface feedback (v4+), the bind's format events (v3), or none |
 | [wl_explicit_sync.h](wl_explicit_sync.h) / [wl_explicit_sync.cc](wl_explicit_sync.cc) | `ExplicitSync` — `wp_linux_drm_syncobj` producer/consumer timeline sync for the dma-buf path |
 | [wl_view_targets.cc](wl_view_targets.cc) | Added views (#964): a `VkSurfaceKHR` and swapchain per added view's `wl_surface`, and `present_view_callback` (`BUILD_COMPOSITOR`) |
@@ -218,6 +219,40 @@ emitted at `info` level.
 | `IVI_VK_DMABUF` | (off) | **Experimental** zero-copy dma-buf present path (see below). When set, and the compositor advertises a DRM format modifier this GPU can render into, the compositor path bypasses the WSI swapchain entirely: it blits the engine's frame into a modifier-tiled, dma-buf-exported `VkImage` and commits it as a `wl_buffer` (via `zwp_linux_dmabuf_v1`) directly on the `wl_surface`, so the compositor can promote the surface to a hardware plane. Off by default; falls back to the swapchain when unset or when no renderable modifier is shared. |
 | `IVI_VK_NO_EXPLICIT_SYNC` | (off) | On the dma-buf path, force the CPU-fence producer sync instead of `wp_linux_drm_syncobj` explicit sync (see below). For bisecting / A-B'ing the timeline path; no effect on the swapchain path. |
 | `IVI_VK_QUEUE_IDLE` | (fence) | `locked` makes an interposed `vkQueueWaitIdle` hold the queue lock across the driver's own idle, as it did before, instead of waiting on a fence outside the lock. For a driver that mishandles a fence submitted with no batches. Applies to every Vulkan backend. |
+
+### Impeller
+
+The backend presents one of two ways, chosen when the engine starts:
+
+| `--wayland-compositor` | Skia | Impeller |
+|---|---|---|
+| `auto` (default) | compositor | root surface |
+| `on` | compositor | compositor |
+| `off` | root surface | root surface |
+
+The compositor gives the engine a Vulkan backing store per layer and composites
+them, platform views and the HUD included. The root surface gives it one
+swapchain image a frame (`get_next_image` / `present_image`).
+
+**Engines before 3.52 cannot render Impeller into a Vulkan backing store**
+([flutter/flutter#187525](https://github.com/flutter/flutter/issues/187525),
+fixed by [#193003](https://github.com/flutter/flutter/pull/193003), first in
+3.52.0-0.1.pre).
+They log `embedder.cc(1526)] Unimplemented` and `Could not create a surface
+from an embedder provided render target`, and the window stays empty. The
+engine offers no way to ask, so `auto` keeps Impeller on the root surface and
+says so once:
+
+```
+[WaylandVulkanBackend] Impeller: presenting through the root surface, not the
+compositor: platform views are not drawn, and added views are refused. ...
+```
+
+`on` is for an engine that has the render target, 3.52 and later; that is not
+yet tested here. It is the same choice as
+drm-kms-vulkan's `--drm-compositor`. Without `BUILD_COMPOSITOR` there is only
+the root surface. Also `backend.wayland.compositor` in TOML and
+`HOMESCREEN_WAYLAND_COMPOSITOR`.
 
 ---
 

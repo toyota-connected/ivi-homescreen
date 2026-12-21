@@ -31,6 +31,7 @@
 
 #include "config/common.h"
 #include "engine.h"
+#include "engine_switches.h"
 #include "logging.h"
 #include "profiling/frame_profile.h"
 #include "profiling/pv_latency.h"
@@ -202,19 +203,48 @@ WaylandVulkanBackend::PluginInstanceProcAddr(VkInstance instance,
 }
 
 FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
+  // An engine before 3.52 cannot render Impeller into a Vulkan backing
+  // store, and the window stays empty (compositor_mode.h).  The
+  // engine offers no way to ask, so under Impeller the compositor is opt-in,
+  // and the root surface is the default.  This backend presents through it
+  // too: get_next_image and present_image.
+  const bool impeller = ihs::engine_switches::ImpellerActive();
+  uses_compositor_ =
+      wl_vulkan::UsesCompositor(compositor_mode_, impeller, BUILD_COMPOSITOR);
 #if BUILD_COMPOSITOR
-  return {
-      .struct_size = sizeof(FlutterCompositor),
-      .user_data = this,
-      .create_backing_store_callback = CreateBackingStore,
-      .collect_backing_store_callback = CollectBackingStore,
-      // present_view_callback, not present_layers_callback: the engine
-      // refuses FlutterEngineAddView without it (#964).
-      .present_layers_callback = nullptr,
-      .avoid_backing_store_cache = false,
-      .present_view_callback = PresentView,
-  };
-#else
+  if (!uses_compositor_) {
+    if (compositor_mode_ == wl_vulkan::CompositorMode::kOff) {
+      ihs::log::info(
+          "[WaylandVulkanBackend] --wayland-compositor off: presenting through "
+          "the root surface; no platform-view layers or added views");
+    } else {
+      ihs::log::warn(
+          "[WaylandVulkanBackend] Impeller: presenting through the root "
+          "surface, not the compositor: platform views are not drawn, and "
+          "added views are refused. With an engine that renders "
+          "Impeller into Vulkan backing stores, pass --wayland-compositor on; "
+          "otherwise run Skia if you need them.");
+    }
+  } else if (impeller) {
+    ihs::log::info(
+        "[WaylandVulkanBackend] Impeller: using the compositor "
+        "(--wayland-compositor on). An engine without Impeller Vulkan backing "
+        "stores presents nothing here.");
+  }
+  if (uses_compositor_) {
+    return {
+        .struct_size = sizeof(FlutterCompositor),
+        .user_data = this,
+        .create_backing_store_callback = CreateBackingStore,
+        .collect_backing_store_callback = CollectBackingStore,
+        // present_view_callback, not present_layers_callback: the engine
+        // refuses FlutterEngineAddView without it (#964).
+        .present_layers_callback = nullptr,
+        .avoid_backing_store_cache = false,
+        .present_view_callback = PresentView,
+    };
+  }
+#endif
   return {
       .struct_size = sizeof(FlutterCompositor),
       .user_data = this,
@@ -224,7 +254,6 @@ FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
       .avoid_backing_store_cache = true,
       .present_view_callback = nullptr,
   };
-#endif
 }
 
 WaylandVulkanBackend::~WaylandVulkanBackend() {
