@@ -33,6 +33,7 @@
 // Include order is load-bearing: the generated protocol client header defines
 // the linux_dmabuf_unstable_v1::client traits that the shipped wl/ helpers
 // below reference, so it must precede them — clang-format must not reorder.
+#include "backend/vulkan/impeller_stores.h"
 #include "linux_dmabuf_client.hpp"  // generated (linux_dmabuf_unstable_v1::client)
 #include <wl/linux_dmabuf.hpp>      // shipped interface tables + wl_iface()
 #include <wl/dmabuf_feedback.hpp>   // wl::DmabufFeedback, wl::FeedbackSnapshot
@@ -556,6 +557,15 @@ class WaylandVulkanBackend final : public Backend {
   // Keeps shared ownership while the engine holds the store.
   std::unordered_map<VulkanBackingStore*, std::shared_ptr<VulkanBackingStore>>
       m_alive_stores;
+
+  // Under Impeller the engine collects a store with the GPU still at work on
+  // it, and says it is done through the store's destruction callback: the
+  // store goes back to the pool only then.  Collected stores wait here.
+  bool gate_stores_{false};
+  ihs::vulkan::StoreDestructionGate store_gate_;
+  std::vector<std::shared_ptr<VulkanBackingStore>> m_collected_stores;
+  // Hands every waiting store the engine is done with back to the pool.
+  void ReleaseFinishedStores();
 
   bool CreateBackingStoreImpl(const FlutterBackingStoreConfig* config,
                               FlutterBackingStore* store_out);

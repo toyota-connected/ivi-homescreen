@@ -54,6 +54,7 @@
 #endif
 #include "backend/vulkan/queue_interposer.h"
 #include "backend/wayland_vulkan/wl_layer_compositor.h"
+#include "libflutter_engine.h"
 
 // The vulkan.hpp dynamic dispatcher needs its storage defined in exactly ONE
 // TU per binary. When the drm-kms-vulkan backend is also compiled in, that
@@ -204,14 +205,22 @@ WaylandVulkanBackend::PluginInstanceProcAddr(VkInstance instance,
 
 FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
   // An engine before 3.52 cannot render Impeller into a Vulkan backing
-  // store, and the window stays empty (compositor_mode.h).  The
-  // engine offers no way to ask, so under Impeller the compositor is opt-in,
-  // and the root surface is the default.  This backend presents through it
-  // too: get_next_image and present_image.
+  // store, and the window stays empty (compositor_mode.h).  The engine offers
+  // no way to ask, so its library is looked at for the code that does it
+  // (impeller_stores.h): with it Impeller takes the compositor, without it the
+  // root surface.  This backend presents through that too: get_next_image and
+  // present_image.
   const bool impeller = ihs::engine_switches::ImpellerActive();
-  uses_compositor_ =
-      wl_vulkan::UsesCompositor(compositor_mode_, impeller, BUILD_COMPOSITOR);
+  const bool engine_can =
+      LibFlutterEngine::IsPresent() &&
+      ihs::vulkan::EngineRendersImpellerIntoStores(
+          reinterpret_cast<const void*>(LibFlutterEngine->Initialize));
+  uses_compositor_ = wl_vulkan::UsesCompositor(compositor_mode_, impeller,
+                                               BUILD_COMPOSITOR, engine_can);
 #if BUILD_COMPOSITOR
+  // Not on an engine that cannot: it never calls back, and no store would
+  // come free.
+  gate_stores_ = uses_compositor_ && impeller && engine_can;
   if (!uses_compositor_) {
     if (compositor_mode_ == wl_vulkan::CompositorMode::kOff) {
       ihs::log::info(
@@ -221,15 +230,22 @@ FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
       ihs::log::warn(
           "[WaylandVulkanBackend] Impeller: presenting through the root "
           "surface, not the compositor: platform views are not drawn, and "
-          "added views are refused. With an engine that renders "
-          "Impeller into Vulkan backing stores, pass --wayland-compositor on; "
-          "otherwise run Skia if you need them.");
+          "added views are refused. This engine does not render Impeller into "
+          "Vulkan backing stores (Flutter 3.52 and later do); run Skia if you "
+          "need them. --wayland-compositor on takes the compositor anyway.");
     }
   } else if (impeller) {
-    ihs::log::info(
-        "[WaylandVulkanBackend] Impeller: using the compositor "
-        "(--wayland-compositor on). An engine without Impeller Vulkan backing "
-        "stores presents nothing here.");
+    if (engine_can) {
+      ihs::log::info(
+          "[WaylandVulkanBackend] Impeller: using the compositor; this engine "
+          "renders into Vulkan backing stores");
+    } else {
+      ihs::log::warn(
+          "[WaylandVulkanBackend] Impeller: using the compositor "
+          "(--wayland-compositor on), though this engine does not appear to "
+          "render Impeller into Vulkan backing stores. If so, it presents "
+          "nothing here.");
+    }
   }
   if (uses_compositor_) {
     return {
@@ -371,6 +387,7 @@ WaylandVulkanBackend::~WaylandVulkanBackend() {
     // loader. Flushing here fixes both present paths (a SIGTERM mid-run leaves
     // stores checked out).
     m_alive_stores.clear();
+    m_collected_stores.clear();
     m_store_pool.Flush();
     // Imported platform-view acquire semaphores (queue is idle by here).
     for (auto& [seq, sem] : acquire_wait_retire_) {
@@ -2390,6 +2407,7 @@ bool WaylandVulkanBackend::CreateBackingStoreImpl(
   const auto w = static_cast<int32_t>(config->size.width);
   const auto h = static_cast<int32_t>(config->size.height);
 
+  ReleaseFinishedStores();
   auto store =
       m_store_pool.Acquire(w, h, device_, physical_device_, store_export_plan_);
   if (!store->IsValid()) {
@@ -2424,8 +2442,22 @@ bool WaylandVulkanBackend::CreateBackingStoreImpl(
   };
 
   VulkanBackingStore* key = store.get();
+  if (gate_stores_) {
+    store_gate_.Arm(key, store_out->vulkan);
+  }
   m_alive_stores[key] = std::move(store);
   return true;
+}
+
+void WaylandVulkanBackend::ReleaseFinishedStores() {
+  for (auto it = m_collected_stores.begin(); it != m_collected_stores.end();) {
+    if (store_gate_.Pending(it->get())) {
+      ++it;
+      continue;
+    }
+    m_store_pool.Release(std::move(*it));
+    it = m_collected_stores.erase(it);
+  }
 }
 
 bool WaylandVulkanBackend::CollectBackingStoreImpl(
@@ -2436,9 +2468,11 @@ bool WaylandVulkanBackend::CollectBackingStoreImpl(
   }
   const auto it = m_alive_stores.find(baton->store);
   if (it != m_alive_stores.end()) {
-    m_store_pool.Release(std::move(it->second));
+    // Under Impeller the GPU may still be drawing into it (impeller_stores.h).
+    m_collected_stores.push_back(std::move(it->second));
     m_alive_stores.erase(it);
   }
+  ReleaseFinishedStores();
   delete baton;
   return true;
 }

@@ -1115,7 +1115,7 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
                                cxxopts::value<std::string>())(
         "wayland-compositor",
         "wayland-vulkan: the compositor or the root surface: auto|on|off. auto "
-        "takes the root surface under Impeller",
+        "takes the root surface under Impeller on an engine before 3.52",
         cxxopts::value<std::string>())("drm-modeset",
                                        "DRM modeset API: auto|legacy|atomic",
                                        cxxopts::value<std::string>())(

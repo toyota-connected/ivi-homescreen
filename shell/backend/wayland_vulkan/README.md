@@ -240,17 +240,23 @@ fixed by [#193003](https://github.com/flutter/flutter/pull/193003), first in
 3.52.0-0.1.pre).
 They log `embedder.cc(1526)] Unimplemented` and `Could not create a surface
 from an embedder provided render target`, and the window stays empty. The
-engine offers no way to ask, so `auto` keeps Impeller on the root surface and
-says so once:
+engine offers no way to ask, so the backend looks in the loaded engine library
+for the code that wraps the image. With it, `auto` takes the compositor under
+Impeller as under Skia. Without it, `auto` keeps Impeller on the root surface
+and says so once:
 
 ```
 [WaylandVulkanBackend] Impeller: presenting through the root surface, not the
 compositor: platform views are not drawn, and added views are refused. ...
 ```
 
-`on` is for an engine that has the render target, 3.52 and later; that is not
-yet tested here. It is the same choice as
-drm-kms-vulkan's `--drm-compositor`. Without `BUILD_COMPOSITOR` there is only
+`on` takes the compositor whatever the backend found, for an engine it reads
+wrong, and `off` the root surface. Tested with 3.50.2 and 3.52.0-0.2.pre. It
+is the same choice as drm-kms-vulkan's `--drm-compositor`.
+
+Under Impeller the engine collects a backing store while the GPU is still
+drawing into it, and calls the store's destruction callback when that is done.
+A store goes back to the pool only then. Without `BUILD_COMPOSITOR` there is only
 the root surface. Also `backend.wayland.compositor` in TOML and
 `HOMESCREEN_WAYLAND_COMPOSITOR`.
 

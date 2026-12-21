@@ -244,7 +244,7 @@ Usage:
       --drm-compositor arg      DRM compositor strategy: auto|planes|gl
       --wayland-compositor arg  wayland-vulkan: the compositor or the root 
                                 surface: auto|on|off. auto takes the root 
-                                surface under Impeller
+                                surface under Impeller on an engine before 3.52
       --drm-modeset arg         DRM modeset API: auto|legacy|atomic
       --drm-allow-nonblock-modeset arg
                                 Allow NONBLOCK | ALLOW_MODESET atomic commits: 

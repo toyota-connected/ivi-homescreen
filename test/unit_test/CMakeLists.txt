@@ -240,6 +240,8 @@ endif ()
 # The shared-queue interposer behind both Vulkan backends.
 if (BUILD_BACKEND_WAYLAND_VULKAN OR BUILD_BACKEND_DRM_KMS_VULKAN)
     add_subdirectory(queue_interposer-test)
+    # Impeller and Vulkan backing stores: the engine probe and the gate on reuse.
+    add_subdirectory(impeller_stores-test)
 endif ()
 # The Vulkan dma-buf importer's short-allocation arithmetic (#723). Header-only
 # logic, but gated with the importer it belongs to -- same reasoning as
