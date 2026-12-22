@@ -19,9 +19,11 @@
 #include <dlfcn.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
+#include "config/common.h"
 #include "ihs/flutter_desktop_bridge.h"
 #include "ihs/trace.h"
 #include "logging.h"
@@ -37,6 +39,8 @@ constexpr char kPreloadedSentinel[] = "<preloaded>";
 LibFlutterEngineExports g_exports;
 std::once_flag g_load_once;
 std::string g_loaded_path;
+// An address in the engine library found by Peek(), before any Load().
+std::atomic<const void*> g_peeked{nullptr};
 
 /**
  * Resolve every export from `lib`, which is either a dlopen() handle or
@@ -226,6 +230,52 @@ bool LibFlutterEngine::Load(const char* library_path) {
   }
 
   return true;
+}
+
+std::string LibFlutterEngine::PathFor(const std::string& bundle_path) {
+  // A bundle-local engine overrides the system engine. Overall precedence:
+  // preloaded > bundle > linker search (DT_RUNPATH, LD_LIBRARY_PATH,
+  // ld.so.cache). The latter two are selected here; a preloaded engine is
+  // detected inside Load() and Peek() and wins over both.
+  std::filesystem::path engine_file_path(bundle_path);
+  engine_file_path /= kBundleEngine;
+  std::error_code ec;
+  if (std::filesystem::exists(engine_file_path, ec)) {
+    return engine_file_path.string();
+  }
+  return kSystemEngine;
+}
+
+const void* LibFlutterEngine::Address() {
+  if (const auto* table = table_.load(std::memory_order_acquire)) {
+    return reinterpret_cast<const void*>(table->Initialize);
+  }
+  return g_peeked.load(std::memory_order_acquire);
+}
+
+const void* LibFlutterEngine::Peek(const char* library_path) {
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  if (const void* known = Address()) {
+    return known;
+  }
+  const void* peeked = nullptr;
+  constexpr char kInitialize[] = "FlutterEngineInitialize";
+  // dlsym, not ShellGetProcAddress: a miss is the usual case here, not an
+  // error to log.
+  if (const void* preloaded = dlsym(RTLD_DEFAULT, kInitialize)) {
+    g_peeked.store(preloaded, std::memory_order_release);
+    return preloaded;
+  }
+  // Never closed: Load() opens the same library again, and gets this one.
+  void* lib = dlopen(library_path ? library_path : kDefaultSoName,
+                     RTLD_NOW | RTLD_LOCAL);
+  if (lib == nullptr) {
+    return nullptr;
+  }
+  peeked = dlsym(lib, kInitialize);
+  g_peeked.store(peeked, std::memory_order_release);
+  return peeked;
 }
 
 void LibFlutterEngine::FailNotLoaded() {

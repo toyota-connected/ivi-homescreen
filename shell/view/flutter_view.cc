@@ -18,6 +18,7 @@
 #include <cmath>
 #include <filesystem>
 #include "engine_switches.h"
+#include "libflutter_engine.h"
 #include "logging/logging.h"
 
 #include <cassert>
@@ -224,6 +225,15 @@ FlutterView::FlutterView(Configuration::Config config,
   // add one of its own.
   ihs::engine_switches::SetImpellerActive(
       EngineSwitchesEnableImpeller(m_config.view.engine_args));
+  // And have the engine library at hand: under Impeller a Vulkan backend
+  // looks at it to settle how it presents (backend/vulkan/impeller_stores.h),
+  // and drm-kms-vulkan does that while it is built, for its added outputs.
+  // The engine itself is loaded later, by Engine, as before.
+  if (ihs::engine_switches::ImpellerActive() &&
+      !m_config.view.bundle_path.empty()) {
+    LibFlutterEngine::Peek(
+        LibFlutterEngine::PathFor(m_config.view.bundle_path).c_str());
+  }
   m_backend = Backend::Create(m_config, display);
   ResolveAutoPixelRatio();
 

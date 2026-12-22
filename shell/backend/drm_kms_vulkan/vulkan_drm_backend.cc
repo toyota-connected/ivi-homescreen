@@ -5698,12 +5698,13 @@ FlutterRendererConfig VulkanDrmBackend::GetRenderConfig() {
 }
 
 bool VulkanDrmBackend::EngineRendersImpeller() {
-  // Asked again until the engine is loaded, then kept.
-  if (!LibFlutterEngine::IsPresent()) {
+  // Asked again until the engine library is at hand (FlutterView looks it up
+  // before a backend is built, Engine loads it later), then kept.
+  const void* engine = LibFlutterEngine::Address();
+  if (engine == nullptr) {
     return false;
   }
-  static const bool can = ihs::vulkan::EngineRendersImpellerIntoStores(
-      reinterpret_cast<const void*>(LibFlutterEngine->Initialize));
+  static const bool can = ihs::vulkan::EngineRendersImpellerIntoStores(engine);
   return can;
 }
 
@@ -5730,13 +5731,14 @@ bool VulkanDrmBackend::AddOutput(const std::string& connector_name,
   if (primary_ != nullptr || !compositor_) {
     return false;
   }
-  // Outputs are added before the engine is loaded, so under Impeller there is
-  // no engine to look at yet: an added output needs the compositor asked for.
+  // Outputs are added before the engine is loaded; FlutterView has had its
+  // library looked up by then (LibFlutterEngine::Peek), so this is settled.
   if (!UsesCompositor()) {
     ihs::log::warn(
-        "[VulkanDrmBackend] output '{}' not added: the root surface has one "
-        "view, and under Impeller the compositor is settled only once the "
-        "engine is loaded; pass --drm-compositor planes",
+        "[VulkanDrmBackend] output '{}' not added: presenting through the root "
+        "surface, which has one view. Under Impeller that is an engine before "
+        "3.52; run Skia, or pass --drm-compositor planes to take the "
+        "compositor anyway",
         connector_name);
     return false;
   }

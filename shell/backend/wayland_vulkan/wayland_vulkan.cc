@@ -212,9 +212,7 @@ FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
   // present_image.
   const bool impeller = ihs::engine_switches::ImpellerActive();
   const bool engine_can =
-      LibFlutterEngine::IsPresent() &&
-      ihs::vulkan::EngineRendersImpellerIntoStores(
-          reinterpret_cast<const void*>(LibFlutterEngine->Initialize));
+      ihs::vulkan::EngineRendersImpellerIntoStores(LibFlutterEngine::Address());
   uses_compositor_ = wl_vulkan::UsesCompositor(compositor_mode_, impeller,
                                                BUILD_COMPOSITOR, engine_can);
 #if BUILD_COMPOSITOR

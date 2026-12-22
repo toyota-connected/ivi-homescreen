@@ -206,18 +206,10 @@ Engine::Engine(FlutterView* view,
     exit(EXIT_FAILURE);
   }
 
-  // Engine selection: a bundle-local engine overrides the system engine.
-  // Overall precedence: preloaded > bundle > linker search (DT_RUNPATH,
-  // LD_LIBRARY_PATH, ld.so.cache). The latter two are selected here; a
-  // preloaded engine is detected inside Load() and wins over both.
-  std::filesystem::path engine_file_path(bundle_path);
-  engine_file_path /= kBundleEngine;
-  if (std::filesystem::exists(engine_file_path)) {
-    IHS_DEBUG("({}) libflutter_engine.so: {}", m_index,
-              engine_file_path.c_str());
-  } else {
-    engine_file_path = kSystemEngine;
-  }
+  // Engine selection: a bundle-local engine overrides the system engine
+  // (LibFlutterEngine::PathFor).
+  const std::string engine_file_path = LibFlutterEngine::PathFor(bundle_path);
+  IHS_DEBUG("({}) libflutter_engine.so: {}", m_index, engine_file_path.c_str());
 
   // One-shot per process: the first view binds the engine. Load() fails on
   // dlopen error, a missing required export, or a prior view having bound a
