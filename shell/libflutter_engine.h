@@ -17,6 +17,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 #include "flutter/shell/platform/embedder/embedder.h"
 
@@ -103,6 +104,46 @@ class LibFlutterEngine {
    * published with release semantics after successful validation.
    */
   static bool Load(const char* library_path = nullptr);
+
+  /**
+   * @brief The engine library a bundle runs with: the bundle's own
+   *        lib/libflutter_engine.so where there is one, else the system's
+   *        by name. The path Load() is to be given.
+   * @param[in] bundle_path the bundle folder
+   * @return std::string
+   * @relation
+   * internal
+   */
+  static std::string PathFor(const std::string& bundle_path);
+
+  /**
+   * @brief An address inside the engine library, for looking at the library
+   *        before the engine is brought up: its FlutterEngineInitialize.
+   *
+   * After Load() it is the loaded engine's. Before, the library at
+   * |library_path| is opened to find it and left open, so the Load() that
+   * follows binds the same one; nothing else of Load() is done: no export
+   * table, no trace or bridge hooks. A preloaded engine wins over the path,
+   * as in Load().
+   * @param[in] library_path as for Load()
+   * @return const void*
+   * @retval nullptr the library could not be opened or is no engine; Load()
+   *                 reports that in its turn
+   * @relation
+   * internal
+   *
+   * Thread-safe.
+   */
+  static const void* Peek(const char* library_path = nullptr);
+
+  /**
+   * @brief What Peek() found or Load() loaded, without opening anything.
+   * @return const void*
+   * @retval nullptr neither has happened, or the library was no engine
+   * @relation
+   * internal
+   */
+  static const void* Address();
 
   /**
    * @brief Whether a successful Load() has completed.

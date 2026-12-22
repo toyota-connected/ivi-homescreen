@@ -142,8 +142,8 @@ the compositor, without it the root surface, which works on either engine.
 `planes` takes the compositor whatever the backend found. Tested with 3.50.2
 and 3.52.0-0.2.pre.
 
-Added outputs (views 1..N) are set up before the engine is loaded, so under
-Impeller they still need `--drm-compositor planes`.
+Added outputs (views 1..N) follow the same rule: under Impeller they need
+an engine that can, or `--drm-compositor planes`.
 
 Under Impeller the engine collects a backing store while the GPU is still
 drawing into it, and calls the store's destruction callback when that is done.
@@ -467,8 +467,8 @@ bundle = '/path/to/bundle'
   A press or touch on a view gives that view focus
   (`FlutterEngineSendViewFocusEvent`).
 - Only on the compositor path. Presenting through the root surface (Impeller
-  without `compositor = 'planes'`, or `compositor = 'gl'`) has one view, and
-  the other outputs are not added.
+  on an engine before 3.52 without `compositor = 'planes'`, or
+  `compositor = 'gl'`) has one view, and the other outputs are not added.
 - An output on another card names it with `device`. That card is taken
   through the seat session (or opened, with master, when there is no seat),
   its scanout path is found by probing its planes, and it reads its own
