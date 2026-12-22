@@ -23,6 +23,10 @@
 #include "logging/logging.h"
 #include "profiling/frame_profile.h"  // the IVI_PROFILE gate
 
+#include <pthread.h>
+
+#include "asio/post.hpp"
+
 #include "ihs/platform_view.h"
 #include "ihs/platform_view_host.h"
 
@@ -172,6 +176,51 @@ const char* HostAssetsPath(void* user_data) {
   }
   // Borrowed: owned by the engine state, which outlives every platform view.
   return state->flutter_asset_directory.c_str();
+}
+
+// The platform task runner. The engine state is handed it only once the engine
+// is running, but the runner exists, and runs tasks, from the Engine's
+// construction -- and a plugin's Dart side runs on the UI thread from the
+// moment the engine starts, so it can ask in between. Ask the engine then.
+TaskRunner* PlatformRunnerOf(const FlutterDesktopEngineState* state) {
+  if (state == nullptr) {
+    return nullptr;
+  }
+  if (state->platform_task_runner != nullptr) {
+    return state->platform_task_runner;
+  }
+  if (state->view_controller != nullptr &&
+      state->view_controller->engine != nullptr) {
+    return state->view_controller->engine->GetPlatformTaskRunner();
+  }
+  return nullptr;
+}
+
+// Any thread.  Built with or without the compositor: a plugin that keeps the
+// platform thread free while it waits for something needs the way back.
+int HostPostPlatformTask(void* user_data,
+                         IhsPvTaskFn fn,
+                         void* task_user_data) {
+  auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
+  if (state == nullptr) {
+    return IHS_PV_ERR_NO_BACKEND;
+  }
+  TaskRunner* runner = PlatformRunnerOf(state);
+  if (runner == nullptr || runner->GetStrandContext() == nullptr) {
+    return IHS_PV_ERR_NO_BACKEND;  // before start-up or after teardown
+  }
+  asio::post(*runner->GetStrandContext(),
+             [fn, task_user_data]() { fn(task_user_data); });
+  return IHS_PV_OK;
+}
+
+int HostIsPlatformThread(void* user_data) {
+  const TaskRunner* runner =
+      PlatformRunnerOf(static_cast<FlutterDesktopEngineState*>(user_data));
+  if (runner == nullptr) {
+    return 0;
+  }
+  return runner->IsThreadEqual(pthread_self()) ? 1 : 0;
 }
 
 }  // namespace
@@ -377,24 +426,6 @@ void ScheduleEngineFrame(void* user_data) {
     g_pv_nudges.fetch_add(1, std::memory_order_relaxed);
     LibFlutterEngine->ScheduleFrame(state->flutter_engine);
   });
-}
-
-// The platform task runner. The engine state is handed it only once the engine
-// is running, but the runner exists, and runs tasks, from the Engine's
-// construction -- and a plugin's Dart side runs on the UI thread from the
-// moment the engine starts, so it can ask in between. Ask the engine then.
-TaskRunner* PlatformRunnerOf(const FlutterDesktopEngineState* state) {
-  if (state == nullptr) {
-    return nullptr;
-  }
-  if (state->platform_task_runner != nullptr) {
-    return state->platform_task_runner;
-  }
-  if (state->view_controller != nullptr &&
-      state->view_controller->engine != nullptr) {
-    return state->view_controller->engine->GetPlatformTaskRunner();
-  }
-  return nullptr;
 }
 
 // A registry-owned PlatformView that fronts an ihs_pv plugin: it holds the
@@ -3986,31 +4017,6 @@ int HostRequestRenegotiate(void* user_data, IhsPlatformView* view) {
   return IHS_PV_OK;
 }
 
-int HostPostPlatformTask(void* user_data,
-                         IhsPvTaskFn fn,
-                         void* task_user_data) {
-  auto* state = static_cast<FlutterDesktopEngineState*>(user_data);
-  if (state == nullptr) {
-    return IHS_PV_ERR_NO_BACKEND;
-  }
-  TaskRunner* runner = PlatformRunnerOf(state);
-  if (runner == nullptr || runner->GetStrandContext() == nullptr) {
-    return IHS_PV_ERR_NO_BACKEND;  // before start-up or after teardown
-  }
-  asio::post(*runner->GetStrandContext(),
-             [fn, task_user_data]() { fn(task_user_data); });
-  return IHS_PV_OK;
-}
-
-int HostIsPlatformThread(void* user_data) {
-  const TaskRunner* runner =
-      PlatformRunnerOf(static_cast<FlutterDesktopEngineState*>(user_data));
-  if (runner == nullptr) {
-    return 0;
-  }
-  return runner->IsThreadEqual(pthread_self()) ? 1 : 0;
-}
-
 // The producer is done with the dma-buf `buffer_id` names. Drop its imports
 // now, or -- when it is on screen -- once a later frame supersedes it. Any
 // thread, under the same dispose rule as submit.
@@ -4156,7 +4162,8 @@ namespace {
 IhsPvHost g_context_host{};
 }  // namespace
 
-// No compositor, so no platform views: only the context and asset queries.
+// No compositor, so no platform views: only the context and asset queries, and
+// the way onto the platform thread.
 // Every other ihs_pv entry point finds its hook null and returns
 // IHS_PV_ERR_UNSUPPORTED, as it did with no host installed.
 void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
@@ -4166,6 +4173,8 @@ void InstallPlatformViewHost(FlutterDesktopEngineState* engine_state) {
   g_context_host.vulkan_context = HostVulkanContext;
   g_context_host.egl_context = HostEglContext;
   g_context_host.assets_path = HostAssetsPath;
+  g_context_host.post_platform_task = HostPostPlatformTask;
+  g_context_host.is_platform_thread = HostIsPlatformThread;
   g_context_host.texture_registrar = HostTextureRegistrar;
   g_context_host.flutter_frame_clock = HostFlutterFrameClock;
   g_context_host.flutter_view_frame_clock = HostFlutterViewFrameClock;
