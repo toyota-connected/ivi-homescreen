@@ -362,9 +362,10 @@ bool FlutterDesktopPluginRegistrarGetEglContext(
 
 namespace {
 
-// Ids for textures the embedder mints (pixel-buffer, VkImage) live in a range
-// disjoint from GL GPU-surface ids, which reuse the plugin-owned GLuint name
-// (at most 32 bits), so they can never collide in the registry.
+// Every texture id comes from this counter, so none is handed out twice.  It
+// starts above 32 bits to stay clear of GL texture names, which a
+// |kFlutterDesktopGpuSurfaceTypeGlTexture2D| texture used to have for an id
+// and still has for an alias (see gl_name_alias).
 std::atomic<int64_t> g_next_embedder_texture_id{1LL << 48};
 
 // The backend of the view this registrar's engine drives, or null while the
@@ -573,21 +574,17 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
       return result;
     }
 
-    GLuint id = *static_cast<GLuint*>(descriptor->handle);
+    const GLuint name = *static_cast<GLuint*>(descriptor->handle);
 
-    // check for existing entry
-    for (auto& [fst, snd] : texture_registrar->texture_registry) {
-      if (fst == id) {
-        snd.reset();
-        texture_registrar->texture_registry.erase(id);
-        break;
-      }
-    }
+    // The id is not the GL name: the driver hands a name out again once its
+    // texture is deleted, and a client that keeps state by id would then take
+    // the new texture for the old one (plugins #350).
+    const int64_t id = g_next_embedder_texture_id.fetch_add(1);
 
     texture_registrar->texture_registry[id] =
         std::make_unique<GL_TEXTURE_2D_DESC>();
     const auto& val = texture_registrar->texture_registry[id];
-    val->name = static_cast<uint32_t>(id);
+    val->name = static_cast<uint32_t>(name);
     val->width = static_cast<uint32_t>(descriptor->width);
     val->height = static_cast<uint32_t>(descriptor->height);
     val->release_callback = descriptor->release_callback;
@@ -595,10 +592,27 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
     val->target = GL_TEXTURE_2D;
     val->format = GL_RGBA8;
 
-    IHS_TRACE("RegisterExternalTexture: {}, {}",
-              fmt::ptr(texture_registrar->engine->flutter_engine), id);
+    IHS_TRACE("RegisterExternalTexture: {}, {} (GL name {})",
+              fmt::ptr(texture_registrar->engine->flutter_engine), id, name);
     if (RegisterWithEngine(texture_registrar, lock, id)) {
       result = id;
+      // A plugin written when the id was the GL name ignores the id returned
+      // and shows, marks and unregisters the texture by name.  The engine
+      // knows the texture by name as well, and the alias leads to this entry;
+      // a name registered again goes to the newer texture, as it always did.
+      // RegisterWithEngine releases the lock, so the entry may be gone again.
+      if (name != 0 && texture_registrar->texture_registry.count(id) != 0) {
+        texture_registrar->gl_name_alias[name] = id;
+        if (!RegisterWithEngine(texture_registrar, lock, name)) {
+          if (const auto alias = texture_registrar->gl_name_alias.find(name);
+              alias != texture_registrar->gl_name_alias.end() &&
+              alias->second == id) {
+            texture_registrar->gl_name_alias.erase(alias);
+          }
+        }
+      }
+    } else {
+      texture_registrar->texture_registry.erase(id);
     }
   }
   if (result < 0) {
@@ -609,19 +623,52 @@ int64_t FlutterDesktopTextureRegistrarRegisterExternalTexture(
 
 void FlutterDesktopTextureRegistrarUnregisterExternalTexture(
     FlutterDesktopTextureRegistrarRef texture_registrar,
-    const int64_t texture_id,
+    const int64_t texture_id_or_name,
     void (*callback)(void* user_data),
     void* user_data) {
   std::unique_ptr<GL_TEXTURE_2D_DESC> removed;
-  // On the platform thread (#959), and before taking texture_mutex, which a
-  // register running there may hold.
+  // A GL texture is known by its id and by its GL name (see gl_name_alias),
+  // and may be unregistered by either.  |alias_name| is the name to forget,
+  // or -1 for a texture that has none.
+  int64_t texture_id = texture_id_or_name;
+  int64_t alias_name = -1;
+  {
+    std::scoped_lock<std::mutex> lock(texture_registrar->texture_mutex);
+    auto& aliases = texture_registrar->gl_name_alias;
+    if (const auto alias = aliases.find(texture_id_or_name);
+        alias != aliases.end()) {
+      texture_id = alias->second;
+      alias_name = alias->first;
+      aliases.erase(alias);
+    } else if (const auto it =
+                   texture_registrar->texture_registry.find(texture_id);
+               it != texture_registrar->texture_registry.end() && it->second) {
+      // Only if the name still leads here: a later registration of the same
+      // name owns the alias now.
+      if (const auto alias = aliases.find(it->second->name);
+          alias != aliases.end() && alias->second == texture_id) {
+        alias_name = alias->first;
+        aliases.erase(alias);
+      }
+    }
+  }
+  // On the platform thread (#959), and with texture_mutex released, which a
+  // register running there may take.
   if (auto* state = texture_registrar->engine;
       state->platform_task_runner != nullptr) {
-    state->platform_task_runner->RunSync([state, texture_id]() {
+    state->platform_task_runner->RunSync([state, texture_id, alias_name]() {
+      if (alias_name >= 0) {
+        LibFlutterEngine->UnregisterExternalTexture(state->flutter_engine,
+                                                    alias_name);
+      }
       return LibFlutterEngine->UnregisterExternalTexture(state->flutter_engine,
                                                          texture_id);
     });
   } else {
+    if (alias_name >= 0) {
+      LibFlutterEngine->UnregisterExternalTexture(
+          texture_registrar->engine->flutter_engine, alias_name);
+    }
     LibFlutterEngine->UnregisterExternalTexture(
         texture_registrar->engine->flutter_engine, texture_id);
   }

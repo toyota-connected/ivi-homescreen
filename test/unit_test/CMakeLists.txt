@@ -176,6 +176,8 @@ add_subdirectory(system_locales-test)
 add_subdirectory(vk_external_texture-test)
 # Texture make/clear span accounting and the shutdown drain; no GPU needed.
 add_subdirectory(texture_span-test)
+# A GL texture reached by its id and by its GL name (plugins #350).
+add_subdirectory(gl_texture_alias-test)
 # The send path, against a fake engine exported by the test.
 add_subdirectory(messenger_send-test)
 # wl_touch frame batching; no compositor needed (see that dir's CMakeLists).

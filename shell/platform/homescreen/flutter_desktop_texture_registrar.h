@@ -60,6 +60,15 @@ struct FlutterDesktopTextureRegistrar {
   std::unordered_map<int64_t, std::unique_ptr<GL_TEXTURE_2D_DESC>>
       texture_registry;
 
+  // A |kFlutterDesktopGpuSurfaceTypeGlTexture2D| texture used to be known by
+  // its GL name, which the driver hands out again once the texture is
+  // deleted (plugins #350).  Its id now comes from the embedder's counter,
+  // and this maps the GL name to that id so a plugin that still shows or
+  // unregisters the texture by name keeps working.  Under |texture_mutex|.
+  std::unordered_map<int64_t, int64_t> gl_name_alias;
+  // Set once the engine has asked for a frame by GL name, to warn only once.
+  std::atomic<bool> gl_name_alias_warned{false};
+
   // Latched by ~FlutterView before m_state destructs. Plugin streaming
   // threads (e.g. video_player gstreamer handoff) keep firing texture
   // callbacks past the point where m_state (and the engine_state /

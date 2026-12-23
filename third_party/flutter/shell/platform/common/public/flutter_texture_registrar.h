@@ -38,7 +38,10 @@ typedef enum {
   kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
   // A |ID3D11Texture2D| (Windows only).
   kFlutterDesktopGpuSurfaceTypeD3d11Texture2D,
-  // A GL texture name (ivi-homescreen EGL backends).
+  // A GL texture name (ivi-homescreen EGL backends).  The texture id the
+  // registration returns is made up by the embedder and is not the GL name.
+  // The name still works as an id for a plugin written when the two were the
+  // same, but the driver can hand a name out again; use the id returned.
   kFlutterDesktopGpuSurfaceTypeGlTexture2D,
   // A |VkImage| (ivi-homescreen Vulkan backends). |handle| points to a
   // |FlutterDesktopVulkanImage|. See that type for the sampling contract.
