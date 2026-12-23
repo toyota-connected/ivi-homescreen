@@ -87,7 +87,7 @@ void SetUpCommonEngineState(FlutterDesktopEngineState* state,
   // Front the registry + backend to out-of-tree FFI plugins via the ihs_shared
   // platform-view host (ihs_pv_*). Without the compositor the host answers
   // only the context and asset queries, which a texture plugin needs on either
-  // backend.
+  // backend, and posts tasks to the platform thread.
   InstallPlatformViewHost(state);
 
   // Mouse Cursor handler.
