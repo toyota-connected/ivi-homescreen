@@ -87,7 +87,17 @@ touches go down and up, the keyboards press and release `KEY_A`, then
 pointer and contact reach the app as its own device (0 and 65536), both down
 at the same time, `KEY_A` as one down and one up, and `seat-b`'s pointer
 removed with its seat. The app logs each pointer and key event when
-`MULTI_VIEW_INPUT_LOG` is set.
+`MULTI_VIEW_INPUT_LOG` is set. A pointer line ends with the event's position
+in its view, in logical pixels:
+
+```
+multi_view_test input view 1 touch device 65536 down at 52,60
+```
+
+That is what shows a touch landing in the right place on a view with no
+markers to look at, such as a rotated additional `[[view.output]]` with a
+`touch_device`: tap each corner and read the positions against the view's
+size.
 
 `weston_module/ivi_place.c` is a minimal ivi-shell controller for running on
 a board: it puts each ivi surface id on the output `IVI_PLACE` names
