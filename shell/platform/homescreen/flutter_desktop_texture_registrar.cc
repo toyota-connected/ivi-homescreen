@@ -8,6 +8,8 @@
 
 #include <limits>
 
+#include "logging/logging.h"
+
 #if !defined(GL_RGBA8)
 #define GL_RGBA8 0x8058
 #endif
@@ -18,6 +20,23 @@ bool PopulateExternalGlTextureFrame(
     size_t width,
     size_t height,
     FlutterOpenGLTexture* texture_out) {
+  // A widget that shows a GL texture by its name, not by the id the
+  // registration returned, reaches the same texture through the alias.
+  {
+    std::scoped_lock<std::mutex> lookup(texture_registrar->texture_mutex);
+    if (const auto alias = texture_registrar->gl_name_alias.find(texture_id);
+        alias != texture_registrar->gl_name_alias.end()) {
+      if (!texture_registrar->gl_name_alias_warned.exchange(true)) {
+        ihs::log::warn(
+            "External texture {} is shown by its GL texture name ({}).  Use "
+            "the id the registration returns: the driver can hand a name out "
+            "again, and the name will stop working as an id",
+            alias->second, texture_id);
+      }
+      texture_id = alias->second;
+    }
+  }
+
   // A per-frame GL texture is looked up under the registrar mutex and
   // resolved with it released, as a VkImage texture is: its producer may
   // register or unregister from inside its callback.
