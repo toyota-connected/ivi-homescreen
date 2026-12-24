@@ -5982,9 +5982,11 @@ void VulkanDrmBackend::DetachFromCard() {
   if (turn_compositor_) {
     turn_compositor_->ClearFramebuffers();
   }
+#if BUILD_HUD
   if (hud_cursor_compositor_) {
     hud_cursor_compositor_->ClearFramebuffers();
   }
+#endif
   DropPlaneLayers(c);
   plane_backoff_.Accepted();
   plane_layers_latched_off_ = false;
@@ -6509,9 +6511,11 @@ void VulkanDrmBackend::AdoptExtent(const drmModeModeInfo& mode) {
   if (layer_compositor_) {
     layer_compositor_->ClearFramebuffers();
   }
+#if BUILD_HUD
   if (hud_cursor_compositor_) {
     hud_cursor_compositor_->ClearFramebuffers();
   }
+#endif
 #endif
 #if BUILD_HUD
   if (hud_) {
