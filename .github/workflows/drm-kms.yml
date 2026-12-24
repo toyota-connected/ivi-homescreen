@@ -72,6 +72,26 @@ jobs:
             vulkan: 'ON'
             session_arg: '-D DRM_CXX_SESSION=OFF'
             expect_libseat: 'no'
+          # The HUD is on by default, so nothing else here compiles the code
+          # that is left when it is off. drm-kms-vulkan did not build that
+          # way until #1074: two uses of the HUD's cursor compositor sat
+          # outside the guard, with nothing to notice.
+          #
+          # All four backends have HUD-guarded code, so this entry builds the
+          # two Wayland ones as well, and the unit tests, two of which have
+          # HUD cases of their own. They are built, not run.
+          - compiler: gcc-nohud
+            cc: gcc-14
+            cxx: g++-14
+            extra_pkgs: g++-14 libpugixml-dev
+            compositor: 'ON'
+            vulkan: 'ON'
+            wayland: 'ON'
+            session_arg: ''
+            hud_arg: '-D BUILD_HUD=OFF'
+            expect_libseat: 'yes'
+            unit_tests: 'ON'
+            expect_hud: 'no'
 
     name: drm-${{ matrix.compiler }}
     permissions:
@@ -108,12 +128,13 @@ jobs:
             -D CMAKE_BUILD_TYPE=Debug \
             -D CMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -D BUILD_BACKEND_DRM_KMS_EGL=ON \
-            -D BUILD_BACKEND_WAYLAND_EGL=OFF \
-            -D BUILD_BACKEND_WAYLAND_VULKAN=OFF \
+            -D BUILD_BACKEND_WAYLAND_EGL=${{ matrix.wayland || 'OFF' }} \
+            -D BUILD_BACKEND_WAYLAND_VULKAN=${{ matrix.wayland || 'OFF' }} \
             -D BUILD_COMPOSITOR=${{ matrix.compositor }} \
             -D BUILD_BACKEND_DRM_KMS_VULKAN=${{ matrix.vulkan }} \
             -D BUILD_UNIT_TESTS=${{ matrix.unit_tests || 'OFF' }} \
             ${{ matrix.session_arg }} \
+            ${{ matrix.hud_arg }} \
             -D BUILD_NUMBER=${GITHUB_RUN_ID}
 
       - name: Build
@@ -139,6 +160,22 @@ jobs:
                  "DRM_CXX_SESSION=OFF must drop libseat.so.1 from DT_NEEDED," \
                  "and the default must keep it (#795)."
             readelf -d "$bin" | grep NEEDED
+            exit 1
+          fi
+
+      # BUILD_HUD is forced off when the compositor is off, and a cache entry
+      # can be overridden, so the opt-out is checked in the binary as the
+      # libseat one is: with the HUD off no Dear ImGui code may be linked.
+      - name: Verify the HUD is left out when it is off
+        if: ${{ matrix.expect_hud == 'no' }}
+        run: |
+          set -eu
+          bin=${{github.workspace}}/build/shell/homescreen
+          grep -q '^BUILD_HUD:BOOL=OFF$' ${{github.workspace}}/build/CMakeCache.txt
+          n=$(strings "$bin" | grep -c -i 'imgui' || true)
+          echo "Dear ImGui strings in the binary: $n (expected 0)"
+          if [ "$n" != "0" ]; then
+            echo "::error::BUILD_HUD=OFF still linked the HUD."
             exit 1
           fi
 
