@@ -1,5 +1,59 @@
 # Changelog
 
+## v3.2.2
+
+Fixes for Impeller on the Vulkan backends, for GL textures, and for the GL
+compositor of drm-kms-egl. Update if an app uses Impeller with a Vulkan
+backend, creates and disposes video players or cameras more than once, or
+captures pictures with `RepaintBoundary.toImage` on an i.MX 8M Plus.
+
+### Upgrading
+
+- a GL texture gets an id that is never handed out again, where it had its GL
+  name for an id. The driver reuses a name once its texture is deleted, so a
+  new video player could get the id, and the events, of one just disposed.
+  The name still works as an alias, so a plugin that shows, marks and
+  unregisters its texture by name works as before; the shell logs one warning
+  when a frame is asked for that way. A plugin should use the id
+  `RegisterTexture` returns, as ivi-homescreen-plugins v3.0.8 does (#1070)
+
+### Impeller with Vulkan
+
+- with wayland-vulkan, Impeller draws. With the compositor built in, the
+  window stayed empty on engines before 3.52, which cannot render Impeller
+  into a Vulkan image the shell provides. The shell now presents Impeller
+  through the root surface on those engines. A new `--wayland-compositor
+  auto|on|off` (`backend.wayland.compositor`, `HOMESCREEN_WAYLAND_COMPOSITOR`)
+  overrides the choice (#1064)
+- with an engine from 3.52, drm-kms-vulkan and wayland-vulkan take the
+  compositor under Impeller as under Skia, so platform views are drawn. The
+  shell finds out from the engine library it loads; nothing is configured
+  (#1067)
+- with such an engine, drm-kms-vulkan adds its further outputs under Impeller
+  without `--drm-compositor planes` (#1068)
+
+On the root surface, added views are refused with an error and platform views
+are not drawn.
+
+### Fixes
+
+- with the GL compositor of drm-kms-egl, `RepaintBoundary.toImage` returns
+  the current picture, and a plugin's texture shows in it. It returned the
+  same picture again and again, with a video black in it. That compositor is
+  the default on an i.MX 8M Plus (#1065)
+- a shell built with `BUILD_COMPOSITOR=OFF` gives plugins
+  `ihs_pv_post_platform_task` and `ihs_pv_is_platform_thread`. Without them
+  the video player had to block the platform thread while it probed a source
+  (#1069)
+- drm-kms-vulkan builds with `BUILD_HUD=OFF` (#1074)
+
+### Tests and CI
+
+- CI builds all four backends with the HUD off (#1075)
+- the two vkms tests of the repaint window no longer depend on the machine's
+  timing (#1073)
+- `multi_view_test` logs where each pointer event is (#1071)
+
 ## v3.2.1
 
 Three fixes for the Wayland backends. Update if a device can start without a
