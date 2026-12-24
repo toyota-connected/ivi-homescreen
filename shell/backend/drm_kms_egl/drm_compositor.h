@@ -1062,6 +1062,9 @@ class DrmCompositor : public IFlipSink {
   // (0 = none).
   uint64_t composite_ns_{0};
   uint64_t composite_start_ns_{0};
+  // How long the window held the last present (0 = not held). Raster thread
+  // only; for tests.
+  uint64_t last_hold_ns_{0};
   void TrackComposite();
   // The window presents wait for now: repaint_window_ns_, widened to fit the
   // composite, or 0 when no window can (EffectiveRepaintWindowNs). Published
@@ -1229,6 +1232,19 @@ class DrmCompositor : public IFlipSink {
   /// The composite estimate the window allows for (#995). Read after the
   /// presents, on the test's thread.
   [[nodiscard]] uint64_t CompositeNsForTest() const { return composite_ns_; }
+  /// Forgets the composite estimate, so the next present waits for the
+  /// window as set and not one widened to fit a slow composite. A software
+  /// renderer's composite can take most of a refresh, which leaves no window
+  /// at all (EffectiveRepaintWindowNs). On the test's thread, between
+  /// presents.
+  void ForgetCompositeTimeForTest() {
+    composite_ns_ = 0;
+    composite_start_ns_ = 0;
+  }
+  /// How long the window held the last present, as the present worked it
+  /// out: 0 for one that committed at once. What a case can assert on
+  /// without timing the call, which a loaded machine stretches.
+  [[nodiscard]] uint64_t LastHoldNsForTest() const { return last_hold_ns_; }
   /// The window the last held present waited for.
   [[nodiscard]] uint64_t EffectiveRepaintWindowNsForTest() const {
     return effective_window_ns_.load(std::memory_order_relaxed);

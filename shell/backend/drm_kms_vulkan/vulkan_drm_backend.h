@@ -594,6 +594,16 @@ class VulkanDrmBackend final : public Backend {
   /// and the repaint window a case runs under (0 = composite at once).
   [[nodiscard]] uint64_t LastFlipNsForTest() const;
   void SetRepaintWindowForTest(uint64_t window_ns);
+  /// Forgets the composite estimate and the fence that would renew it, so
+  /// the next present waits for the window as set and not one widened to
+  /// fit a slow composite. A software renderer's composite can take most of
+  /// a refresh, which leaves no window at all (EffectiveRepaintWindowNs). On
+  /// the test's thread, between presents.
+  void ForgetCompositeTimeForTest();
+  /// How long the window held the last present, as the present worked it
+  /// out: 0 for one that committed at once. What a case can assert on
+  /// without timing the call, which a loaded machine stretches.
+  [[nodiscard]] uint64_t LastHoldNsForTest() const;
   /// Put the latch up without a commit, so a case can be sure it is testing the
   /// clearing rather than racing a flip event that cleared it first.
   void SetFlipPendingForTest(bool pending);

@@ -1054,6 +1054,9 @@ struct VulkanDrmBackend::CompositorState {
   uint64_t composite_ns = 0;
   int composite_fence = -1;
   uint64_t composite_submit_ns = 0;
+  // How long the window held the last present (0 = not held). Raster thread
+  // only; for tests.
+  uint64_t last_hold_ns = 0;
   // The window presents wait for now: repaint_window_ns, widened to fit the
   // composite (EffectiveRepaintWindowNs). Published as the latch lead.
   std::atomic<uint64_t> effective_window_ns{0};
@@ -2311,6 +2314,20 @@ bool VulkanDrmBackend::TurnedOnGpuForTest() const {
 uint64_t VulkanDrmBackend::LastFlipNsForTest() const {
   return compositor_ ? compositor_->last_flip_ns.load(std::memory_order_acquire)
                      : 0;
+}
+
+void VulkanDrmBackend::ForgetCompositeTimeForTest() {
+  if (compositor_) {
+    compositor_->composite_ns = 0;
+    if (compositor_->composite_fence >= 0) {
+      ::close(compositor_->composite_fence);
+      compositor_->composite_fence = -1;
+    }
+  }
+}
+
+uint64_t VulkanDrmBackend::LastHoldNsForTest() const {
+  return compositor_ ? compositor_->last_hold_ns : 0;
 }
 
 void VulkanDrmBackend::SetRepaintWindowForTest(const uint64_t window_ns) {
@@ -4893,11 +4910,13 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
       c.repaint_window_ns.load(std::memory_order_relaxed), c.composite_ns,
       c.period_ns);
   c.effective_window_ns.store(window, std::memory_order_relaxed);
+  c.last_hold_ns = 0;
   if (!c.first_commit && LatchesPlatformViews(layers, count)) {
     const uint64_t arrival = MonotonicNs();
     const uint64_t last_flip = c.last_flip_ns.load(std::memory_order_acquire);
     const uint64_t delay =
         RepaintDelayNs(arrival, last_flip, c.period_ns, window);
+    c.last_hold_ns = delay;
     if (delay > 0) {
       std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
     }
