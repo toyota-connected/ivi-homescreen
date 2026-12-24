@@ -4994,6 +4994,11 @@ TEST(DrmCompositorRepaintWindow, OnlyAFrameWithAPlatformViewIsHeld) {
 
 // A present just after a flip waits most of a refresh for the window -- but
 // not one with no platform view, which commits at once.
+//
+// Judged by the hold the present worked out, not by timing the call (#1072).
+// The window is widened to fit the composite and dropped when none can, and
+// a software renderer's composite can take most of a refresh; and a call
+// with no hold in it still takes as long as the machine makes it.
 TEST_F(DrmBackendVkmsFixedWindow, AFrameWithNoPlatformViewIsNotHeld) {
   auto view = std::make_shared<FakePlatformView>(13);
   view->set_texture(tex_);
@@ -5011,27 +5016,33 @@ TEST_F(DrmBackendVkmsFixedWindow, AFrameWithNoPlatformViewIsNotHeld) {
   const uint64_t period = backend_->RefreshPeriodNs();
   ASSERT_GT(period, 0U);
 
-  // Twice: the first flip is the modeset's, which leaves no vblank to time
-  // the window from.
+  // The first flip is the modeset's, which leaves no vblank to time the
+  // window from.
   settle();
-  settle();
-  auto t0 = std::chrono::steady_clock::now();
-  ASSERT_TRUE(PresentPlatformView(13));
-  const auto held = std::chrono::steady_clock::now() - t0;
+  // A present that starts late in the refresh has less of it to wait, down
+  // to none, and on a loaded machine the test's thread can be that late.
+  // Try until one starts early.
+  constexpr int kTries = 10;
+  uint64_t hold = 0;
+  std::chrono::steady_clock::duration took{};
+  for (int i = 0; i < kTries && hold <= period / 4; ++i) {
+    settle();
+    compositor_->ForgetCompositeTimeForTest();
+    const auto t0 = std::chrono::steady_clock::now();
+    ASSERT_TRUE(PresentPlatformView(13));
+    took = std::chrono::steady_clock::now() - t0;
+    hold = compositor_->LastHoldNsForTest();
+  }
+  EXPECT_GT(hold, period / 4)
+      << "no platform view's frame was held for the window in " << kTries
+      << " tries";
+  EXPECT_GE(std::chrono::nanoseconds(took).count(), static_cast<int64_t>(hold))
+      << "the present returned before its hold was over";
 
   settle();
-  t0 = std::chrono::steady_clock::now();
   ASSERT_TRUE(compositor_->PresentLayers(nullptr, 0));
-  const auto not_held = std::chrono::steady_clock::now() - t0;
-
-  EXPECT_GT(std::chrono::nanoseconds(held).count(),
-            static_cast<int64_t>(period / 4))
-      << "the platform view's frame was not held for the window";
-  EXPECT_LT(std::chrono::nanoseconds(not_held).count(),
-            static_cast<int64_t>(period / 4))
+  EXPECT_EQ(compositor_->LastHoldNsForTest(), 0U)
       << "a frame with no platform view waited for the window";
-
-  compositor_->UnregisterSurface(13);
 }
 
 // An early flip completion must not strand a slot generation.

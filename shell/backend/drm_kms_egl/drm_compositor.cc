@@ -2202,6 +2202,7 @@ void DrmCompositor::WaitForRepaintWindow(const bool latches,
     // wider window would not have helped it.
     window_target_ns_ = 0;
     composite_start_ns_ = 0;
+    last_hold_ns_ = 0;
     return;
   }
   const uint64_t arrival = NsNow();
@@ -2216,6 +2217,7 @@ void DrmCompositor::WaitForRepaintWindow(const bool latches,
   effective_window_ns_.store(window, std::memory_order_relaxed);
   const uint64_t delay =
       RepaintDelayNs(arrival, last_flip, refresh_ns_, window);
+  last_hold_ns_ = delay;
   if (delay > 0 && !scene_held) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
   } else if (delay > 0) {
