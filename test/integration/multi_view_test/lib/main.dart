@@ -88,7 +88,8 @@ void _logInput() {
     // ignore: avoid_print
     print(
       'multi_view_test input view ${e.viewId} ${e.kind.name} '
-      'device ${e.device} $what',
+      'device ${e.device} $what '
+      'at ${e.position.dx.round()},${e.position.dy.round()}',
     );
   });
   HardwareKeyboard.instance.addHandler((KeyEvent e) {
