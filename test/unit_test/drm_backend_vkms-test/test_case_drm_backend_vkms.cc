@@ -34,6 +34,7 @@
 //   ./homescreen_drm_backend_vkms_ut_test_driver
 
 #include "backend/backend_registry.h"
+#include "backend/drm_kms_egl/driver_probe.h"
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_compositor.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
@@ -2970,10 +2971,19 @@ bool PresentStore(DrmCompositor* compositor,
   return ok;
 }
 
+// --drm-explicit-sync yes: fenced on a driver not known to honor it, as vkms.
+class DrmBackendVkmsSceneExplicit : public DrmBackendVkmsScene {
+ protected:
+  void Configure(DrmConfig& cfg) override {
+    DrmBackendVkmsScene::Configure(cfg);
+    cfg.explicit_sync = drm_config::TriState::kYes;
+  }
+};
+
 // On the plane path the display waits for the GPU, not the raster thread: each
 // frame after the first (a blocking modeset) is committed with a fence, and
 // its flip clears it.
-TEST_F(DrmBackendVkmsScene, AFrameIsCommittedWithAFence) {
+TEST_F(DrmBackendVkmsSceneExplicit, AFrameIsCommittedWithAFence) {
   // The first present asks the driver what it has.
   ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
   if (!compositor_->HasNativeFenceForTest()) {
@@ -2991,7 +3001,7 @@ TEST_F(DrmBackendVkmsScene, AFrameIsCommittedWithAFence) {
 
 // The repaint window has to leave room for the GPU's part of a fenced frame
 // too, which is not over when the frame is committed.
-TEST_F(DrmBackendVkmsScene, AFencedFrameWithAViewIsTimed) {
+TEST_F(DrmBackendVkmsSceneExplicit, AFencedFrameWithAViewIsTimed) {
   ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
   if (!compositor_->HasNativeFenceForTest()) {
     GTEST_SKIP() << "no EGL_ANDROID_native_fence_sync here";
@@ -3008,6 +3018,24 @@ TEST_F(DrmBackendVkmsScene, AFencedFrameWithAViewIsTimed) {
   EXPECT_GT(compositor_->SceneFramesFencedForTest(), 0U);
   EXPECT_GT(compositor_->CompositeNsForTest(), 0U);
   compositor_->UnregisterSurface(29);
+}
+
+// Left to itself, only a driver known to honor the fence is given one.
+TEST_F(DrmBackendVkmsScene, AnUncheckedDriverIsNotFenced) {
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 0U);
+}
+
+TEST(DriverProbe, FencesTheSceneOnlyOnCheckedDrivers) {
+  using homescreen::driver_probe::FencesSceneByDefault;
+  EXPECT_TRUE(FencesSceneByDefault("vc4"));
+  EXPECT_TRUE(FencesSceneByDefault("msm_drm"));
+  for (const char* other : {"", "msm", "vkms", "nvidia-drm", "amdgpu", "i915",
+                            "rockchip", "imx-drm", "vc4x"}) {
+    EXPECT_FALSE(FencesSceneByDefault(other)) << other;
+  }
 }
 
 // --drm-explicit-sync no keeps the wait on the raster thread.

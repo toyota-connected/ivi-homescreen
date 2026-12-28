@@ -78,13 +78,14 @@ This document is the architecture + operations guide for the backend.
   - **Plane allocator** (preferred): each Flutter layer gets its own
     overlay plane via `drm::planes::Allocator`. First atomic commit
     attaches `MODE_ID` / `ACTIVE` / connector `CRTC_ID` to bring the
-    pipe up; subsequent commits are page-flips. With explicit sync the
-    display waits for the GPU rather than the raster thread: each backing
-    store carries an `EGL_ANDROID_native_fence_sync` fence to its plane's
-    `IN_FENCE_FD`, so the next frame is built while the GPU still draws this
-    one. Without the extension, or with `--drm-explicit-sync no`, the raster
-    thread waits in `glFinish`. A platform view's displaced buffer is returned with
-    the `OUT_FENCE_PTR` of the commit that displaced it (gated on
+    pipe up; subsequent commits are page-flips. On `vc4` and `msm_drm`, or
+    anywhere with `--drm-explicit-sync yes`, the display waits for the GPU
+    rather than the raster thread: each backing store carries an
+    `EGL_ANDROID_native_fence_sync` fence to its plane's `IN_FENCE_FD`, so
+    the next frame is built while the GPU still draws this one. On other
+    drivers, which have not been checked, without the extension, or with
+    `--drm-explicit-sync no`, the raster thread waits in `glFinish`. A
+    platform view's displaced buffer is returned with the `OUT_FENCE_PTR` of the commit that displaced it (gated on
     `explicit_sync`, and only where the CRTC advertises the property).
     Implicit sync via dma-buf reservations still covers producers that
     hand back no acquire fence, and the GL-composite path releases on
@@ -341,7 +342,7 @@ Typical first-run log lines worth reading:
 | `--drm-allow-nonblock-modeset=auto\|yes\|no` | Override `NONBLOCK \| ALLOW_MODESET` quirk |
 | `--drm-primary-format=auto\|xrgb8888\|xbgr8888\|argb8888\|abgr8888\|rgb565` | Force primary plane format |
 | `--drm-overlay-planes=auto\|yes\|no` | Disable overlay-plane scanout |
-| `--drm-explicit-sync=auto\|yes\|no` | Reserved knob; not consumed today (no per-frame fence producer) |
+| `--drm-explicit-sync=auto\|yes\|no` | Fences in place of waits. `auto`: platform views where the primary plane has `IN_FENCE_FD`, Flutter's own frames only on drivers known to honor it (`vc4`, `msm_drm`); `yes`: both; `no`: neither. The startup log shows both as `explicit-sync` and `scene-fence` |
 | `--drm-async-flip=auto\|yes\|no` | DRM_MODE_PAGE_FLIP_ASYNC for tearing updates |
 | `--drm-pipeline-depth=1\|2` | Frames in flight; `2` gives the raster thread a frame of headroom. Only applies when the legacy present path drives scanout — see [Choosing a pipeline depth](#choosing-a-pipeline-depth) |
 | `--drm-rotation=0\|90\|180\|270` | Rotate the display counter-clockwise; see [Rotation](#rotation) |
@@ -915,7 +916,7 @@ The backend solves both with a **3-slot BS pool + IN_FENCE_FD**:
 
 - Each Flutter BS owns a pool of 3 `gbm_bo`s. `PresentLayers` rotates the FBO's color attachment between slots after every commit — Flutter's frame N+1 renders into a different BO from the one the kernel is scanning out. Slot release is event-driven via `PAGE_FLIP_EVENT`, so any pool size ≥ 2 is correctness-safe; default 3 gives one slot in flight + one queued + one ready to render.
 - Before the atomic commit, the backend creates an `EGL_SYNC_NATIVE_FENCE_ANDROID` fence and attaches its dup'd FD to each direct-scanout layer as the plane's `IN_FENCE_FD` property. The kernel waits on the fence (asynchronously, kernel-side) before scanning out the BO. Flutter's writes are guaranteed visible at scanout time without a synchronous user-space stall.
-- When the EGL native-fence-sync extension is missing, or with `--drm-explicit-sync no`, the path falls back to a synchronous `glFinish` before commit. The picture is the same, but the raster thread waits out the GPU every frame: on a Raspberry Pi 4 three Rive scenes at 1280x1440 run at 20 to 27 fps with it and at 34 to 39 with the fence.
+- When the EGL native-fence-sync extension is missing, on a driver the plane path does not fence by default, or with `--drm-explicit-sync no`, the plane path falls back to a synchronous `glFinish` before commit. The picture is the same, but the raster thread waits out the GPU every frame: on a Raspberry Pi 4 three Rive scenes at 1280x1440 run at 20 to 27 fps with it and at 34 to 39 with the fence.
 
 Pool size auto-scales: BSes get 3 slots only when `any_plane_supports_reflect_y_` is true (i.e. direct-scanout is reachable). Drivers without REFLECT_Y or with the universal kill-switch `IVI_DRM_NO_DIRECT_SCANOUT=1` keep pool_size=1 to avoid 3× GBM allocation footprint on memory-constrained targets.
 

@@ -5365,7 +5365,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // commit, and this thread goes on to the next frame meanwhile; without one
   // it waits here.  A blocking commit would wait for the fence anyway.  Set
   // after test(), which acquires the buffers as well and would take the fence.
-  scene_frame_fenced_ = !blocking_modeset && out_.resolved().explicit_sync &&
+  scene_frame_fenced_ = !blocking_modeset && out_.resolved().scene_fence &&
                         FenceSceneFrame(slot_stores);
   if (!scene_frame_fenced_) {
     glFinish();
