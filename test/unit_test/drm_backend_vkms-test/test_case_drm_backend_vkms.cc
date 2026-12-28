@@ -3028,6 +3028,25 @@ TEST_F(DrmBackendVkmsScene, AnUncheckedDriverIsNotFenced) {
   EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 0U);
 }
 
+// A frame that took the GPU longer than the flip timeout is shown on the next
+// vblank: its flip is not late the moment its fence signals.
+TEST(SceneFence, AFlipIsLateOnlyLongAfterTheGpuIsDone) {
+  using std::chrono::milliseconds;
+  constexpr auto kTimeout = milliseconds(100);
+  constexpr uint64_t kMs = 1'000'000;
+  const auto left = [&](const uint64_t signaled, const uint64_t now) {
+    return DrmCompositor::FlipGraceAfterSignal(signaled * kMs, now * kMs,
+                                               kTimeout);
+  };
+  EXPECT_EQ(left(500, 500), kTimeout);
+  EXPECT_EQ(left(500, 517), milliseconds(83));
+  EXPECT_EQ(left(500, 600), milliseconds(0));
+  EXPECT_EQ(left(500, 900), milliseconds(0));
+  EXPECT_EQ(left(501, 500), kTimeout);
+  // Not known: give up as before.
+  EXPECT_EQ(left(0, 500), milliseconds(0));
+}
+
 TEST(DriverProbe, FencesTheSceneOnlyOnCheckedDrivers) {
   using homescreen::driver_probe::FencesSceneByDefault;
   EXPECT_TRUE(FencesSceneByDefault("vc4"));

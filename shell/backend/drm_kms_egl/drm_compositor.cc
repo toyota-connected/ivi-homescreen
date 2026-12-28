@@ -2128,11 +2128,12 @@ bool DrmCompositor::WaitForPendingFlip() const {
       return false;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-      // A flip waits for the frame's in-fence first.  While the GPU is still
-      // drawing the event is not late, however long the frame takes, and a
-      // commit now would only return EBUSY.
-      if (SceneFencePending()) {
-        deadline = std::chrono::steady_clock::now() + kFlipWaitTimeout;
+      // A flip waits for the frame's in-fence first, and then for the vblank
+      // after it.  The event is late only once the GPU has been done for the
+      // whole timeout, however long the frame took: a commit before that would
+      // return EBUSY and lose the frame.
+      if (const auto left = FlipGraceLeft(kFlipWaitTimeout); left.count() > 0) {
+        deadline = std::chrono::steady_clock::now() + left;
         continue;
       }
       ihs::log::warn(
@@ -2192,6 +2193,20 @@ bool DrmCompositor::FenceSceneFrame(
   scene_fence_ = std::move(frame);
   ++scene_frames_fenced_;
   return true;
+}
+
+std::chrono::nanoseconds DrmCompositor::FlipGraceLeft(
+    const std::chrono::nanoseconds timeout) const {
+  const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+  if (!scene_fence_.valid()) {
+    return std::chrono::nanoseconds::zero();
+  }
+  pollfd pfd{scene_fence_.fd(), POLLIN, 0};
+  if (::poll(&pfd, 1, 0) == 0) {
+    return timeout;
+  }
+  return FlipGraceAfterSignal(SyncFileSignaledNs(scene_fence_.fd()), NsNow(),
+                              timeout);
 }
 
 bool DrmCompositor::SceneFencePending() const {

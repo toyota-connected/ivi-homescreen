@@ -285,6 +285,23 @@ class DrmCompositor : public IFlipSink {
   // Whether the GPU is still drawing the scene frame committed last, so that
   // its flip has yet to become due.  Any thread.
   [[nodiscard]] bool SceneFencePending() const;
+  // How much longer the flip of the scene frame committed last may take: all of
+  // @p timeout while the GPU draws it, what is left of it since the GPU was
+  // done, and none for a frame with no fence.
+  [[nodiscard]] std::chrono::nanoseconds FlipGraceLeft(
+      std::chrono::nanoseconds timeout) const;
+  // @p signaled_ns is 0 when the kernel does not say.
+  [[nodiscard]] static constexpr std::chrono::nanoseconds FlipGraceAfterSignal(
+      const uint64_t signaled_ns,
+      const uint64_t now_ns,
+      const std::chrono::nanoseconds timeout) {
+    if (signaled_ns == 0) {
+      return std::chrono::nanoseconds::zero();
+    }
+    const auto since = std::chrono::nanoseconds(
+        now_ns > signaled_ns ? now_ns - signaled_ns : 0);
+    return since < timeout ? timeout - since : std::chrono::nanoseconds::zero();
+  }
   // False for the compositor an output has while its card is given up.
   [[nodiscard]] bool has_crtc() const { return out_.crtc_id() != 0; }
   // Whether the engine still holds a store made here.
