@@ -140,6 +140,10 @@ struct GbmBackingStore {
   // taking it back builds one again. False on a store whose target could
   // not be built at all, which is never retried.
   bool msaa_released = false;
+  // @c msaa_fbo draws into the active slot itself, and the driver resolves as
+  // it writes (GL_EXT_multisampled_render_to_texture): no color renderbuffer,
+  // and nothing to copy at present.  It moves with the slot, as @c fbo does.
+  bool msaa_in_place = false;
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t format = 0;
@@ -455,7 +459,21 @@ class DrmCompositor : public IFlipSink {
   // target of msaa_samples_ samples, and drop the single-sample
   // depth/stencil @c store.fbo no longer needs. False (and the store left
   // single-sample) when the target cannot be built or resolved.
-  bool CreateMsaaTarget(GbmBackingStore& store) const;
+  bool CreateMsaaTarget(GbmBackingStore& store);
+  // Multisample @p store in place; see GbmBackingStore::msaa_in_place.
+  bool AttachMsaaInPlace(GbmBackingStore& store) const;
+  // Frees the single-sample depth/stencil of a store that has an MSAA target.
+  static void ReleaseDepthStencil(GbmBackingStore& store);
+  using FramebufferTextureMultisampleFn =
+      void (*)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+  using RenderbufferStorageMultisampleFn =
+      void (*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+  // Both null without GL_EXT_multisampled_render_to_texture.
+  FramebufferTextureMultisampleFn framebuffer_texture_multisample_{nullptr};
+  RenderbufferStorageMultisampleFn renderbuffer_storage_multisample_ext_{
+      nullptr};
+  // A resolve into a scanout buffer failed once and drawing in place worked.
+  bool msaa_in_place_{false};
   // Free the multisampled target. @c store.fbo is left with no depth/stencil;
   // CreateMsaaTarget or AttachDepthStencil gives it one again.
   static void ReleaseMsaaTarget(GbmBackingStore& store);
@@ -1419,6 +1437,8 @@ class DrmCompositor : public IFlipSink {
   // The last present was a scene commit, so the CRTC's planes are as the scene
   // left them; the GL fallback hands them back before its flip. Raster thread.
   bool scene_owns_crtc_{false};
+  // The same for a direct-overlay commit, or a composite of our own.
+  bool atomic_owns_crtc_{false};
   // The planes were changed behind the scene's back: its next commit writes
   // every property rather than its diff. Raster thread.
   bool scene_stale_{false};

@@ -653,7 +653,11 @@ Flutter draws reaches the panel with no anti-aliasing. So, when
 multisampled color buffer and a multisampled D24S8 buffer, and resolves it with
 `glBlitFramebuffer` into the scanout buffer at the top of every present. The
 resolve keeps the store's own color format and does not flip, so it stays on
-the GPU.
+the GPU. Where the driver refuses to resolve into a scanout buffer,
+`GL_EXT_multisampled_render_to_texture` is used instead: Flutter draws into the
+scanout buffer itself, with no multisampled color buffer and no blit, and the
+log says
+`MSAA drawn straight into the scanout buffer`.
 
 It is off unless `[global] msaa_samples` / `--msaa-samples` is set, whatever
 `BUILD_EGL_ENABLE_MULTISAMPLE` says, because the cost below grows with every

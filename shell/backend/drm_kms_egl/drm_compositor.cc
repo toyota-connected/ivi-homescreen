@@ -15,6 +15,7 @@
  */
 
 #include "backend/drm_kms_egl/drm_compositor.h"
+#include "backend/drm_kms_egl/plane_hand_back.h"
 #include "logging/logging.h"
 
 #include <poll.h>
@@ -1305,6 +1306,20 @@ void DrmCompositor::EnsureGlCapsProbed() {
   }
   msaa_samples_ = why_off == nullptr ? static_cast<GLsizei>(samples) : 0;
   if (msaa_samples_ > 1) {
+    const auto* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if (ext != nullptr &&
+        std::string_view(ext).find("GL_EXT_multisampled_render_to_texture") !=
+            std::string_view::npos) {
+      framebuffer_texture_multisample_ =
+          reinterpret_cast<FramebufferTextureMultisampleFn>(
+              eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"));
+      renderbuffer_storage_multisample_ext_ =
+          reinterpret_cast<RenderbufferStorageMultisampleFn>(
+              eglGetProcAddress("glRenderbufferStorageMultisampleEXT"));
+      if (renderbuffer_storage_multisample_ext_ == nullptr) {
+        framebuffer_texture_multisample_ = nullptr;
+      }
+    }
     ihs::log::info("[DrmCompositor] backing-store MSAA: {}x", msaa_samples_);
   } else {
     ihs::log::info("[DrmCompositor] backing-store MSAA: off ({})", why_off);
@@ -1637,7 +1652,41 @@ uint32_t DrmCompositor::ImportBoAsFb(gbm_bo* bo) const {
   return fb_id;
 }
 
-bool DrmCompositor::CreateMsaaTarget(GbmBackingStore& store) const {
+bool DrmCompositor::AttachMsaaInPlace(GbmBackingStore& store) const {
+  while (glGetError() != GL_NO_ERROR) {
+  }
+  glGenRenderbuffers(1, &store.msaa_depth_stencil_rb);
+  glBindRenderbuffer(GL_RENDERBUFFER, store.msaa_depth_stencil_rb);
+  renderbuffer_storage_multisample_ext_(
+      GL_RENDERBUFFER, msaa_samples_, GL_DEPTH24_STENCIL8_OES,
+      static_cast<GLsizei>(store.width), static_cast<GLsizei>(store.height));
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+  glGenFramebuffers(1, &store.msaa_fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, store.msaa_fbo);
+  framebuffer_texture_multisample_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, store.active().color_tex, 0,
+                                   msaa_samples_);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                            GL_RENDERBUFFER, store.msaa_depth_stencil_rb);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
+                            GL_RENDERBUFFER, store.msaa_depth_stencil_rb);
+  const bool ok =
+      glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+      glGetError() == GL_NO_ERROR;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  store.msaa_in_place = ok;
+  if (!ok) {
+    ReleaseMsaaTarget(store);
+  }
+  return ok;
+}
+
+bool DrmCompositor::CreateMsaaTarget(GbmBackingStore& store) {
+  if (msaa_in_place_ && AttachMsaaInPlace(store)) {
+    ReleaseDepthStencil(store);
+    return true;
+  }
   const auto w = static_cast<GLsizei>(store.width);
   const auto h = static_cast<GLsizei>(store.height);
   // A multisample resolve needs the same color format on both sides. An
@@ -1682,6 +1731,20 @@ bool DrmCompositor::CreateMsaaTarget(GbmBackingStore& store) const {
     const GLenum err = glGetError();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     ok = err == GL_NO_ERROR;
+    // Some drivers resolve into no scanout buffer, whatever the format, but
+    // draw multisampled into one.
+    if (!ok && framebuffer_texture_multisample_ != nullptr) {
+      ReleaseMsaaTarget(store);
+      if (AttachMsaaInPlace(store)) {
+        ihs::log::info(
+            "[DrmCompositor] MSAA drawn straight into the scanout buffer: the "
+            "driver resolves into none (0x{:x})",
+            err);
+        msaa_in_place_ = true;
+        ReleaseDepthStencil(store);
+        return true;
+      }
+    }
     if (!ok) {
       ihs::log::warn(
           "[DrmCompositor] MSAA resolve into {} failed (0x{:x}); backing "
@@ -1695,16 +1758,16 @@ bool DrmCompositor::CreateMsaaTarget(GbmBackingStore& store) const {
         status);
   }
   if (!ok) {
-    glDeleteFramebuffers(1, &store.msaa_fbo);
-    glDeleteRenderbuffers(1, &store.msaa_color_rb);
-    glDeleteRenderbuffers(1, &store.msaa_depth_stencil_rb);
-    store.msaa_fbo = 0;
-    store.msaa_color_rb = 0;
-    store.msaa_depth_stencil_rb = 0;
+    ReleaseMsaaTarget(store);
     return false;
   }
 
-  // Flutter no longer renders into store.fbo; it is only the resolve target.
+  ReleaseDepthStencil(store);
+  return true;
+}
+
+void DrmCompositor::ReleaseDepthStencil(GbmBackingStore& store) {
+  // Flutter no longer renders into store.fbo; at most it is the resolve target.
   glBindFramebuffer(GL_FRAMEBUFFER, store.fbo);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                             GL_RENDERBUFFER, 0);
@@ -1713,7 +1776,6 @@ bool DrmCompositor::CreateMsaaTarget(GbmBackingStore& store) const {
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDeleteRenderbuffers(1, &store.depth_stencil_rb);
   store.depth_stencil_rb = 0;
-  return true;
 }
 
 void DrmCompositor::ResolveMsaaStores(const FlutterLayer** layers,
@@ -1737,6 +1799,15 @@ void DrmCompositor::ResolveMsaaStores(const FlutterLayer** layers,
     const GbmBackingStore& store = *baton->store;
     const auto w = static_cast<GLint>(store.width);
     const auto h = static_cast<GLint>(store.height);
+    if (store.msaa_in_place) {
+      // Nothing to copy; the depth/stencil need not be written back.
+      if (gl_caps_.invalidate_framebuffer != nullptr) {
+        glBindFramebuffer(GL_FRAMEBUFFER, store.msaa_fbo);
+        gl_caps_.invalidate_framebuffer(GL_FRAMEBUFFER, 2, &kAttachments[1]);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      }
+      continue;
+    }
     if (!resolved) {
       // The blit is clipped by the scissor test, which Flutter leaves set.
       glDisable(GL_SCISSOR_TEST);
@@ -1785,6 +1856,7 @@ void DrmCompositor::ReleaseMsaaTarget(GbmBackingStore& store) {
     glDeleteRenderbuffers(1, &store.msaa_depth_stencil_rb);
     store.msaa_depth_stencil_rb = 0;
   }
+  store.msaa_in_place = false;
 }
 
 void DrmCompositor::DestroyGbmStore(GbmBackingStore& store) const {
@@ -2097,6 +2169,13 @@ bool DrmCompositor::ApplyRotations(
     glBindFramebuffer(GL_FRAMEBUFFER, r.store->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                            r.store->pool[r.next_idx].color_tex, 0);
+    if (r.store->msaa_in_place) {
+      glBindFramebuffer(GL_FRAMEBUFFER, r.store->msaa_fbo);
+      framebuffer_texture_multisample_(
+          GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+          r.store->pool[r.next_idx].color_tex, 0, msaa_samples_);
+      glBindFramebuffer(GL_FRAMEBUFFER, r.store->fbo);
+    }
     if (backend_->cfg_.debug_backend) {
       GLint attached_tex = 0;
       glGetFramebufferAttachmentParameteriv(
@@ -2643,23 +2722,28 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
 
   // Take the CRTC back from the scene: its last commit left the primary at
   // REFLECT_Y (for GL's bottom-up backing stores) and may have lit overlays,
-  // and the legacy flip below changes neither.
-  if (scene_owns_crtc_ && plane_registry_) {
+  // and the legacy flip below changes neither.  A direct-overlay commit left
+  // an overlay lit over the primary, and a composite of our own a primary that
+  // need not be the one a legacy flip goes to.
+  if ((scene_owns_crtc_ || atomic_owns_crtc_) && plane_registry_) {
     (void)WaitForPendingFlip();
-    uint32_t primary = 0;
-    std::vector<uint32_t> overlays;
-    for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
-      if (p->type == drm::planes::DRMPlaneType::PRIMARY) {
-        primary = p->id;
-      } else if (p->type != drm::planes::DRMPlaneType::CURSOR) {
-        overlays.push_back(p->id);
-      }
-    }
-    if (primary != 0) {
-      backend_->ResetPlanesOnNextFlip(primary, std::move(overlays));
+    // The planes this output reserved are its own to hand back.
+    std::vector<uint32_t> others = ReservedPlanesOnCard();
+    others.erase(std::remove_if(others.begin(), others.end(),
+                                [this](const uint32_t id) {
+                                  return id == own_primary_id_ ||
+                                         id == framed_primary_id_ ||
+                                         id == framed_overlay_id_;
+                                }),
+                 others.end());
+    homescreen::PlaneHandBack back = homescreen::PlanesToHandBack(
+        plane_registry_->for_crtc(out_.crtc_index()), others);
+    if (back.primary != 0) {
+      backend_->ResetPlanesOnNextFlip(back.primary, std::move(back.off));
       scene_hold_pending_ = scene_holds_pv_;
     }
     scene_owns_crtc_ = false;
+    atomic_owns_crtc_ = false;
     scene_stale_ = true;
   }
 
@@ -3153,6 +3237,7 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
   }
   SettleAtomicCommit(arm, blocking);
   pres.Commit();
+  atomic_owns_crtc_ = true;
   comp_idx_ ^= 1;
   return true;
 }
@@ -5714,6 +5799,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   scene_ebusy_streak_ = 0;  // a clean commit clears the transient-EBUSY streak
   scene_backoff_.Accepted();
   scene_owns_crtc_ = true;
+  atomic_owns_crtc_ = false;
   scene_rebound_ = false;
   // Back on the plane path, the scene returns what it holds as it commits.
   scene_hold_pending_ = false;
@@ -6292,6 +6378,7 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
   SettleAtomicCommit(arm, blocking);
   pres.Commit();
   slots.Commit();
+  atomic_owns_crtc_ = true;
 
   // Rotate the BS pool slot so Flutter's next render targets a different
   // BO than the one the kernel is scanning out. Same slot-release
