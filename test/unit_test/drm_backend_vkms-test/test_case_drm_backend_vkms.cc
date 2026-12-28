@@ -2992,8 +2992,8 @@ TEST_F(DrmBackendVkmsSceneExplicit, AFrameIsCommittedWithAFence) {
   for (int i = 0; i < 5; ++i) {
     ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
   }
+  compositor_->WaitForLastFlip();  // the last one may be queued
   EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 5U);
-  compositor_->WaitForLastFlip();
   EXPECT_FALSE(compositor_->SceneFencePending())
       << "a frame was shown while its fence had yet to signal";
   EXPECT_FALSE(backend_->FlipPendingForTest());
@@ -3018,6 +3018,142 @@ TEST_F(DrmBackendVkmsSceneExplicit, AFencedFrameWithAViewIsTimed) {
   EXPECT_GT(compositor_->SceneFramesFencedForTest(), 0U);
   EXPECT_GT(compositor_->CompositeNsForTest(), 0U);
   compositor_->UnregisterSurface(29);
+}
+
+// A frame done before the flip ahead of it is committed by the queue thread.
+class DrmBackendVkmsFrameQueue : public DrmBackendVkmsSceneExplicit {
+ protected:
+  void SetUp() override {
+    setenv("IVI_DRM_FRAME_QUEUE", "1", 1);
+    DrmBackendVkmsSceneExplicit::SetUp();
+    unsetenv("IVI_DRM_FRAME_QUEUE");
+  }
+  // Presents @p n frames of one store each, back to back.
+  void Present(const int n) {
+    for (int i = 0; i < n; ++i) {
+      ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+    }
+  }
+  // The first frame's modeset, and the driver asked what it has.
+  void Start() {
+    ASSERT_NO_FATAL_FAILURE(Present(2));
+    if (!compositor_->HasNativeFenceForTest()) {
+      GTEST_SKIP() << "no EGL_ANDROID_native_fence_sync here";
+    }
+  }
+};
+
+TEST_F(DrmBackendVkmsFrameQueue, AFrameAheadOfItsFlipIsQueued) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(20));
+  compositor_->WaitForLastFlip();
+  EXPECT_GT(compositor_->FramesQueuedForTest(), 10U);
+  EXPECT_FALSE(compositor_->FrameQueued());
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+  EXPECT_FALSE(compositor_->SceneFencePending());
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U)
+      << "Flutter was given a buffer still queued or on screen";
+}
+
+// With nothing in flight a frame goes straight out.
+TEST_F(DrmBackendVkmsFrameQueue, AFrameWithNoFlipAheadIsNotQueued) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  compositor_->WaitForLastFlip();
+  const uint64_t before = compositor_->FramesQueuedForTest();
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_NO_FATAL_FAILURE(Present(1));
+    compositor_->WaitForLastFlip();
+  }
+  EXPECT_EQ(compositor_->FramesQueuedForTest(), before);
+}
+
+TEST_F(DrmBackendVkmsFrameQueue, AFrameWithAViewIsNotQueued) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(4));
+  GbmSolidBuffer buffer;
+  ASSERT_TRUE(buffer.Create(backend_->device().fd(), 64, 64, 0xFF1E7A46u));
+  auto view = std::make_shared<FakeDmabufPlatformView>(31, buffer, 0);
+  compositor_->RegisterSurface(31, view);
+  compositor_->WaitForLastFlip();
+  const uint64_t before = compositor_->FramesQueuedForTest();
+  for (int i = 0; i < 5; ++i) {
+    view->Submit();
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_, 31)) << i;
+  }
+  EXPECT_NE(view->planes().back(), 0U) << "not on a plane";
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->FramesQueuedForTest(), before);
+  // And back, once the view is gone.
+  compositor_->UnregisterSurface(31);
+  ASSERT_NO_FATAL_FAILURE(Present(8));
+  compositor_->WaitForLastFlip();
+  EXPECT_GT(compositor_->FramesQueuedForTest(), before);
+}
+
+TEST_F(DrmBackendVkmsFrameQueue, AfterARefusalTheNextFrameIsPresentedInFull) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(4));
+  compositor_->WaitForLastFlip();
+  const uint64_t before = compositor_->FramesQueuedForTest();
+  compositor_->RefuseNextQueuedFrameForTest();
+  ASSERT_NO_FATAL_FAILURE(Present(2));  // one to flip, one queued and refused
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->FramesQueuedForTest(), before);
+  ASSERT_NO_FATAL_FAILURE(Present(8));
+  compositor_->WaitForLastFlip();
+  EXPECT_GT(compositor_->FramesQueuedForTest(), before);
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U)
+      << "the refused frame's buffer was not given back";
+}
+
+TEST_F(DrmBackendVkmsFrameQueue, APauseDropsTheQueuedFrame) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  for (int round = 0; round < 5; ++round) {
+    ASSERT_NO_FATAL_FAILURE(Present(3));
+    compositor_->SetPaused(true);
+    ASSERT_NO_FATAL_FAILURE(Present(1));
+    EXPECT_FALSE(compositor_->FrameQueued());
+    // vkms still has master, so the flip in flight lands; on a real switch it
+    // is gone by the resume.
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    compositor_->OnResume();
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(6));
+  compositor_->WaitForLastFlip();
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+}
+
+// The fixture tears the compositor down with a frame still queued.
+TEST_F(DrmBackendVkmsFrameQueue, ATeardownWaitsForTheQueuedFrame) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(5));
+}
+
+TEST_F(DrmBackendVkmsSceneExplicit, NoFrameIsQueuedUnlessAskedFor) {
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->FramesQueuedForTest(), 0U);
 }
 
 // Left to itself, only a driver known to honor the fence is given one.

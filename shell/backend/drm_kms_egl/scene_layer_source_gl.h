@@ -57,6 +57,9 @@ class GbmBackingStoreLayerSource final : public drm::scene::LayerBufferSource {
   GbmBackingStoreLayerSource(GbmBackingStore* store, EnsureFbIdFn ensure_fb_id);
   ~GbmBackingStoreLayerSource() override = default;
 
+  /// Show another store from the next commit on.
+  void Retarget(GbmBackingStore* store) noexcept { store_ = store; }
+
   GbmBackingStoreLayerSource(const GbmBackingStoreLayerSource&) = delete;
   GbmBackingStoreLayerSource& operator=(const GbmBackingStoreLayerSource&) =
       delete;

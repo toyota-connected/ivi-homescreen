@@ -1470,7 +1470,8 @@ bool DrmBackend::DrmVsyncProvider::IsSourcePending() const {
     // it.  Waiting for its flip would start the next frame only once this one
     // is shown, the two never overlapping: the next vblank answers instead.
     flip = backend_->compositor_->IsFlipPending() &&
-           !backend_->compositor_->SceneFencePending();
+           !backend_->compositor_->SceneFencePending() &&
+           !backend_->compositor_->FrameQueued();
   }
 #endif
   return flip;

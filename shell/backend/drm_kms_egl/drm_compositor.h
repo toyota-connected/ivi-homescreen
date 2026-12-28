@@ -80,6 +80,9 @@ class GbmBackingStoreLayerSource;
 // multi-buffered at the `comp_idx_` level (kNumCompBufs=2), the latter
 // is a single-shot scanout target with no per-frame writes.
 inline constexpr size_t kFlutterBsPoolSize = 3;
+// With the frame queue: one on screen, one behind the flip, one queued and one
+// being drawn. Flutter is handed the same store every frame.
+inline constexpr size_t kFlutterBsQueuePoolSize = 4;
 inline constexpr size_t kCompBufPoolSize = 1;
 inline constexpr size_t kBgStorePoolSize = 1;
 
@@ -92,7 +95,7 @@ struct GbmBackingStore {
   // Compile-time upper bound on slots-per-store. Per-instance
   // `pool_size` selects how many are actually allocated; unused slots
   // stay zero-initialized.
-  static constexpr size_t kMaxPoolSize = 3;
+  static constexpr size_t kMaxPoolSize = 4;
 
   // Per-slot state. State drives the rotate in PresentLayers:
   //   Free    — available for next render
@@ -140,6 +143,13 @@ struct GbmBackingStore {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t format = 0;
+
+  // The slot a queued frame is committed from, while Flutter draws into the
+  // active one.  Set only around that commit, under scene_mu_.
+  std::optional<size_t> scanout_idx;
+  [[nodiscard]] Slot& scanout() noexcept {
+    return pool[scanout_idx.value_or(active_idx)];
+  }
 
   [[nodiscard]] Slot& active() noexcept { return pool[active_idx]; }
   [[nodiscard]] const Slot& active() const noexcept { return pool[active_idx]; }
@@ -281,7 +291,10 @@ class DrmCompositor : public IFlipSink {
   // The card's flip reader has stopped: its handler looks at the scene.
   void DetachFromCard();
   // Let the last flip land, bounded, before that reader is stopped.
-  void WaitForLastFlip() const { (void)WaitForPendingFlip(); }
+  void WaitForLastFlip() {
+    WaitForQueue();
+    (void)WaitForPendingFlip();
+  }
   // Whether the GPU is still drawing the scene frame committed last, so that
   // its flip has yet to become due.  Any thread.
   [[nodiscard]] bool SceneFencePending() const;
@@ -301,6 +314,10 @@ class DrmCompositor : public IFlipSink {
     const auto since = std::chrono::nanoseconds(
         now_ns > signaled_ns ? now_ns - signaled_ns : 0);
     return since < timeout ? timeout - since : std::chrono::nanoseconds::zero();
+  }
+  /// Whether a finished frame waits for the flip before it.
+  [[nodiscard]] bool FrameQueued() const {
+    return queue_active_.load(std::memory_order_acquire);
   }
   // False for the compositor an output has while its card is given up.
   [[nodiscard]] bool has_crtc() const { return out_.crtc_id() != 0; }
@@ -1110,6 +1127,60 @@ class DrmCompositor : public IFlipSink {
   drm::sync::SyncFence scene_fence_;
   // Scene frames committed with a fence.  For tests.
   uint64_t scene_frames_fenced_{0};
+
+  // ─── Frame queue ─────────────────────────────────────────────────────────
+  // A frame of one backing store that is done before the flip ahead of it is
+  // left to the queue thread, which commits it once that flip lands, and the
+  // raster thread goes on to the next frame.  One frame at a time: the next
+  // present waits for the queue to empty before it does anything.
+
+  struct QueuedFrame {
+    GbmBackingStore* store;
+    size_t slot;
+    drm::sync::SyncFence fence;
+  };
+  // What the last scene commit showed, when that was one backing store alone.
+  // Only a frame just like it is queued: a commit that changes no more than
+  // the framebuffer needs no plane search and no fallback.  Raster thread.
+  struct PlainFrame {
+    bool valid{false};
+    FlutterPoint offset{};
+    FlutterSize size{};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t format{0};
+    uint64_t modifier{0};
+  };
+  [[nodiscard]] bool TryQueueFrame(const FlutterLayer** layers,
+                                   size_t layer_count);
+  void QueueLoop();
+  void CommitQueued(QueuedFrame frame);
+  // Returns false if the kernel refused the frame.  Called with scene_mu_ held.
+  bool CommitQueuedLocked(QueuedFrame& frame);
+  // Until no frame is queued.  Never with scene_mu_ held, which the queue
+  // thread takes to commit.
+  void WaitForQueue();
+  void StopQueue();
+  bool queue_enabled_{false};
+  PlainFrame plain_;
+  // The layer a lone backing store is shown on, whichever store it is: Flutter
+  // presents another one each frame.
+  StoreBaton lone_baton_{};
+  GbmBackingStoreLayerSource* lone_source_{nullptr};
+  std::mutex queue_mu_;
+  std::condition_variable queue_cv_;
+  std::optional<QueuedFrame> queued_;
+  bool queue_busy_{false};
+  bool queue_stop_{false};
+  // queued_ or queue_busy_, for readers that do not take the lock.
+  std::atomic<bool> queue_active_{false};
+  // The last queued frame was refused: the next one is presented in full.
+  std::atomic<bool> queue_refused_{false};
+  std::atomic<uint64_t> frames_queued_{0};
+#if defined(UNIT_TEST)
+  std::atomic<bool> refuse_queued_for_test_{false};
+#endif
+  std::thread queue_thread_;
   // How long the window held the last present (0 = not held). Raster thread
   // only; for tests.
   uint64_t last_hold_ns_{0};
@@ -1277,6 +1348,11 @@ class DrmCompositor : public IFlipSink {
   [[nodiscard]] uint64_t SceneFramesFencedForTest() const {
     return scene_frames_fenced_;
   }
+  /// Frames the queue thread committed.
+  [[nodiscard]] uint64_t FramesQueuedForTest() const {
+    return frames_queued_.load(std::memory_order_acquire);
+  }
+  void RefuseNextQueuedFrameForTest() { refuse_queued_for_test_ = true; }
   [[nodiscard]] bool HasNativeFenceForTest() const {
     return has_native_fence_sync_;
   }
