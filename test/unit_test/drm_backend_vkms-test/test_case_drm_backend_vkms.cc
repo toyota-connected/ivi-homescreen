@@ -39,6 +39,7 @@
 #include "backend/drm_kms_egl/drm_compositor.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_egl/drm_other_card.h"
+#include "backend/drm_kms_egl/plane_hand_back.h"
 #include "backend/register_backends.h"
 #include "config/common.h"
 #include "configuration/configuration.h"
@@ -3181,6 +3182,37 @@ TEST(SceneFence, AFlipIsLateOnlyLongAfterTheGpuIsDone) {
   EXPECT_EQ(left(501, 500), kTimeout);
   // Not known: give up as before.
   EXPECT_EQ(left(0, 500), milliseconds(0));
+}
+
+// A CRTC with several primaries: the scene may have lit any of them, so all but
+// the one the frame goes on are turned off.
+TEST(PlaneHandBack, TheFirstFreePrimaryShowsTheFrameAndTheRestGoOff) {
+  using drm::planes::DRMPlaneType;
+  std::vector<drm::planes::PlaneCapabilities> planes(6);
+  const std::array<std::pair<uint32_t, DRMPlaneType>, 6> kPlanes = {{
+      {97, DRMPlaneType::PRIMARY},
+      {100, DRMPlaneType::PRIMARY},
+      {112, DRMPlaneType::PRIMARY},
+      {115, DRMPlaneType::OVERLAY},
+      {118, DRMPlaneType::OVERLAY},
+      {130, DRMPlaneType::CURSOR},
+  }};
+  std::vector<const drm::planes::PlaneCapabilities*> view;
+  for (size_t i = 0; i < planes.size(); ++i) {
+    planes[i].id = kPlanes[i].first;
+    planes[i].type = kPlanes[i].second;
+    view.push_back(&planes[i]);
+  }
+  const auto all = homescreen::PlanesToHandBack(view, {});
+  EXPECT_EQ(all.primary, 97U);
+  EXPECT_EQ(all.off, (std::vector<uint32_t>{100, 112, 115, 118}));
+
+  // Another output on the card shows its picture on 97 and 118.
+  const auto shared = homescreen::PlanesToHandBack(view, {97, 118});
+  EXPECT_EQ(shared.primary, 100U);
+  EXPECT_EQ(shared.off, (std::vector<uint32_t>{112, 115}));
+
+  EXPECT_EQ(homescreen::PlanesToHandBack({}, {}).primary, 0U);
 }
 
 TEST(DriverProbe, FencesTheSceneOnlyOnCheckedDrivers) {

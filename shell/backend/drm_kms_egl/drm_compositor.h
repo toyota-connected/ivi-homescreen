@@ -1437,6 +1437,8 @@ class DrmCompositor : public IFlipSink {
   // owns the CRTC and none of them can be on screen. The scene commits only on
   // the plane path, so without this a buffer it held stays held for as long as
   // GL keeps the CRTC -- for good once the fallback latches.
+  // The same for a direct-overlay commit, or a composite of our own.
+  bool atomic_owns_crtc_{false};
   void ReleaseSceneHold();
 
   // Consecutive scene-commit EBUSY count. EBUSY is transient -- a new plane

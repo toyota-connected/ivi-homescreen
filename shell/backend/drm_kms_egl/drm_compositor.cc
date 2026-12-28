@@ -15,6 +15,7 @@
  */
 
 #include "backend/drm_kms_egl/drm_compositor.h"
+#include "backend/drm_kms_egl/plane_hand_back.h"
 #include "logging/logging.h"
 
 #include <poll.h>
@@ -2643,20 +2644,24 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
 
   // Take the CRTC back from the scene: its last commit left the primary at
   // REFLECT_Y (for GL's bottom-up backing stores) and may have lit overlays,
-  // and the legacy flip below changes neither.
-  if (scene_owns_crtc_ && plane_registry_) {
+  // and the legacy flip below changes neither.  A direct-overlay commit left
+  // an overlay lit over the primary, and a composite of our own a primary that
+  // need not be the one a legacy flip goes to.
+  if ((scene_owns_crtc_ || atomic_owns_crtc_) && plane_registry_) {
     (void)WaitForPendingFlip();
-    uint32_t primary = 0;
-    std::vector<uint32_t> overlays;
-    for (const auto* p : plane_registry_->for_crtc(out_.crtc_index())) {
-      if (p->type == drm::planes::DRMPlaneType::PRIMARY) {
-        primary = p->id;
-      } else if (p->type != drm::planes::DRMPlaneType::CURSOR) {
-        overlays.push_back(p->id);
-      }
-    }
-    if (primary != 0) {
-      backend_->ResetPlanesOnNextFlip(primary, std::move(overlays));
+    // The planes this output reserved are its own to hand back.
+    std::vector<uint32_t> others = ReservedPlanesOnCard();
+    others.erase(std::remove_if(others.begin(), others.end(),
+                                [this](const uint32_t id) {
+                                  return id == own_primary_id_ ||
+                                         id == framed_primary_id_ ||
+                                         id == framed_overlay_id_;
+                                }),
+                 others.end());
+    homescreen::PlaneHandBack back = homescreen::PlanesToHandBack(
+        plane_registry_->for_crtc(out_.crtc_index()), others);
+    if (back.primary != 0) {
+      backend_->ResetPlanesOnNextFlip(back.primary, std::move(back.off));
       scene_hold_pending_ = scene_holds_pv_;
     }
     scene_owns_crtc_ = false;
@@ -2738,6 +2743,7 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
           const auto dw = static_cast<GLsizei>(layer->size.width);
           const auto dh = static_cast<GLsizei>(layer->size.height);
           const auto dy = static_cast<GLint>(out_.height()) -
+    atomic_owns_crtc_ = false;
                           static_cast<GLint>(layer->offset.y) - dh;
           // GlFallback writes into FBO 0 (gbm_surface, standard GL NDC).
           // Flip only when the surface reports top-first storage.
@@ -3231,6 +3237,7 @@ DrmCompositor::CommitCursorMove() {
   }
   // Before the first frame's modeset, paused, or on the GL fallback's legacy
   // flips, there is nothing a commit of the cursor's own can go with. A flip
+  atomic_owns_crtc_ = true;
   // in flight kicks on completing.
   // A queued frame takes the move along.
   if (!plane_mode_set_ || fallback_latched_ || !planes_available_ ||
@@ -5792,6 +5799,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // scanning_slots_ release semantics still apply.
   std::vector<PendingRotation> rotations;
   ChooseNextSlots(slot_stores, rotations);
+  atomic_owns_crtc_ = false;
   const bool any_rotated = ApplyRotations(rotations);
   if (any_rotated) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -6370,6 +6378,7 @@ bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
         (*it)->format == backing_format) {
       store = std::move(*it);
       store_pool_.erase(it);
+  atomic_owns_crtc_ = true;
       ++store_pool_hits_;
       break;
     }
