@@ -21,8 +21,34 @@
 #include <dlfcn.h>
 
 #include <cassert>
+#include <cstdlib>
+#include <cstring>
 
 #include "logging.h"
+
+namespace {
+// Whether eglGetProcAddress answers for core GL functions too.  Without EGL 1.5
+// or the extension it need not, and may return a stub that does nothing.
+bool EglReturnsCoreFunctions() {
+  EGLDisplay display = eglGetCurrentDisplay();
+  if (display == EGL_NO_DISPLAY) {
+    return false;
+  }
+  const char* version = eglQueryString(display, EGL_VERSION);
+  if (version != nullptr) {
+    // "1.5 ...", or "1.5".
+    char* end = nullptr;
+    const long major = std::strtol(version, &end, 10);
+    const long minor = *end == '.' ? std::strtol(end + 1, nullptr, 10) : 0;
+    if (major > 1 || (major == 1 && minor >= 5)) {
+      return true;
+    }
+  }
+  const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
+  return extensions != nullptr &&
+         std::strstr(extensions, "EGL_KHR_get_all_proc_addresses") != nullptr;
+}
+}  // namespace
 
 int EglProcessResolver::GetHandle(const std::string& lib, void** out_handle) {
   *out_handle = nullptr;
@@ -62,6 +88,15 @@ void* EglProcessResolver::process_resolver(const char* name) const {
   }
 
   void* address;
+
+  // First for GL: libGLESv2's own entry points only jump on to these, on every
+  // call.
+  if (std::strncmp(name, "gl", 2) == 0 && EglReturnsCoreFunctions()) {
+    address = reinterpret_cast<void*>(eglGetProcAddress(name));
+    if (address) {
+      return address;
+    }
+  }
 
   for (auto& handle : m_handles) {
     address = dlsym(handle.first, name);
