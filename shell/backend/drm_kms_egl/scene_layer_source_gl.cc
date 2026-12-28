@@ -41,13 +41,14 @@ GbmBackingStoreLayerSource::acquire() {
   // Nothing here touches GL either. ensure_fb_id_ is DrmCompositor::
   // EnsureDrmFbId, which is gbm_bo_get_* plus drmModeAddFB2, so no EGL context
   // need be current on whatever thread calls this.
-  if (!ensure_fb_id_(*store_) || store_->active().drm_fb_id == 0) {
+  if (store_ == nullptr || (!store_->scanout_idx && !ensure_fb_id_(*store_)) ||
+      store_->scanout().drm_fb_id == 0) {
     return drm::unexpected<std::error_code>(
         std::make_error_code(std::errc::resource_unavailable_try_again));
   }
   drm::scene::AcquiredBuffer acquired{
-      .fb_id = store_->active().drm_fb_id,
-      .opaque = &store_->active(),
+      .fb_id = store_->scanout().drm_fb_id,
+      .opaque = &store_->scanout(),
   };
   if (store_->acquire_fence.valid()) {
     acquired.acquire_fence = std::exchange(store_->acquire_fence, {});
@@ -73,7 +74,7 @@ drm::scene::SourceFormat GbmBackingStoreLayerSource::format() const noexcept {
   // a pool-recycled store may have a different modifier than the one
   // we last saw. width/height/format are stable across slots.
   std::uint64_t mod = DRM_FORMAT_MOD_INVALID;
-  if (auto* bo = store_->active().bo) {
+  if (auto* bo = store_->scanout().bo) {
     mod = gbm_bo_get_modifier(bo);
   }
   return drm::scene::SourceFormat{

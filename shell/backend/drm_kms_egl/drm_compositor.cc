@@ -399,6 +399,14 @@ DrmCompositor::DrmCompositor(DrmBackend* backend,
                            : static_cast<uint32_t>(std::min<uint64_t>(
                                  repaint_window_base_ns_, UINT32_MAX)),
                        std::memory_order_release);
+  // Asked for only: it adds a frame of delay.  And behind the fence only:
+  // without it the raster thread has waited for the GPU by the time it commits.
+  const char* queue = std::getenv("IVI_DRM_FRAME_QUEUE");
+  if (queue != nullptr && std::string_view(queue) == "1") {
+    queue_enabled_ = out_.resolved().scene_fence;
+    ihs::log::info("[DrmCompositor] frame queue {}",
+                   queue_enabled_ ? "on" : "off: frames are not fenced here");
+  }
   // Last: a flip reader may call either from here on.
   FlipSinks::Add(this);
   FlipSinks::Add(&cursor_flip_sink_);
@@ -453,6 +461,7 @@ DrmCompositor::~DrmCompositor() {
     cursor_cv_.notify_one();
     cursor_thread_.join();
   }
+  StopQueue();
   (void)WaitForPendingFlip();
   // Before anything a handler looks at goes. Waits out one still running: the
   // flag it clears is not the end of it.
@@ -2218,6 +2227,202 @@ bool DrmCompositor::SceneFencePending() const {
   return ::poll(&pfd, 1, 0) == 0;
 }
 
+bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
+                                  const size_t layer_count) {
+  // Nothing in flight: a commit now is as good, and carries the frame a thread
+  // hop sooner.
+  if (!queue_enabled_ || !plain_.valid ||
+      !flip_pending_.load(std::memory_order_acquire) ||
+      queue_refused_.exchange(false, std::memory_order_acq_rel)) {
+    return false;
+  }
+  if (layer_count != 1 || layers[0] == nullptr ||
+      layers[0]->type != kFlutterLayerContentTypeBackingStore ||
+      layers[0]->backing_store == nullptr ||
+      layers[0]->offset.x != plain_.offset.x ||
+      layers[0]->offset.y != plain_.offset.y ||
+      layers[0]->size.width != plain_.size.width ||
+      layers[0]->size.height != plain_.size.height) {
+    return false;
+  }
+  if (!plane_mode_set_ || !scene_owns_crtc_ || scene_rebound_ || scene_stale_) {
+    return false;
+  }
+  auto* baton = static_cast<StoreBaton*>(layers[0]->backing_store->user_data);
+  GbmBackingStore* store = baton != nullptr ? baton->store : nullptr;
+  if (store == nullptr || !EnsureDrmFbId(*store) ||
+      store->width != plain_.width || store->height != plain_.height ||
+      store->format != plain_.format ||
+      gbm_bo_get_modifier(store->active().bo) != plain_.modifier) {
+    return false;
+  }
+  {
+    // Flutter draws its next frame into this store while the slot it just
+    // drew waits, so another has to be free now.
+    const std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
+    bool free_slot = false;
+    for (size_t i = 0; i < store->pool_size; ++i) {
+      free_slot |= i != store->active_idx &&
+                   store->pool[i].state == GbmBackingStore::Slot::State::Free;
+    }
+    if (!free_slot) {
+      return false;
+    }
+  }
+  drm::sync::SyncFence fence = CreateRenderFence();
+  if (!fence.valid()) {
+    return false;
+  }
+  QueuedFrame frame{store, store->active_idx, std::move(fence)};
+  std::vector<PendingRotation> rotations;
+  ChooseNextSlots({store}, rotations);
+  if (ApplyRotations(rotations)) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  }
+  {
+    const std::lock_guard<std::mutex> lock(queue_mu_);
+    queued_.emplace(std::move(frame));
+    queue_active_.store(true, std::memory_order_release);
+    if (!queue_thread_.joinable()) {
+      queue_thread_ = std::thread([this] { QueueLoop(); });
+    }
+  }
+  queue_cv_.notify_all();
+  // Not timed: it did not wait for a repaint window.
+  composite_start_ns_ = 0;
+  return true;
+}
+
+void DrmCompositor::WaitForQueue() {
+  std::unique_lock<std::mutex> lock(queue_mu_);
+  queue_cv_.wait(lock, [this] { return !queued_ && !queue_busy_; });
+}
+
+void DrmCompositor::StopQueue() {
+  WaitForQueue();
+  {
+    const std::lock_guard<std::mutex> lock(queue_mu_);
+    queue_stop_ = true;
+  }
+  queue_cv_.notify_all();
+  if (queue_thread_.joinable()) {
+    queue_thread_.join();
+  }
+}
+
+void DrmCompositor::QueueLoop() {
+  pthread_setname_np(pthread_self(), "drm-queue");
+  std::unique_lock<std::mutex> lock(queue_mu_);
+  while (true) {
+    queue_cv_.wait(lock, [this] { return queued_ || queue_stop_; });
+    if (!queued_) {
+      return;
+    }
+    QueuedFrame frame = std::move(*queued_);
+    queued_.reset();
+    queue_busy_ = true;
+    lock.unlock();
+    CommitQueued(std::move(frame));
+    lock.lock();
+    queue_busy_ = false;
+    queue_active_.store(false, std::memory_order_release);
+    queue_cv_.notify_all();
+  }
+}
+
+void DrmCompositor::CommitQueued(QueuedFrame frame) {
+  bool refused = false;
+  bool shown = false;
+  for (bool done = false; !done;) {
+    const bool waited = WaitForPendingFlip();
+    {
+      const std::lock_guard<std::mutex> lock(scene_mu_);
+      // Paused, or the output went away: the resume draws a new frame.
+      if (!waited || paused_.load(std::memory_order_acquire) ||
+          unplugged_.load(std::memory_order_acquire) ||
+          backend_->LeaseRevoked() || fallback_latched_ || scene_ == nullptr ||
+          !plane_mode_set_) {
+        done = true;
+      } else if (!flip_pending_.load(std::memory_order_acquire)) {
+        shown = CommitQueuedLocked(frame);
+        refused = !shown;
+        done = true;
+      }
+      // Otherwise a cursor move was committed since the wait: wait for that.
+    }
+  }
+  if (!shown) {
+    const std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
+    frame.store->pool[frame.slot].state = GbmBackingStore::Slot::State::Free;
+  }
+  AfterSceneUnlock();
+  if (refused) {
+    // It may have been the last frame of an animation.  Ask for another, which
+    // is presented in full, with the fallbacks that has.
+    queue_refused_.store(true, std::memory_order_release);
+    if (auto* engine =
+            backend_->engine_handle_.load(std::memory_order_acquire)) {
+      (void)backend_->ScheduleFrameOnPlatform(engine);
+    }
+  }
+}
+
+bool DrmCompositor::CommitQueuedLocked(QueuedFrame& frame) {
+#if defined(UNIT_TEST)
+  if (refuse_queued_for_test_.exchange(false)) {
+    return false;
+  }
+#endif
+  if (scene_->find_by_identity_tag(&lone_baton_) == nullptr) {
+    return false;
+  }
+  DrainDeferredScanoutReleases();
+  if (displaced_pending_.load(std::memory_order_acquire)) {
+    (void)ReleaseDisplacedLocked();
+  }
+  auto fence = drm::sync::SyncFence::import_fd(frame.fence.fd());
+  if (!fence) {
+    ihs::log::warn("[DrmCompositor] queued frame's fence: {}",
+                   fence.error().message());
+    return false;
+  }
+  frame.store->acquire_fence = std::move(*fence);
+  {
+    const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+    scene_fence_ = std::move(frame.fence);
+    ++scene_frames_fenced_;
+  }
+  lone_source_->Retarget(frame.store);
+  frame.store->scanout_idx = frame.slot;
+  ScopedSlotPublish slots(*this, {{frame.store, frame.slot}},
+                          /*nonblocking=*/true);
+  ScopedFlipArm arm(flip_pending_, backend_->vsync_, /*nonblocking=*/true,
+                    drives_vsync_, /*mirror_source_pending=*/false);
+  ScopedPresentation pres(*this, /*blocking=*/false);
+  const auto report =
+      scene_->commit(DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK,
+                     static_cast<IFlipSink*>(this));
+  frame.store->scanout_idx.reset();
+  if (!report) {
+    ihs::log::warn(
+        "[DrmCompositor] queued frame: {}; presenting the next in full",
+        report.error().message());
+    frame.store->acquire_fence = {};
+    return false;
+  }
+  slots.Commit();
+  pres.Commit();
+  arm.Commit();
+  scene_commit_seq_ = report->commit_seq;
+  frames_queued_.fetch_add(1, std::memory_order_acq_rel);
+  // Landed already: its handler could not take the scene.
+  if (!flip_pending_.load(std::memory_order_acquire)) {
+    DrainDeferredScanoutReleases();
+    (void)ReleaseDisplacedLocked();
+  }
+  return true;
+}
+
 void DrmCompositor::RetireSceneFence() {
   drm::sync::SyncFence fence;
   {
@@ -3027,7 +3232,9 @@ DrmCompositor::CommitCursorMove() {
   // Before the first frame's modeset, paused, or on the GL fallback's legacy
   // flips, there is nothing a commit of the cursor's own can go with. A flip
   // in flight kicks on completing.
+  // A queued frame takes the move along.
   if (!plane_mode_set_ || fallback_latched_ || !planes_available_ ||
+      queue_active_.load(std::memory_order_acquire) ||
       paused_.load(std::memory_order_acquire) ||
       flip_pending_.load(std::memory_order_acquire)) {
     return std::nullopt;
@@ -3765,6 +3972,8 @@ bool DrmCompositor::PresentView(const int64_t /*view_id*/,
 
 bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                                   const size_t layer_count) {
+  // Before the scene lock, which the queue thread takes to commit.
+  WaitForQueue();
   // Before the scene lock, which OnModeChanged takes itself. Left latched
   // while paused: the flip wait it does would not complete, and the resume's
   // modeset carries whichever mode is current by then.
@@ -4486,6 +4695,10 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // Pause / fallback-latched / framed gates have already fired in
   // PresentLayers before dispatching here. Profile fences mirror the
   // legacy non-framed path so IVI_DRM_PROFILE output stays comparable.
+  if (TryQueueFrame(layers, layer_count)) {
+    return true;
+  }
+  plain_ = {};
   const bool profile = ProfileEnabled();
   const uint64_t t0 = profile ? NsNow() : 0;
 
@@ -4880,6 +5093,24 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
                                                {},
                                                0});
     frame_batons.push_back(&scene_bg_baton_);
+  }
+
+  // One backing store alone keeps one layer, for the frame queue to go on with.
+  const bool lone = queue_enabled_ && layer_count == 1 &&
+                    frame_layers.size() == 1 &&
+                    frame_layers[0].store != nullptr;
+  if (lone) {
+    if (!lone_baton_.scene_source &&
+        scene_->find_by_identity_tag(&lone_baton_) == nullptr) {
+      auto source = std::make_unique<GbmBackingStoreLayerSource>(
+          frame_layers[0].store,
+          [this](GbmBackingStore& s) { return EnsureDrmFbId(s); });
+      lone_source_ = source.get();
+      lone_baton_.scene_source = std::move(source);
+    }
+    lone_source_->Retarget(frame_layers[0].store);
+    frame_layers[0].baton = &lone_baton_;
+    frame_batons[0] = &lone_baton_;
   }
 
   // Prune scene layers whose tag is not in this frame's set. The scene
@@ -5495,6 +5726,16 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   }
   pres.Commit();
   scene_commit_seq_ = report->commit_seq;
+  if (lone) {
+    const GbmBackingStore& shown = *frame_layers[0].store;
+    plain_ = {true,
+              layers[0]->offset,
+              layers[0]->size,
+              shown.width,
+              shown.height,
+              shown.format,
+              gbm_bo_get_modifier(shown.active().bo)};
+  }
   // The scene queues what it hands back after its ioctl returns. A flip that
   // completed before then found nothing to send (see OnFlipEvent), and none
   // may follow, so send it now, with what that flip displaced.
@@ -6144,8 +6385,9 @@ bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
     // the GBM footprint of image-heavy bundles (image_list,
     // wonderous, …) and visibly regress steady-state cadence via
     // GL-driver memory pressure.
-    const size_t pool_size =
-        any_plane_supports_reflect_y_ ? kFlutterBsPoolSize : 1;
+    const size_t pool_size = !any_plane_supports_reflect_y_ ? 1
+                             : queue_enabled_ ? kFlutterBsQueuePoolSize
+                                              : kFlutterBsPoolSize;
     if (!CreateGbmStore(*store, w, h, backing_format, pool_size)) {
       return false;
     }
@@ -6300,6 +6542,7 @@ bool DrmCompositor::OnModeChanged(const drmModeModeInfo& mode,
                                   const uint32_t fb_h,
                                   const uint32_t render_w,
                                   const uint32_t render_h) {
+  WaitForQueue();
   const bool extent_changed = fb_w != out_.width() || fb_h != out_.height() ||
                               mode.hdisplay != out_.mode_width() ||
                               mode.vdisplay != out_.mode_height();
@@ -6373,6 +6616,19 @@ bool DrmCompositor::OnModeChanged(const drmModeModeInfo& mode,
   (void)WaitForPendingFlip();
   DrainDeferredScanoutReleases();
   ReleaseAllSlots();
+
+  // The lone layer points at one of the stores freed below.  The next present
+  // adds it again.
+  if (scene_) {
+    const std::lock_guard<std::mutex> lock(scene_mu_);
+    if (auto* layer = scene_->find_by_identity_tag(&lone_baton_)) {
+      scene_->remove_layer(layer->handle());
+      scene_layer_batons_.erase(
+          std::remove(scene_layer_batons_.begin(), scene_layer_batons_.end(),
+                      &lone_baton_),
+          scene_layer_batons_.end());
+    }
+  }
 
   // Flutter's own backing stores are keyed by (w, h, format) in
   // CreateBackingStore, so the live ones retire on their own and the next
@@ -6484,6 +6740,7 @@ void DrmCompositor::ApplyPendingOutputMode() {
 void DrmCompositor::DetachFromCard() {
   SetUnplugged(true);
   flip_pending_.store(false, std::memory_order_release);
+  WaitForQueue();
   DrainDeferredScanoutReleases();
   ReleaseAllSlots();
   {
@@ -6550,6 +6807,8 @@ void DrmCompositor::OnResume() {
   // CRTC state can be re-asserted by re-issuing the mode. Clear the
   // latches so the next PresentLayers does a full mode-set, the same
   // way the first commit after Create() does.
+  // Dropped, if one was queued: paused_ is still up.
+  WaitForQueue();
   flip_pending_.store(false, std::memory_order_release);
   plane_mode_set_ = false;
   paused_.store(false, std::memory_order_release);
