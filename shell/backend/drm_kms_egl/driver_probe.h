@@ -18,6 +18,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <drm-cxx/display/connector_info.hpp>
 
@@ -69,6 +70,12 @@ struct Resolved {
   // Attach IN_FENCE_FD / read OUT_FENCE_PTR on atomic commits.
   bool explicit_sync{false};
 
+  // Commit the plane path's backing stores with a fence for the display to wait
+  // on, rather than waiting for the GPU before the commit. Asked for with
+  // explicit_sync "yes"; with "auto", only on drivers known to honor it
+  // (FencesSceneByDefault). Never without explicit_sync.
+  bool scene_fence{false};
+
   // Use DRM_MODE_PAGE_FLIP_ASYNC on flip-only commits (tearing updates).
   bool async_flip{false};
 
@@ -90,6 +97,9 @@ Resolved Resolve(int drm_fd,
                  uint32_t connector_id,
                  uint32_t crtc_id,
                  const DrmConfig& cfg);
+
+// Whether explicit_sync "auto" sets Resolved::scene_fence on this driver.
+[[nodiscard]] bool FencesSceneByDefault(std::string_view driver_name);
 
 // One-line log summary of the resolved config, at ihs::log::info. Emitted
 // by DrmBackend::Create so the effective knobs are visible at startup.

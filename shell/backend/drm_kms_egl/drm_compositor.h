@@ -50,6 +50,7 @@
 #include "config/common.h"
 
 #include <drm-cxx/scene/layer_scene.hpp>
+#include <drm-cxx/sync/fence.hpp>
 
 #include "backend/common/flip_arm.h"
 #include "backend/drm_kms_egl/drm_output_context.h"
@@ -109,6 +110,12 @@ struct GbmBackingStore {
     uint32_t drm_fb_id = 0;
     enum class State : uint8_t { Free, Active, Pending } state = State::Free;
   };
+
+  // Signals when the GPU has drawn the active slot.  Set before the scene's
+  // commit and taken by its acquire (GbmBackingStoreLayerSource), which hands
+  // it to the plane as IN_FENCE_FD.  Empty when the frame was finished on the
+  // CPU.
+  drm::sync::SyncFence acquire_fence;
 
   std::array<Slot, kMaxPoolSize> pool{};
   size_t pool_size = 1;
@@ -275,6 +282,26 @@ class DrmCompositor : public IFlipSink {
   void DetachFromCard();
   // Let the last flip land, bounded, before that reader is stopped.
   void WaitForLastFlip() const { (void)WaitForPendingFlip(); }
+  // Whether the GPU is still drawing the scene frame committed last, so that
+  // its flip has yet to become due.  Any thread.
+  [[nodiscard]] bool SceneFencePending() const;
+  // How much longer the flip of the scene frame committed last may take: all of
+  // @p timeout while the GPU draws it, what is left of it since the GPU was
+  // done, and none for a frame with no fence.
+  [[nodiscard]] std::chrono::nanoseconds FlipGraceLeft(
+      std::chrono::nanoseconds timeout) const;
+  // @p signaled_ns is 0 when the kernel does not say.
+  [[nodiscard]] static constexpr std::chrono::nanoseconds FlipGraceAfterSignal(
+      const uint64_t signaled_ns,
+      const uint64_t now_ns,
+      const std::chrono::nanoseconds timeout) {
+    if (signaled_ns == 0) {
+      return std::chrono::nanoseconds::zero();
+    }
+    const auto since = std::chrono::nanoseconds(
+        now_ns > signaled_ns ? now_ns - signaled_ns : 0);
+    return since < timeout ? timeout - since : std::chrono::nanoseconds::zero();
+  }
   // False for the compositor an output has while its card is given up.
   [[nodiscard]] bool has_crtc() const { return out_.crtc_id() != 0; }
   // Whether the engine still holds a store made here.
@@ -453,6 +480,15 @@ class DrmCompositor : public IFlipSink {
                              bool external = false) const;
 
   bool WaitForPendingFlip() const;
+  // A fence for all GL work queued so far.  Empty if the driver has none to
+  // give.
+  [[nodiscard]] drm::sync::SyncFence CreateRenderFence() const;
+  // Fence this frame's backing stores for the scene to pass on to their
+  // planes.  False if that is not possible; the caller then waits for the GPU.
+  [[nodiscard]] bool FenceSceneFrame(
+      const std::vector<GbmBackingStore*>& stores);
+  // Its flip has landed: count how long it took, and drop its fence.
+  void RetireSceneFence();
   // Then hold until the repaint window before the next vblank opens, so a
   // producer buffer that lands meanwhile makes that vblank. See
   // backend/common/repaint_window.h. Only for a frame with a platform view in
@@ -1062,6 +1098,18 @@ class DrmCompositor : public IFlipSink {
   // (0 = none).
   uint64_t composite_ns_{0};
   uint64_t composite_start_ns_{0};
+  // A fenced scene frame is still being drawn when it is committed.  When it
+  // started and what the CPU spent, until its fence says when the GPU was done.
+  // Raster thread only, like the two above.
+  bool scene_frame_fenced_{false};
+  uint64_t fenced_start_ns_{0};
+  uint64_t fenced_cpu_ns_{0};
+  // That fence.  Locked, as the platform thread asks for it too
+  // (SceneFencePending).
+  mutable std::mutex scene_fence_mu_;
+  drm::sync::SyncFence scene_fence_;
+  // Scene frames committed with a fence.  For tests.
+  uint64_t scene_frames_fenced_{0};
   // How long the window held the last present (0 = not held). Raster thread
   // only; for tests.
   uint64_t last_hold_ns_{0};
@@ -1224,6 +1272,13 @@ class DrmCompositor : public IFlipSink {
   /// slot is now accounted for, so the next render reuses a live buffer.
   [[nodiscard]] uint64_t SlotGateMissesForTest() const {
     return slot_gate_misses_;
+  }
+  /// Scene frames the display waited for the GPU on, rather than this thread.
+  [[nodiscard]] uint64_t SceneFramesFencedForTest() const {
+    return scene_frames_fenced_;
+  }
+  [[nodiscard]] bool HasNativeFenceForTest() const {
+    return has_native_fence_sync_;
   }
   /// The repaint window now, as missed and on-time flips have adapted it.
   [[nodiscard]] uint64_t RepaintWindowNsForTest() const {

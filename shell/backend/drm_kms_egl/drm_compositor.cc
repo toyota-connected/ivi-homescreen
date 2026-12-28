@@ -46,6 +46,7 @@
 #include <drm-cxx/sync/fence.hpp>
 
 #include "backend/common/repaint_window.h"
+#include "backend/common/sync_file_time.h"
 #include "backend/drm_kms_egl/driver_probe.h"
 #include "backend/drm_kms_egl/drm_backend.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
@@ -2118,7 +2119,7 @@ bool DrmCompositor::WaitForPendingFlip() const {
   // healthy 60Hz flip clears in ~16ms so the cap never fires in normal
   // operation.
   constexpr auto kFlipWaitTimeout = 100ms;
-  const auto deadline = std::chrono::steady_clock::now() + kFlipWaitTimeout;
+  auto deadline = std::chrono::steady_clock::now() + kFlipWaitTimeout;
   while (flip_pending_.load(std::memory_order_acquire)) {
     // Session went inactive between submitting the flip and the kernel firing
     // PAGE_FLIP_EVENT — the event will never come. OnResume() clears
@@ -2127,6 +2128,14 @@ bool DrmCompositor::WaitForPendingFlip() const {
       return false;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
+      // A flip waits for the frame's in-fence first, and then for the vblank
+      // after it.  The event is late only once the GPU has been done for the
+      // whole timeout, however long the frame took: a commit before that would
+      // return EBUSY and lose the frame.
+      if (const auto left = FlipGraceLeft(kFlipWaitTimeout); left.count() > 0) {
+        deadline = std::chrono::steady_clock::now() + left;
+        continue;
+      }
       ihs::log::warn(
           "[DrmCompositor] WaitForPendingFlip: no flip completion after "
           "100ms; proceeding (PAGE_FLIP_EVENT likely lost)");
@@ -2135,6 +2144,94 @@ bool DrmCompositor::WaitForPendingFlip() const {
     std::this_thread::sleep_for(200us);
   }
   return true;
+}
+
+drm::sync::SyncFence DrmCompositor::CreateRenderFence() const {
+  if (!has_native_fence_sync_) {
+    return {};
+  }
+  EGLDisplay display = backend_->egl_display();
+  glFlush();  // the fence covers what is queued before it
+  EGLSyncKHR sync =
+      eglCreateSyncKHR_(display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+  if (sync == EGL_NO_SYNC_KHR) {
+    return {};
+  }
+  glFlush();  // the fence has an fd only once it is flushed itself
+  const int fd = eglDupNativeFenceFDANDROID_(display, sync);
+  eglDestroySyncKHR_(display, sync);
+  if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
+    return {};
+  }
+  auto fence = drm::sync::SyncFence::import_fd(fd);  // dups
+  ::close(fd);
+  return fence ? std::move(*fence) : drm::sync::SyncFence{};
+}
+
+bool DrmCompositor::FenceSceneFrame(
+    const std::vector<GbmBackingStore*>& stores) {
+  drm::sync::SyncFence frame = CreateRenderFence();
+  if (!frame.valid()) {
+    return false;
+  }
+  for (GbmBackingStore* store : stores) {
+    if (store == nullptr) {
+      continue;
+    }
+    auto fence = drm::sync::SyncFence::import_fd(frame.fd());
+    if (!fence) {
+      for (GbmBackingStore* s : stores) {
+        if (s != nullptr) {
+          s->acquire_fence = {};
+        }
+      }
+      return false;
+    }
+    store->acquire_fence = std::move(*fence);
+  }
+  const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+  scene_fence_ = std::move(frame);
+  ++scene_frames_fenced_;
+  return true;
+}
+
+std::chrono::nanoseconds DrmCompositor::FlipGraceLeft(
+    const std::chrono::nanoseconds timeout) const {
+  const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+  if (!scene_fence_.valid()) {
+    return std::chrono::nanoseconds::zero();
+  }
+  pollfd pfd{scene_fence_.fd(), POLLIN, 0};
+  if (::poll(&pfd, 1, 0) == 0) {
+    return timeout;
+  }
+  return FlipGraceAfterSignal(SyncFileSignaledNs(scene_fence_.fd()), NsNow(),
+                              timeout);
+}
+
+bool DrmCompositor::SceneFencePending() const {
+  const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+  if (!scene_fence_.valid()) {
+    return false;
+  }
+  pollfd pfd{scene_fence_.fd(), POLLIN, 0};
+  return ::poll(&pfd, 1, 0) == 0;
+}
+
+void DrmCompositor::RetireSceneFence() {
+  drm::sync::SyncFence fence;
+  {
+    const std::lock_guard<std::mutex> lock(scene_fence_mu_);
+    fence = std::exchange(scene_fence_, {});
+  }
+  const uint64_t start = std::exchange(fenced_start_ns_, 0);
+  if (!fence.valid() || start == 0) {
+    return;
+  }
+  const uint64_t done = SyncFileSignaledNs(fence.fd());
+  composite_ns_ = TrackCompositeNs(
+      composite_ns_,
+      std::max(fenced_cpu_ns_, done > start ? done - start : uint64_t{0}));
 }
 
 void DrmCompositor::PublishLatchLead() {
@@ -2153,8 +2250,13 @@ void DrmCompositor::TrackComposite() {
     return;
   }
   // CPU time to the commit: the GL work the present did, and any wait on it.
-  // GPU work still running behind an in-fence is not in it; the commit
-  // margin is.
+  // GPU work still running behind an in-fence is not in it, so a fenced scene
+  // frame is counted once its fence has signaled (RetireSceneFence).
+  if (scene_frame_fenced_) {
+    fenced_start_ns_ = std::exchange(composite_start_ns_, 0);
+    fenced_cpu_ns_ = NsNow() - fenced_start_ns_;
+    return;
+  }
   composite_ns_ =
       TrackCompositeNs(composite_ns_, NsNow() - composite_start_ns_);
   composite_start_ns_ = 0;
@@ -4390,6 +4492,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   if (!WaitForPendingFlip()) {
     return PresentViaGlFallback(layers, layer_count);
   }
+  RetireSceneFence();
   WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count),
                        /*scene_held=*/true);
   const uint64_t t1 = profile ? NsNow() : 0;
@@ -5246,14 +5349,6 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
     }
   }
 
-  // All BS layers placed on planes. Sync GPU writes before scanout —
-  // the legacy direct-scanout path uses IN_FENCE_FD when the EGL
-  // native-fence-sync extension is present; the scene path falls back
-  // to a synchronous drain for now. Correctness-equivalent at the
-  // cost of one per-frame stall on Tegra; LayerBufferSource sync
-  // hooks are a follow-on.
-  glFinish();
-
   if (backend_->cfg_.debug_backend) {
     backend_->flip_submit_ns_ = LibFlutterEngine->GetCurrentTime();
   }
@@ -5273,6 +5368,23 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   const bool plane_topology_changed = (pv_new != 0 || pv_pruned != 0);
   const bool blocking_modeset =
       was_first_commit_pre || plane_topology_changed || scene_rebound_;
+
+  std::vector<GbmBackingStore*> slot_stores;
+  slot_stores.reserve(frame_layers.size());
+  for (const auto& fl : frame_layers) {
+    slot_stores.push_back(fl.store);
+  }
+
+  // Every backing store is on a plane, so the display has to wait for the GPU
+  // to finish drawing it.  With a fence the kernel does that behind the
+  // commit, and this thread goes on to the next frame meanwhile; without one
+  // it waits here.  A blocking commit would wait for the fence anyway.  Set
+  // after test(), which acquires the buffers as well and would take the fence.
+  scene_frame_fenced_ = !blocking_modeset && out_.resolved().scene_fence &&
+                        FenceSceneFrame(slot_stores);
+  if (!scene_frame_fenced_) {
+    glFinish();
+  }
 
   // Two-phase flags, mirroring the legacy direct-scanout path: a modeset commit
   // is a blocking ALLOW_MODESET with NO PAGE_FLIP_EVENT. The kernel doesn't
@@ -5310,16 +5422,12 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // Same for the slot generation: published before the ioctl, because an event
   // dispatched before this thread returns would otherwise pop a generation that
   // is not in the deque yet, leaving every later slot freed a vblank late.
-  std::vector<GbmBackingStore*> slot_stores;
-  slot_stores.reserve(frame_layers.size());
-  for (const auto& fl : frame_layers) {
-    slot_stores.push_back(fl.store);
-  }
   ScopedSlotPublish slots(*this, ActiveSlotsOf(slot_stores), !blocking_modeset);
 
   ScopedFlipArm arm(flip_pending_, backend_->vsync_, !blocking_modeset,
                     drives_vsync_, /*mirror_source_pending=*/false);
   ArmCommitTarget();
+  scene_frame_fenced_ = false;
   // Staged before the ioctl for the same reason as the latch: an early
   // event reads atomic_serial_ to name what it showed.
   ScopedPresentation pres(*this, blocking_modeset);

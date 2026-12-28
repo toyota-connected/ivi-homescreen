@@ -48,6 +48,14 @@ constexpr std::array<std::string_view, 0> kOverlayPlaneBlacklist{};
 // default is "no" for safety; add drivers here after empirical confirmation.
 constexpr std::array<std::string_view, 0> kNonblockModesetAllowlist{};
 
+// Display drivers seen to wait for a plane's in-fence before they show it, and
+// so given one in place of a glFinish() by default: "vc4" (Raspberry Pi 4 and
+// 5) and "msm_drm" (Qualcomm's own driver; mainline's "msm" is another one).
+// Add a driver once it has shown no frame before its fence signaled, with the
+// GPU busy for longer than a refresh. Compared in full.
+constexpr std::array<std::string_view, 2> kSceneFenceAllowlist{"vc4",
+                                                               "msm_drm"};
+
 bool NameMatches(const std::string_view name,
                  const std::array<std::string_view, 0>& /*list*/) {
   // Empty lists for now — kept as the integration point.
@@ -384,6 +392,9 @@ Resolved Resolve(const int drm_fd,
       r.explicit_sync = has_fence_props;
       break;
   }
+  r.scene_fence =
+      r.explicit_sync && (cfg.explicit_sync == drm_config::TriState::kYes ||
+                          FencesSceneByDefault(r.driver_name));
 
   // ── async_flip ────────────────────────────────────────────────────────
   switch (cfg.async_flip) {
@@ -419,18 +430,23 @@ std::string Sanitize(std::string_view s) {
 }
 }  // namespace
 
+bool FencesSceneByDefault(const std::string_view driver_name) {
+  return std::find(kSceneFenceAllowlist.begin(), kSceneFenceAllowlist.end(),
+                   driver_name) != kSceneFenceAllowlist.end();
+}
+
 void LogResolved(const Resolved& r) {
   ihs::log::info(
       "[DrmBackend] driver='{}' compositor={} modeset={} nonblock-modeset={} "
       "primary-fmt={} bs-fmt={} overlay-planes={} "
-      "explicit-sync={} async-flip={}",
+      "explicit-sync={} scene-fence={} async-flip={}",
       r.driver_name.empty() ? "?" : r.driver_name,
       r.use_plane_compositor ? "planes" : "gl",
       r.atomic_modeset ? "atomic" : "legacy",
       r.allow_nonblock_modeset ? "yes" : "no",
       drm::format_name(r.primary_format), drm::format_name(r.bs_format),
       r.overlay_planes ? "yes" : "no", r.explicit_sync ? "yes" : "no",
-      r.async_flip ? "yes" : "no");
+      r.scene_fence ? "yes" : "no", r.async_flip ? "yes" : "no");
 
   if (r.connector_info.has_value()) {
     const auto& ci = *r.connector_info;
