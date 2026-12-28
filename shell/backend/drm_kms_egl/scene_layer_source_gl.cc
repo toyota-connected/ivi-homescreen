@@ -45,10 +45,14 @@ GbmBackingStoreLayerSource::acquire() {
     return drm::unexpected<std::error_code>(
         std::make_error_code(std::errc::resource_unavailable_try_again));
   }
-  return drm::scene::AcquiredBuffer{
+  drm::scene::AcquiredBuffer acquired{
       .fb_id = store_->active().drm_fb_id,
       .opaque = &store_->active(),
   };
+  if (store_->acquire_fence.valid()) {
+    acquired.acquire_fence = std::exchange(store_->acquire_fence, {});
+  }
+  return acquired;
 }
 
 void GbmBackingStoreLayerSource::release(

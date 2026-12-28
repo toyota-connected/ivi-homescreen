@@ -1466,7 +1466,11 @@ bool DrmBackend::DrmVsyncProvider::IsSourcePending() const {
   bool flip = backend_->flip_pending_.load(std::memory_order_acquire);
 #if BUILD_COMPOSITOR
   if (backend_->compositor_ && backend_->compositor_->planes_active()) {
-    flip = backend_->compositor_->IsFlipPending();
+    // A frame committed with a fence is in flight while the GPU still draws
+    // it.  Waiting for its flip would start the next frame only once this one
+    // is shown, the two never overlapping: the next vblank answers instead.
+    flip = backend_->compositor_->IsFlipPending() &&
+           !backend_->compositor_->SceneFencePending();
   }
 #endif
   return flip;

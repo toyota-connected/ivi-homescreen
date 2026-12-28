@@ -78,9 +78,12 @@ This document is the architecture + operations guide for the backend.
   - **Plane allocator** (preferred): each Flutter layer gets its own
     overlay plane via `drm::planes::Allocator`. First atomic commit
     attaches `MODE_ID` / `ACTIVE` / connector `CRTC_ID` to bring the
-    pipe up; subsequent commits are page-flips. Explicit-sync is
-    partly wired: the scene attaches `IN_FENCE_FD` for direct-scanout
-    layers, and a platform view's displaced buffer is returned with
+    pipe up; subsequent commits are page-flips. With explicit sync the
+    display waits for the GPU rather than the raster thread: each backing
+    store carries an `EGL_ANDROID_native_fence_sync` fence to its plane's
+    `IN_FENCE_FD`, so the next frame is built while the GPU still draws this
+    one. Without the extension, or with `--drm-explicit-sync no`, the raster
+    thread waits in `glFinish`. A platform view's displaced buffer is returned with
     the `OUT_FENCE_PTR` of the commit that displaced it (gated on
     `explicit_sync`, and only where the CRTC advertises the property).
     Implicit sync via dma-buf reservations still covers producers that
@@ -912,7 +915,7 @@ The backend solves both with a **3-slot BS pool + IN_FENCE_FD**:
 
 - Each Flutter BS owns a pool of 3 `gbm_bo`s. `PresentLayers` rotates the FBO's color attachment between slots after every commit — Flutter's frame N+1 renders into a different BO from the one the kernel is scanning out. Slot release is event-driven via `PAGE_FLIP_EVENT`, so any pool size ≥ 2 is correctness-safe; default 3 gives one slot in flight + one queued + one ready to render.
 - Before the atomic commit, the backend creates an `EGL_SYNC_NATIVE_FENCE_ANDROID` fence and attaches its dup'd FD to each direct-scanout layer as the plane's `IN_FENCE_FD` property. The kernel waits on the fence (asynchronously, kernel-side) before scanning out the BO. Flutter's writes are guaranteed visible at scanout time without a synchronous user-space stall.
-- When the EGL native-fence-sync extension is missing, the path falls back to a synchronous `glFinish` before commit (correctness preserved, ~2 ms perf cost).
+- When the EGL native-fence-sync extension is missing, or with `--drm-explicit-sync no`, the path falls back to a synchronous `glFinish` before commit. The picture is the same, but the raster thread waits out the GPU every frame: on a Raspberry Pi 4 three Rive scenes at 1280x1440 run at 20 to 27 fps with it and at 34 to 39 with the fence.
 
 Pool size auto-scales: BSes get 3 slots only when `any_plane_supports_reflect_y_` is true (i.e. direct-scanout is reachable). Drivers without REFLECT_Y or with the universal kill-switch `IVI_DRM_NO_DIRECT_SCANOUT=1` keep pool_size=1 to avoid 3× GBM allocation footprint on memory-constrained targets.
 

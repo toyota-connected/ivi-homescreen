@@ -2937,6 +2937,95 @@ TEST_F(DrmBackendVkmsScene, TheHudIsOnAFrameThePlanesCouldTake) {
 }
 #endif
 
+// Presents one full-screen backing store, and over it, if given, the platform
+// view @p id.
+bool PresentStore(DrmCompositor* compositor,
+                  const uint32_t w,
+                  const uint32_t h,
+                  const FlutterPlatformViewIdentifier id = 0) {
+  FlutterBackingStoreConfig cfg{};
+  cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+  cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
+  FlutterBackingStore bs{};
+  bs.struct_size = sizeof(FlutterBackingStore);
+  if (!compositor->CreateBackingStore(&cfg, &bs)) {
+    return false;
+  }
+  FlutterLayer store{};
+  store.struct_size = sizeof(FlutterLayer);
+  store.type = kFlutterLayerContentTypeBackingStore;
+  store.backing_store = &bs;
+  store.size = cfg.size;
+  FlutterPlatformView pv{};
+  pv.struct_size = sizeof(FlutterPlatformView);
+  pv.identifier = id;
+  FlutterLayer view{};
+  view.struct_size = sizeof(FlutterLayer);
+  view.type = kFlutterLayerContentTypePlatformView;
+  view.platform_view = &pv;
+  view.size = FlutterSize{64.0, 64.0};
+  const FlutterLayer* layers[] = {&store, &view};
+  const bool ok = compositor->PresentLayers(layers, id != 0 ? 2 : 1);
+  compositor->CollectBackingStore(&bs);
+  return ok;
+}
+
+// On the plane path the display waits for the GPU, not the raster thread: each
+// frame after the first (a blocking modeset) is committed with a fence, and
+// its flip clears it.
+TEST_F(DrmBackendVkmsScene, AFrameIsCommittedWithAFence) {
+  // The first present asks the driver what it has.
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  if (!compositor_->HasNativeFenceForTest()) {
+    GTEST_SKIP() << "no EGL_ANDROID_native_fence_sync here";
+  }
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 5U);
+  compositor_->WaitForLastFlip();
+  EXPECT_FALSE(compositor_->SceneFencePending())
+      << "a frame was shown while its fence had yet to signal";
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+}
+
+// The repaint window has to leave room for the GPU's part of a fenced frame
+// too, which is not over when the frame is committed.
+TEST_F(DrmBackendVkmsScene, AFencedFrameWithAViewIsTimed) {
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  if (!compositor_->HasNativeFenceForTest()) {
+    GTEST_SKIP() << "no EGL_ANDROID_native_fence_sync here";
+  }
+  GbmSolidBuffer buffer;
+  ASSERT_TRUE(buffer.Create(backend_->device().fd(), 64, 64, 0xFF1E7A46u));
+  auto view = std::make_shared<FakeDmabufPlatformView>(29, buffer, 0);
+  compositor_->RegisterSurface(29, view);
+  for (int i = 0; i < 6; ++i) {
+    view->Submit();
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_, 29)) << i;
+  }
+  ASSERT_NE(view->planes().back(), 0U) << "not on a plane";
+  EXPECT_GT(compositor_->SceneFramesFencedForTest(), 0U);
+  EXPECT_GT(compositor_->CompositeNsForTest(), 0U);
+  compositor_->UnregisterSurface(29);
+}
+
+// --drm-explicit-sync no keeps the wait on the raster thread.
+class DrmBackendVkmsSceneImplicit : public DrmBackendVkmsScene {
+ protected:
+  void Configure(DrmConfig& cfg) override {
+    DrmBackendVkmsScene::Configure(cfg);
+    cfg.explicit_sync = drm_config::TriState::kNo;
+  }
+};
+
+TEST_F(DrmBackendVkmsSceneImplicit, NoFrameIsCommittedWithAFence) {
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 0U);
+}
+
 // The zero-copy path end to end: a producer's own dma-buf lands on a KMS plane
 // and its pixels reach the display without the compositor drawing anything.
 //
