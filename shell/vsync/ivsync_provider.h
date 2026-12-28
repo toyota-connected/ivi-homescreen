@@ -115,6 +115,23 @@ class IVsyncProvider {
   /// records no profile discard: these are not dropped frames.
   bool DeliverParkedBaton();
 
+  /// Answer the request held for the next vblank now, returning true iff there
+  /// was one.
+  ///
+  /// For a source whose raster thread cannot keep up.  Flutter refuses a vsync
+  /// while two of its frames are unfinished, and asks again; that request then
+  /// waits for the next vblank even though room for a frame opens before it.
+  /// Called when the room opens.  Only with SetPaceToVblank: nothing is held
+  /// otherwise.  Any thread.
+  bool AnswerHeldRequest();
+
+  /// Start no frame on the next vblank: a request waits for the one after it.
+  ///
+  /// For a source that is a frame behind with time to spare.  Each frame then
+  /// waits behind the one before for as long as they keep coming, and leaving
+  /// one out lets it catch up.  Only with SetPaceToVblank.  Any thread.
+  void SkipNextVblank();
+
   /// Park (true) or unpark (false) frame production.
   ///
   /// While parked the baton is simply not handed back: Flutter asked for a
@@ -308,6 +325,9 @@ class IVsyncProvider {
   // @p on_vblank: @p at_ns is a vblank, which may be counted from an older
   // presentation than the last.
   void NoteHandOut(uint64_t at_ns, bool on_vblank);
+  // Whether SkipNextVblank still holds requests back; if so, one that is
+  // parked is due when that ends.
+  bool HeldBySkip();
   void ScheduleDeferred(uint64_t due_ns);
   void OnDeferredDue(uint64_t due_ns);
   // With SetPaceFlips: true when a baton already went out this refresh, so a
@@ -323,6 +343,8 @@ class IVsyncProvider {
   std::atomic<uint64_t> last_vblank_ns_{0};
   std::atomic<uint64_t> next_allowed_ns_{0};
   std::atomic<uint64_t> deferred_due_ns_{0};
+  // The vblank SkipNextVblank holds requests until, 0 for none.
+  std::atomic<uint64_t> skip_until_ns_{0};
   // Deferred waits run on the runner's io_context and may fire after this
   // provider is stopped or gone; they reach it only through this, under its
   // lock. SetEngine() sets the owner; Stop() and the destructor clear it.

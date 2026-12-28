@@ -208,6 +208,9 @@ void IVsyncProvider::SubmitBaton(FLUTTER_API_SYMBOL(FlutterEngine) engine,
   if (IsSourcePending()) {
     return;  // a present is in flight; its completion will return the baton
   }
+  if (HeldBySkip()) {
+    return;
+  }
   // Paced: a baton already went out this refresh, so this one waits for the
   // next vblank rather than starting a second frame now.
   if (pace_.load(std::memory_order_acquire)) {
@@ -268,7 +271,7 @@ void IVsyncProvider::DeliverVsync(const uint64_t frame_start_ns) {
     last_vblank_ns_.store(frame_start_ns, std::memory_order_release);
     // A baton already went out on this refresh: the presentation of an older
     // frame must not start a second one. It waits for the next vblank.
-    if (DeferToPace()) {
+    if (DeferToPace() || HeldBySkip()) {
       return;
     }
     deferred_due_ns_.store(0, std::memory_order_release);  // the flip delivers
@@ -332,6 +335,38 @@ bool IVsyncProvider::DeliverParkedBaton() {
   return true;
 }
 
+void IVsyncProvider::SkipNextVblank() {
+  if (!pace_.load(std::memory_order_acquire) || PeriodNs() == 0) {
+    return;
+  }
+  skip_until_ns_.store(NextVblankAfter(NowNs()) + PeriodNs(),
+                       std::memory_order_release);
+  (void)HeldBySkip();
+}
+
+bool IVsyncProvider::HeldBySkip() {
+  const uint64_t until = skip_until_ns_.load(std::memory_order_acquire);
+  // Half a period early still counts as that vblank.
+  if (until == 0 || NowNs() + PeriodNs() / 2 >= HandOutNs(until)) {
+    return false;
+  }
+  if (HasParkedBaton()) {
+    ScheduleDeferred(until);
+  }
+  return true;
+}
+
+bool IVsyncProvider::AnswerHeldRequest() {
+  if (!pace_.load(std::memory_order_acquire) ||
+      parked_.load(std::memory_order_acquire) || !HasParkedBaton()) {
+    return false;
+  }
+  // The timer still fires, and finds nothing asked for.
+  deferred_due_ns_.store(0, std::memory_order_release);
+  DeliverBaton(NowNs(), /*on_vblank=*/false);
+  return true;
+}
+
 void IVsyncProvider::SetParked(const bool parked) {
   if (parked_.exchange(parked, std::memory_order_acq_rel) == parked) {
     return;
@@ -353,6 +388,7 @@ void IVsyncProvider::DeliverBaton(const uint64_t now_ns, const bool on_vblank) {
   if (baton == 0) {
     return;
   }
+  skip_until_ns_.store(0, std::memory_order_release);
   NoteHandOut(now_ns, on_vblank);
   auto* engine = engine_.load(std::memory_order_acquire);
   if (engine != nullptr) {

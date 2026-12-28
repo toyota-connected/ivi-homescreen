@@ -715,6 +715,11 @@ class DrmBackend : public Backend, public IFlipSink {
   // from a PAGE_FLIP_EVENT. Secondary outputs do not call this — one
   // engine has one vsync source.
   void DeliverVsyncFromFlip(unsigned int tv_sec, unsigned int tv_usec);
+
+  /// Hands Flutter the vsync held for the next vblank now, if one is.
+  bool AnswerHeldVsync() { return vsync_.AnswerHeldRequest(); }
+  /// Starts no frame on the next vblank.
+  void SkipNextVblank() { vsync_.SkipNextVblank(); }
   // FlutterProjectArgs.vsync_callback trampoline. Resolves the
   // FlutterDesktopEngineState user_data back to this backend + the
   // engine handle, then forwards to SetVsyncBaton.

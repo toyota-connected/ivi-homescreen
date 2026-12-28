@@ -532,3 +532,73 @@ TEST_F(VsyncPace, TheHandOutPhaseIsClampedToHalfAPeriod) {
   ASSERT_FALSE(Request(kVblank + kPeriod + 2 * kMs));
   EXPECT_EQ(scheduled_.back(), kVblank + 2 * kPeriod + kPeriod / 2);
 }
+
+TEST_F(VsyncPace, AHeldRequestCanBeAnsweredEarly) {
+  Present(kVblank);
+  ASSERT_TRUE(Request(kVblank + 1 * kMs));
+  ASSERT_FALSE(Request(kVblank + 2 * kMs));
+
+  now_ = kVblank + 6 * kMs;
+  EXPECT_TRUE(vsync_.AnswerHeldRequest());
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+
+  // One per call: the next request waits for the vblank as before, and the
+  // timer armed for the one answered does not answer it.
+  EXPECT_FALSE(Request(kVblank + 7 * kMs));
+  EXPECT_EQ(scheduled_.back(), kVblank + kPeriod);
+  EXPECT_TRUE(vsync_.HasParkedBaton());
+}
+
+TEST_F(VsyncPace, WithNothingHeldThereIsNothingToAnswer) {
+  Present(kVblank);
+  EXPECT_FALSE(vsync_.AnswerHeldRequest());
+  // And the refresh's one request is still answered at once.
+  EXPECT_TRUE(Request(kVblank + 1 * kMs));
+}
+
+TEST_F(VsyncPace, AParkedViewIsNotAnsweredEarly) {
+  Present(kVblank);
+  ASSERT_TRUE(Request(kVblank + 1 * kMs));
+  ASSERT_FALSE(Request(kVblank + 2 * kMs));
+  vsync_.SetParked(true);
+  EXPECT_FALSE(vsync_.AnswerHeldRequest());
+  EXPECT_TRUE(vsync_.HasParkedBaton());
+}
+
+TEST_F(VsyncPace, ASkippedVblankStartsNoFrame) {
+  Present(kVblank);
+  ASSERT_TRUE(Request(kVblank + 1 * kMs));
+  ASSERT_FALSE(Request(kVblank + 2 * kMs));
+  now_ = kVblank + 5 * kMs;
+  vsync_.SkipNextVblank();
+  EXPECT_EQ(scheduled_.back(), kVblank + 2 * kPeriod);
+
+  // Nor does the flip that lands on it.
+  Present(kVblank + kPeriod);
+  EXPECT_TRUE(vsync_.HasParkedBaton());
+
+  now_ = kVblank + 2 * kPeriod;
+  vsync_.FireDeferredForTest();
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+
+  // One vblank only.
+  EXPECT_FALSE(Request(kVblank + 2 * kPeriod + 1 * kMs));
+  Present(kVblank + 3 * kPeriod);
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+}
+
+TEST_F(VsyncPace, ARequestMadeInASkipIsAnsweredAfterIt) {
+  Present(kVblank);
+  now_ = kVblank + 1 * kMs;
+  vsync_.SkipNextVblank();
+  EXPECT_FALSE(Request(kVblank + 2 * kMs));
+  ASSERT_FALSE(scheduled_.empty()) << "something has to answer it";
+  EXPECT_EQ(scheduled_.back(), kVblank + 2 * kPeriod);
+}
+
+TEST_F(VsyncPace, ASkipIsOverByItself) {
+  Present(kVblank);
+  now_ = kVblank + 1 * kMs;
+  vsync_.SkipNextVblank();
+  EXPECT_TRUE(Request(kVblank + 5 * kPeriod)) << "an idle display wakes";
+}

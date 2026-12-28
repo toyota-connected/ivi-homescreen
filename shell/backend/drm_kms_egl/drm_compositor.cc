@@ -2372,6 +2372,27 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
   return true;
 }
 
+void DrmCompositor::DrainQueueWhenQuick(const bool queued) {
+  if (!queue_enabled_ || !drives_vsync_) {
+    return;
+  }
+  if (last_draw_slow_) {
+    quick_queued_limit_ = kQuickQueuedMin;
+  }
+  if (!queued || last_draw_ns_ > backend_->RefreshPeriodNs() / 2) {
+    quick_queued_ = 0;
+    return;
+  }
+  // A slow frame put Flutter a frame ahead, and at the display's own rate it
+  // never falls back: the frames only wait longer to be shown.
+  if (++quick_queued_ < quick_queued_limit_) {
+    return;
+  }
+  quick_queued_ = 0;
+  quick_queued_limit_ = std::min(quick_queued_limit_ * 2, kQuickQueuedMax);
+  backend_->SkipNextVblank();
+}
+
 void DrmCompositor::WaitForQueue() {
   std::unique_lock<std::mutex> lock(queue_mu_);
   queue_cv_.wait(lock, [this] { return !queued_ && !queue_busy_; });
@@ -4057,6 +4078,12 @@ bool DrmCompositor::PresentView(const int64_t /*view_id*/,
 
 bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                                   const size_t layer_count) {
+  if (const uint64_t start = std::exchange(draw_start_ns_, 0); start != 0) {
+    last_draw_ns_ = NsNow() - start;
+    last_draw_slow_ = layer_count == 1 &&
+                      layers[0]->type == kFlutterLayerContentTypeBackingStore &&
+                      last_draw_ns_ > backend_->RefreshPeriodNs();
+  }
   // Before the scene lock, which the queue thread takes to commit.
   WaitForQueue();
   // Before the scene lock, which OnModeChanged takes itself. Left latched
@@ -4780,7 +4807,9 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // Pause / fallback-latched / framed gates have already fired in
   // PresentLayers before dispatching here. Profile fences mirror the
   // legacy non-framed path so IVI_DRM_PROFILE output stays comparable.
-  if (TryQueueFrame(layers, layer_count)) {
+  const bool queued = TryQueueFrame(layers, layer_count);
+  DrainQueueWhenQuick(queued);
+  if (queued) {
     return true;
   }
   plain_ = {};
@@ -6435,6 +6464,15 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
 
 bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
                                        FlutterBackingStore* out) {
+  if (queue_enabled_ && drives_vsync_ && draw_start_ns_ == 0) {
+    draw_start_ns_ = NsNow();
+    // Flutter is done with the frame before, so it has room for another.  Its
+    // request came while it had none, and would wait for the next vblank with
+    // this thread soon out of work.
+    if (last_draw_slow_ && backend_->AnswerHeldVsync()) {
+      early_starts_.fetch_add(1, std::memory_order_acq_rel);
+    }
+  }
   EnsureGlCapsProbed();
 
   const auto w = static_cast<uint32_t>(config->size.width);
