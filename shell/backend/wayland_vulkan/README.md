@@ -260,6 +260,11 @@ A store goes back to the pool only then. Without `BUILD_COMPOSITOR` there is onl
 the root surface. Also `backend.wayland.compositor` in TOML and
 `HOMESCREEN_WAYLAND_COMPOSITOR`.
 
+On a Raspberry Pi, Impeller needs Mesa 26.3 or later; the backend logs a warning
+on an older driver. See
+[drm-kms-vulkan](../drm_kms_vulkan/README.md#impeller) for why. There, use Skia
+or `wayland-egl`.
+
 ---
 
 ## Experimental: zero-copy dma-buf present (`IVI_VK_DMABUF`)
