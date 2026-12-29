@@ -251,6 +251,9 @@ class Display : public IDisplay,
     return &m_vsync;
   }
 
+  /// Whether the compositor offers wp_fifo_manager_v1.
+  [[nodiscard]] bool HasFifo() const { return has_fifo_; }
+
   /**
    * @brief Wait for events
    * @return int
@@ -737,6 +740,7 @@ class Display : public IDisplay,
   // wp_presentation vsync provider (owns the wp_presentation global + clock,
   // drives FlutterEngineOnVsync from per-commit feedback).
   ivi::WaylandVsyncProvider m_vsync;
+  bool has_fifo_{false};
 
   // Motion-to-photon profiler (IVI_M2P_PROFILE). Fed kernel input timestamps
   // from the pointer/touch handlers (NoteInput) and scanout timestamps from

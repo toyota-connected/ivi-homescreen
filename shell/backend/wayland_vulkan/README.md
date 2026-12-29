@@ -331,6 +331,26 @@ dma-buf path removes that layer:
    unchanged, every frame still zero-copy, and none discarded. On an output
    where the callback is not late the change is neutral.
 
+   With Mesa 25.0 or later and a compositor that offers `wp_fifo_manager_v1`
+   (`WsiQueuesFrames` in `frame_wait.h`), the swapchain paths do not pace on the
+   callback. Mutter sends it about 11 ms into a 16.7 ms refresh, which leaves a
+   frame only the rest of the refresh for its GPU work. A frame then starts over
+   one unanswered commit, or two while a third frame is in flight, as long as
+   callbacks are arriving and an image is free (`MayStartFrame`). Any other WSI
+   may wait for a frame callback of its own in the acquire or the present, with
+   no time limit. Hiding the window would leave the rasterizer stuck there, as
+   seen with Adreno's, so there they keep waiting for the callback first.
+
+   In this mode the swapchain paths commit a frame long before the GPU has
+   drawn it. Where
+   frames then miss the refresh, `FrameQueueGovernor` tries a third commit in
+   flight and keeps it if frames come clearly faster. That needs four swapchain
+   images, and setting `IVI_WL_VSYNC_GRID_DEPTH` turns the choice off. Where
+   frames fit but each waits a refresh behind the one before,
+   `LateFrameCatchUp` leaves one out, which takes a refresh off the time to the
+   screen. That needs `VK_KHR_external_semaphore_fd` to know when a frame was
+   drawn, and works on the root-surface path only.
+
 Surface damage is version-driven: `wl_surface.damage_buffer` (buffer coords) on a
 v4+ surface, else `wl_surface.damage` (surface coords). ivi binds `wl_compositor`
 at v3 today, so it takes the v1 path — calling `damage_buffer` on a v3 surface is

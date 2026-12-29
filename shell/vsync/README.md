@@ -19,7 +19,7 @@ shared baton class and the per-source providers.
 | Frame parking (suspend production, keep engine warm) | ✓ | Always |
 | Discard + parked-baton delivery (wall-clock fallback) | ✓ | Always |
 | Vblank pacing: at most one baton per refresh, on the vblank | ✓ | On for the DRM backends; `IVI_VSYNC_PACE=0` turns it off |
-| Wayland grid pacing: frames on the vblanks, up to 2 commits in flight | ✓ | On by default; `IVI_WL_VSYNC_GRID=0` turns it off; `IVI_WL_VSYNC_GRID_DEPTH=1` allows 1 |
+| Wayland grid pacing: frames on the vblanks, up to 2 commits in flight, 3 where `wayland-vulkan` finds that faster | ✓ | On by default; `IVI_WL_VSYNC_GRID=0` turns it off; `IVI_WL_VSYNC_GRID_DEPTH` (1 to 3) sets the number |
 | Wayland start window: a frame asked for just after the vblank starts at once | ✓ | 2 ms on the grid; `IVI_WL_VSYNC_START_WINDOW_MS` sets it (0 to 8, 0 off) |
 | Wayland hand-out phase: frames handed out before or after the vblank, where the host takes commits | ✓ | 0 on the grid; `IVI_WL_VSYNC_PHASE_MS` (-8 to 8) |
 | Wayland latch lead: when the window samples platform views, before the vblank | ✓ | On by default; `IVI_WL_LATCH_LEAD=0` reports 0 |
@@ -188,7 +188,8 @@ settles at half rate. On a vendor compositor this showed as runs locked at
 With grid pacing (`SetGridPacing`, on unless `IVI_WL_VSYNC_GRID=0`), the
 provider paces to the vblank with `SetPaceFlips` and `SetPaceKeepPhase` too.
 Only a full pipeline holds the baton for a presentation: `kGridInFlight`, 2
-commits waiting to be shown, or 1 with `IVI_WL_VSYNC_GRID_DEPTH=1`. Frames start
+commits waiting to be shown, or what `IVI_WL_VSYNC_GRID_DEPTH` says (1 to 3).
+`wayland-vulkan` raises it to 3 while that gives more frames. Frames start
 on the vblanks the presentations reveal, at most one per refresh, so a late
 commit costs one refresh, not every one after it. A discard is paced the same
 way as a presentation. Grid pacing starts with the first presentation that

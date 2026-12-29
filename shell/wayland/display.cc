@@ -354,6 +354,10 @@ void Display::HandleGlobal(wl::CRegistry& reg,
     d->text_input_manager_name_ = name;
     d->text_input_manager_version_ = version;
   }
+  // Bound by the Vulkan WSI on its own; we only need to know it is there.
+  else if (iface == "wp_fifo_manager_v1") {
+    d->has_fifo_ = true;
+  }
   // wp_presentation is owned by the vsync provider;
   // zwp_input_timestamps_manager_v1 by the input-timestamps provider (which
   // subscribes any devices the seat has already announced). Short-circuit ||:
