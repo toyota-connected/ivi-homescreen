@@ -1155,6 +1155,82 @@ TEST_F(VulkanDrmVkms, AStalledFlipIsRecoveredNotWaitedOnForever) {
   EXPECT_EQ(backend_->StallRecoveriesForTest(), before + 1);
 }
 
+// A frame can take the GPU longer than the 100 ms a present waits for the flip
+// before it. That flip is not due until the GPU is done, so a commit then would
+// be refused with EBUSY and the new frame lost.
+TEST_F(VulkanDrmVkms, APresentWaitsWhileTheGpuDrawsTheFrameBefore) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+  ASSERT_TRUE(PresentOneFrame());
+  for (int i = 0; i < 100 && backend_->FlipPendingForTest(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_FALSE(backend_->FlipPendingForTest());
+
+  // An empty pipe polls like a fence that has yet to signal.
+  std::array<int, 2> fds{};
+  ASSERT_EQ(::pipe(fds.data()), 0);
+  backend_->SetFlipFenceForTest(fds[0]);
+  backend_->SetFlipPendingForTest(true);
+  constexpr auto kDraws = std::chrono::milliseconds(350);
+  const auto start = std::chrono::steady_clock::now();
+  std::thread flip([&] {
+    std::this_thread::sleep_for(kDraws);
+    backend_->SetFlipPendingForTest(false);
+  });
+  EXPECT_TRUE(PresentOneFrame());
+  EXPECT_GE(std::chrono::steady_clock::now() - start, kDraws)
+      << "the present went ahead of a flip that was still to come";
+  flip.join();
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// Nor is it a stall, however many ticks the GPU needs. Once it is done the flip
+// gets a whole tick, and only then counts as lost.
+TEST_F(VulkanDrmVkms, AFrameTheGpuStillDrawsIsNotAStall) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+  FLUTTER_API_SYMBOL(FlutterEngine) no_engine{nullptr};
+  TaskRunner runner("vk-stall-drawing-test", no_engine);
+  backend_->VsyncForTest().SetEngine(nullptr, &runner);
+
+  std::array<int, 2> fds{};
+  ASSERT_EQ(::pipe(fds.data()), 0);
+  backend_->SetFlipFenceForTest(fds[0]);
+  backend_->SetFlipPendingForTest(true);
+  backend_->VsyncForTest().SetSourcePending(true);
+  backend_->VsyncForTest().SubmitBaton(nullptr, 0x6363);
+  ASSERT_TRUE(backend_->VsyncForTest().HasParkedBaton());
+
+  const uint64_t before = backend_->StallRecoveriesForTest();
+  for (int i = 0; i < 4; ++i) {
+    backend_->CheckForStallForTest();
+  }
+  EXPECT_TRUE(backend_->FlipPendingForTest());
+  EXPECT_EQ(backend_->StallRecoveriesForTest(), before);
+
+  // Readable, as a fence that has signaled is.
+  ASSERT_EQ(::write(fds[1], "x", 1), 1);
+  backend_->CheckForStallForTest();
+  EXPECT_EQ(backend_->StallRecoveriesForTest(), before);
+  backend_->CheckForStallForTest();
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+  EXPECT_EQ(backend_->StallRecoveriesForTest(), before + 1);
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// With the frame drawn and still no event, the event is lost: go on.
+TEST_F(VulkanDrmVkms, APresentDoesNotWaitForAnEventThatIsLost) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+  backend_->SetFlipFenceForTest(-1);
+  backend_->SetFlipPendingForTest(true);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_TRUE(PresentOneFrame());
+  const auto took = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(took, std::chrono::milliseconds(100));
+  EXPECT_LT(took, std::chrono::seconds(2));
+}
+
 // The trap this backend adds over the EGL one: it mirrors its latch into the
 // provider, and SubmitBaton gates on the provider's copy. Clearing only
 // flip_pending hands *this* baton back and parks the next one forever -- a

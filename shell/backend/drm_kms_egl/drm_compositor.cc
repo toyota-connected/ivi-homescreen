@@ -2331,12 +2331,7 @@ std::chrono::nanoseconds DrmCompositor::FlipGraceLeft(
   if (!scene_fence_.valid()) {
     return std::chrono::nanoseconds::zero();
   }
-  pollfd pfd{scene_fence_.fd(), POLLIN, 0};
-  if (::poll(&pfd, 1, 0) == 0) {
-    return timeout;
-  }
-  return FlipGraceAfterSignal(SyncFileSignaledNs(scene_fence_.fd()), NsNow(),
-                              timeout);
+  return ::FlipGraceLeft(scene_fence_.fd(), NsNow(), timeout);
 }
 
 bool DrmCompositor::SceneFencePending() const {
