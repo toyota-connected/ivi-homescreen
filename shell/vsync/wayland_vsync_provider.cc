@@ -68,6 +68,9 @@ WpFeedbackHandler::~WpFeedbackHandler() {
   if (auto* p = this->GetProxy()) {
     wl_proxy_destroy(p);
   }
+  if (frame_callback_ != nullptr) {
+    wl_callback_destroy(frame_callback_);
+  }
 }
 
 void WpFeedbackHandler::OnPresented(const uint32_t tv_sec_hi,
@@ -371,13 +374,113 @@ uint64_t WaylandVsyncProvider::RequestFeedback() {
       feedback_serial_.fetch_add(1, std::memory_order_relaxed) + 1;
   handler->serial_ = serial;
   handler->_SetProxy(raw);  // adopts + installs presented/discarded listener
-  {
-    std::lock_guard<std::mutex> lock(feedback_mu_);
-    feedback_in_flight_.push_back(std::move(handler));
-    in_flight_.store(feedback_in_flight_.size(), std::memory_order_release);
+  static const wl_callback_listener kFrameListener = {
+      &WaylandVsyncProvider::OnFrameCallback};
+  std::lock_guard<std::mutex> lock(feedback_mu_);
+  // Also bound to the next commit, so it cannot fire before that.
+  if (wl_callback* callback = wl_surface_frame(surface_); callback != nullptr) {
+    wl_callback_add_listener(callback, &kFrameListener, this);
+    handler->frame_callback_ = callback;
   }
-  feedback_pending_.store(true, std::memory_order_release);
+  feedback_in_flight_.push_back(std::move(handler));
+  CountInFlight();
   return serial;
+}
+
+void WaylandVsyncProvider::CountInFlight() {
+  const auto n = static_cast<size_t>(
+      std::count_if(feedback_in_flight_.begin(), feedback_in_flight_.end(),
+                    [](const auto& h) { return !h->lost_; }));
+  in_flight_.store(n, std::memory_order_release);
+  feedback_pending_.store(n != 0, std::memory_order_release);
+}
+
+void WaylandVsyncProvider::OnFrameCallback(void* data,
+                                           wl_callback* callback,
+                                           uint32_t /*time*/) {
+  auto* self = static_cast<WaylandVsyncProvider*>(data);
+  WpFeedbackHandler* answered = nullptr;
+  {
+    const std::lock_guard<std::mutex> lock(self->feedback_mu_);
+    for (const auto& fb : self->feedback_in_flight_) {
+      if (fb->frame_callback_ == callback) {
+        fb->frame_callback_ = nullptr;
+        answered = fb.get();
+        break;
+      }
+    }
+  }
+  wl_callback_destroy(callback);
+  // Handlers are destroyed on this thread, so it is still there.
+  if (answered != nullptr) {
+    self->NoteAnswered(answered);
+  }
+}
+
+void WaylandVsyncProvider::NoteAnswered(WpFeedbackHandler* fb) {
+  {
+    const std::lock_guard<std::mutex> lock(feedback_mu_);
+    fb->answered_ns_ = NowNs();
+  }
+  ArmLostCheck(kLostReportNs);
+}
+
+void WaylandVsyncProvider::ArmLostCheck(const uint64_t delay_ns) {
+  // One check at a time covers every commit: it asks for the next itself.
+  if (!lost_check_armed_.exchange(true, std::memory_order_acq_rel) &&
+      !CallLater(delay_ns, [this] { CheckLostReports(); })) {
+    lost_check_armed_.store(false, std::memory_order_release);
+  }
+}
+
+void WaylandVsyncProvider::CheckLostReports() {
+  lost_check_armed_.store(false, std::memory_order_release);
+  const uint64_t now = NowNs();
+  uint64_t next = 0;
+  bool lost = false;
+  {
+    const std::lock_guard<std::mutex> lock(feedback_mu_);
+    for (const auto& fb : feedback_in_flight_) {
+      if (fb->lost_ || fb->answered_ns_ == 0) {
+        continue;
+      }
+      const uint64_t due = fb->answered_ns_ + kLostReportNs;
+      if (now >= due) {
+        // Kept, for a reply that does come: only the event thread may destroy
+        // it, which RetireFeedback does.
+        fb->lost_ = true;
+        lost = true;
+      } else {
+        next = next == 0 ? due : std::min(next, due);
+      }
+    }
+    if (lost) {
+      CountInFlight();
+    }
+  }
+  if (next != 0) {
+    ArmLostCheck(next - now);
+  }
+  if (lost) {
+    ihs::log::debug(
+        "[WaylandVsync] the compositor answered a commit but did not report "
+        "its presentation; going on without");
+    // As in RetireFeedback.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (!IsSourcePending()) {
+      DeliverDiscard();
+    }
+  }
+}
+
+WpFeedbackHandler* WaylandVsyncProvider::AddCommitForTest() {
+  auto handler = std::make_unique<WpFeedbackHandler>(this);
+  handler->serial_ =
+      feedback_serial_.fetch_add(1, std::memory_order_relaxed) + 1;
+  const std::lock_guard<std::mutex> lock(feedback_mu_);
+  feedback_in_flight_.push_back(std::move(handler));
+  CountInFlight();
+  return feedback_in_flight_.back().get();
 }
 
 void WaylandVsyncProvider::RequestViewFeedback(wl_surface* surface,
@@ -427,7 +530,7 @@ void WaylandVsyncProvider::RetireFeedback(WpFeedbackHandler* fb) {
   // Race-safe: only the path that removes `fb` from the vector destroys it (the
   // unique_ptr's dtor). If Stop() swapped the vector out, IT owns destruction.
   std::unique_ptr<WpFeedbackHandler> owned;
-  bool empty = false;
+  std::vector<std::unique_ptr<WpFeedbackHandler>> given_up;
   {
     std::lock_guard<std::mutex> lock(feedback_mu_);
     auto& vec = feedback_in_flight_;
@@ -438,12 +541,29 @@ void WaylandVsyncProvider::RetireFeedback(WpFeedbackHandler* fb) {
     if (it != vec.end()) {
       owned = std::move(*it);  // hold past the lock; destroy outside
       vec.erase(it);
+      // A later commit was answered: the lost ones before it will not be.
+      for (auto lost = vec.begin(); lost != vec.end();) {
+        if ((*lost)->lost_ && (*lost)->serial_ < owned->serial_) {
+          given_up.push_back(std::move(*lost));
+          lost = vec.erase(lost);
+        } else {
+          ++lost;
+        }
+      }
+      CountInFlight();
     }
-    empty = vec.empty();
-    in_flight_.store(vec.size(), std::memory_order_release);
   }
-  if (empty) {
-    feedback_pending_.store(false, std::memory_order_release);
+  if (!given_up.empty()) {
+    std::shared_ptr<PresentationTracker> tracker;
+    {
+      const std::lock_guard<std::mutex> lock(tracker_mu_);
+      tracker = tracker_;
+    }
+    for (const auto& lost : given_up) {
+      if (tracker) {
+        tracker->Discarded(lost->serial_);
+      }
+    }
   }
   // Pairs with SubmitBaton's fence: the presentation that follows sees a
   // baton it parked, or SubmitBaton sees this retirement.
@@ -536,6 +656,7 @@ void WaylandVsyncProvider::Stop() {
   drained_views.clear();
   feedback_pending_.store(false, std::memory_order_release);
   in_flight_.store(0, std::memory_order_release);
+  lost_check_armed_.store(false, std::memory_order_release);
   last_present_ns_.store(0, std::memory_order_release);
   {
     const std::lock_guard<std::mutex> lock(latch_mu_);

@@ -21,6 +21,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <vector>
 
 #include "task_runner.h"
@@ -421,4 +423,76 @@ TEST_F(WaylandVsyncGrid, ANewRefreshPeriodStartsTakeToDisplayOver) {
   PresentTaken(kVblank + 4 * kPeriod + 3 * kMs, kVblank + 4 * kPeriod + k30Hz,
                k30Hz);
   EXPECT_EQ(vsync_.LatchToDisplayNs(), k30Hz - 3 * kMs);
+}
+
+// A compositor that answers a commit's frame callback but never reports its
+// presentation.
+class WaylandVsyncLostReport : public WaylandVsyncGrid {
+ protected:
+  void SetUp() override {
+    WaylandVsyncGrid::SetUp();
+    now_ = kVblank;
+    vsync_.SetCallLaterForTest(
+        [this](uint64_t delay, std::function<void()> fn) {
+          due_ = now_ + delay;
+          later_ = std::move(fn);
+        });
+  }
+  // Runs the check that was asked for, when it is due.
+  void RunCheck() {
+    ASSERT_TRUE(later_);
+    now_ = due_;
+    std::exchange(later_, nullptr)();
+  }
+  std::function<void()> later_;
+  uint64_t due_{0};
+};
+
+TEST_F(WaylandVsyncLostReport, TheFrameIsHandedOutWithoutIt) {
+  auto* fb = vsync_.AddCommitForTest();
+  ASSERT_FALSE(Request(kVblank + 1 * kMs)) << "waits for the report";
+  vsync_.AnswerCommitForTest(fb);
+  EXPECT_TRUE(vsync_.HasParkedBaton()) << "it may still come";
+  RunCheck();
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+  EXPECT_EQ(vsync_.InFlightForTest(), 0U);
+}
+
+TEST_F(WaylandVsyncLostReport, AWindowNotShownStaysIdle) {
+  vsync_.AddCommitForTest();
+  ASSERT_FALSE(Request(kVblank + 1 * kMs));
+  EXPECT_FALSE(later_) << "nothing was answered, so nothing is timed";
+}
+
+TEST_F(WaylandVsyncLostReport, AReportInTimeLeavesNothingToDo) {
+  auto* fb = vsync_.AddCommitForTest();
+  vsync_.AnswerCommitForTest(fb);
+  vsync_.OnPresented(kVblank + 5 * kMs, kPeriod, 0, 0, fb);
+  ASSERT_EQ(vsync_.InFlightForTest(), 0U);
+  RunCheck();
+  EXPECT_FALSE(later_) << "no commit is left to check";
+}
+
+TEST_F(WaylandVsyncLostReport, ALaterCommitIsCheckedAtItsOwnTime) {
+  vsync_.AnswerCommitForTest(vsync_.AddCommitForTest());
+  now_ += 100 * kMs;
+  vsync_.AnswerCommitForTest(vsync_.AddCommitForTest());
+  const uint64_t first = due_;
+  RunCheck();
+  EXPECT_EQ(vsync_.InFlightForTest(), 1U);
+  EXPECT_EQ(due_, first + 100 * kMs);
+  RunCheck();
+  EXPECT_EQ(vsync_.InFlightForTest(), 0U);
+}
+
+TEST_F(WaylandVsyncLostReport, ALateReportCountsOnce) {
+  auto* lost = vsync_.AddCommitForTest();
+  vsync_.AnswerCommitForTest(lost);
+  RunCheck();
+  auto* next = vsync_.AddCommitForTest();
+  ASSERT_EQ(vsync_.InFlightForTest(), 1U);
+  vsync_.OnPresented(now_, kPeriod, 0, 0, lost);
+  EXPECT_EQ(vsync_.InFlightForTest(), 1U) << "the next is still to be shown";
+  vsync_.OnPresented(now_ + 1 * kMs, kPeriod, 0, 0, next);
+  EXPECT_EQ(vsync_.InFlightForTest(), 0U);
 }

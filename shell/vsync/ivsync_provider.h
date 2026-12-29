@@ -241,11 +241,20 @@ class IVsyncProvider {
     now_for_test_ = std::move(now);
     schedule_for_test_ = std::move(schedule);
   }
+  /// What CallLater does instead of arming a timer.
+  void SetCallLaterForTest(
+      std::function<void(uint64_t delay_ns, std::function<void()> fn)> later) {
+    later_for_test_ = std::move(later);
+  }
   void FireDeferredForTest() {
     OnDeferredDue(deferred_due_ns_.load(std::memory_order_acquire));
   }
 
  protected:
+  /// Runs @p fn on the runner in @p delay_ns, unless Stop() comes first. False
+  /// when there is no runner yet.  Any thread.
+  bool CallLater(uint64_t delay_ns, std::function<void()> fn);
+
   /// True when a present is already in flight, so SubmitBaton should wait for
   /// the source rather than draining inline. Default reads source_pending_;
   /// subclasses with their own pending state (e.g. Wayland feedback) override.
@@ -363,6 +372,7 @@ class IVsyncProvider {
   // lock. SetEngine() sets the owner; Stop() and the destructor clear it.
   struct PaceTimer;
   std::shared_ptr<PaceTimer> pace_timer_;
+  std::function<void(uint64_t, std::function<void()>)> later_for_test_;
   std::function<uint64_t()> now_for_test_;
   std::function<void(uint64_t)> schedule_for_test_;
 

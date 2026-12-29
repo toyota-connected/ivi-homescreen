@@ -168,6 +168,38 @@ void IVsyncProvider::ScheduleDeferred(const uint64_t due_ns) {
   });
 }
 
+bool IVsyncProvider::CallLater(const uint64_t delay_ns,
+                               std::function<void()> fn) {
+  if (later_for_test_) {
+    later_for_test_(delay_ns, std::move(fn));
+    return true;
+  }
+  auto* runner = runner_.load(std::memory_order_acquire);
+  if (runner == nullptr || runner->GetIoContext() == nullptr ||
+      runner->GetStrandContext() == nullptr) {
+    return false;
+  }
+  auto state = pace_timer_;
+  auto* io = runner->GetIoContext();
+  asio::post(*runner->GetStrandContext(),
+             [state, io, delay_ns, fn = std::move(fn)]() mutable {
+               // Owned by its handler, as in ScheduleDeferred.
+               auto timer = std::make_shared<asio::steady_timer>(*io);
+               timer->expires_after(std::chrono::nanoseconds(delay_ns));
+               timer->async_wait([state, timer, fn = std::move(fn)](
+                                     const asio::error_code& ec) {
+                 if (ec) {
+                   return;  // shutting down
+                 }
+                 const std::lock_guard<std::mutex> lock(state->mu);
+                 if (state->owner != nullptr) {
+                   fn();
+                 }
+               });
+             });
+  return true;
+}
+
 void IVsyncProvider::OnDeferredDue(const uint64_t due_ns) {
   // Only the delivery still asked for: a flip may have handed the baton back
   // meanwhile, and re-armed or cleared this.
@@ -326,7 +358,7 @@ void IVsyncProvider::DeliverDiscard() {
     return;
   }
   // Still hand the baton back (wall clock) so Flutter keeps scheduling.
-  DeliverBaton(LibFlutterEngine->GetCurrentTime(), /*on_vblank=*/false);
+  DeliverBaton(NowNs(), /*on_vblank=*/false);
 }
 
 bool IVsyncProvider::DeliverParkedBaton() {
