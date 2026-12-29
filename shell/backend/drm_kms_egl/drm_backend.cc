@@ -37,6 +37,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -473,7 +474,7 @@ DrmBackend::~DrmBackend() {
   // Release the GL-composited cursor's GL objects while the context is current.
   if (gl_cursor_ && egl_display_ != EGL_NO_DISPLAY &&
       egl_context_ != EGL_NO_CONTEXT) {
-    eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
+    MakeCurrent();
     gl_cursor_->Destroy();
   }
   gl_cursor_.reset();
@@ -481,7 +482,7 @@ DrmBackend::~DrmBackend() {
 #if !BUILD_COMPOSITOR
   if (gl_turn_ && egl_display_ != EGL_NO_DISPLAY &&
       egl_context_ != EGL_NO_CONTEXT) {
-    eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
+    MakeCurrent();
     gl_turn_->Destroy();
   }
   gl_turn_.reset();
@@ -491,7 +492,7 @@ DrmBackend::~DrmBackend() {
   // Free the HUDs' GL objects while the context is current.
   if (!huds_.empty() && egl_display_ != EGL_NO_DISPLAY &&
       egl_context_ != EGL_NO_CONTEXT) {
-    eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
+    MakeCurrent();
   }
   huds_.clear();
 #endif
@@ -501,7 +502,7 @@ DrmBackend::~DrmBackend() {
   // additional outputs' too, which hold buffers of their own. Left to member
   // destruction they would outlive the EGL display torn down below.
   if (egl_display_ != EGL_NO_DISPLAY && egl_context_ != EGL_NO_CONTEXT) {
-    eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
+    MakeCurrent();
   }
   // Another card's reader first: an event it is dispatching names one of the
   // compositors cleared below.
@@ -522,7 +523,7 @@ DrmBackend::~DrmBackend() {
 
   // Platform-view frees no present ran, while the context is current.
   if (egl_display_ != EGL_NO_DISPLAY && egl_context_ != EGL_NO_CONTEXT) {
-    eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
+    MakeCurrent();
     RunDeferredDestroys();
   }
 
@@ -1233,6 +1234,15 @@ bool DrmBackend::InitEgl() {
   egl_texture_context_ = eglCreateContext(
       egl_display_, egl_config_, egl_context_, kEsContextAttribs.data());
 
+#if BUILD_COMPOSITOR
+  // The plane compositor draws into buffers of its own, and a driver may
+  // allocate the window's as soon as it is current.
+  const char* extensions = eglQueryString(egl_display_, EGL_EXTENSIONS);
+  window_unused_ =
+      resolved_->use_plane_compositor && extensions != nullptr &&
+      std::strstr(extensions, "EGL_KHR_surfaceless_context") != nullptr;
+#endif
+
   return CreateEglWindowSurface();
 }
 
@@ -1373,8 +1383,41 @@ bool DrmBackend::SetInitialMode() {
 }
 
 bool DrmBackend::MakeCurrent() const {
-  return eglMakeCurrent(egl_display_, egl_surface_, egl_surface_,
-                        egl_context_) == EGL_TRUE;
+  EGLSurface surface = window_unused_ ? EGL_NO_SURFACE : egl_surface_;
+  return eglMakeCurrent(egl_display_, surface, surface, egl_context_) ==
+         EGL_TRUE;
+}
+
+bool DrmBackend::UseWindowSurface() {
+  if (eglGetCurrentSurface(EGL_DRAW) == egl_surface_ &&
+      eglGetCurrentContext() == egl_context_) {
+    return true;
+  }
+  const bool first = std::exchange(window_unused_, false);
+  if (!MakeCurrent()) {
+    ihs::log::error("[DrmBackend] window surface: eglMakeCurrent: 0x{:x}",
+                    eglGetError());
+    return false;
+  }
+  if (first) {
+    ihs::log::debug("[DrmBackend] window surface in use");
+    // A context first made current without a surface draws to and reads from
+    // nothing on framebuffer 0 (ES 3.0, 4.2.1). ES 2 has no such state.
+    const auto* version =
+        reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const auto draw = reinterpret_cast<PFNGLDRAWBUFFERSEXTPROC>(
+        eglGetProcAddress("glDrawBuffers"));
+    const auto read = reinterpret_cast<PFNGLREADBUFFERNVPROC>(
+        eglGetProcAddress("glReadBuffer"));
+    if (version != nullptr && draw != nullptr && read != nullptr &&
+        std::strncmp(version, "OpenGL ES 2", 11) != 0) {
+      constexpr GLenum kBack = GL_BACK;
+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      draw(1, &kBack);
+      read(kBack);
+    }
+  }
+  return true;
 }
 
 bool DrmBackend::ClearCurrent() const {
@@ -2538,6 +2581,10 @@ bool DrmBackend::Present() {
     return false;
   }
 
+  // The compositor's fallback has it already.
+  if (!UseWindowSurface()) {
+    return false;
+  }
 #if !BUILD_COMPOSITOR
   // A frame the engine rendered upright offscreen goes onto the panel turned,
   // before the cursor is drawn over it.

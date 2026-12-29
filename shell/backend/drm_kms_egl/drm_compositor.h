@@ -434,6 +434,7 @@ class DrmCompositor : public IFlipSink {
   // needed, unlike InitPlaneAllocator which wraps it. Idempotent.
   bool EnsurePlaneFormats();
   bool InitPlaneAllocator();
+  // The buffers the plane path draws every frame into, if it does.
   bool InitCompositionBuffers();
   // Framed-mode setup: pick an overlay plane for the letterboxed
   // composition buffer, cache its property IDs plus the primary plane's,
@@ -444,6 +445,7 @@ class DrmCompositor : public IFlipSink {
   bool InitFramedMode();
   void EnsureGlCapsProbed();
   void DestroyGbmStore(GbmBackingStore& store) const;
+  void DestroyStoreSlot(GbmBackingStore::Slot& slot) const;
   // @p force_scanout requests GBM_BO_USE_SCANOUT even before
   // planes_available_ is set — needed for stores created during
   // InitPlaneAllocator (the REFLECT_Y probe / direct-overlay BG), which
@@ -655,8 +657,8 @@ class DrmCompositor : public IFlipSink {
   // After an extent change freed the buffers, rebuilds those alone.
   bool EnsureOwnComposite();
   // comp_bufs_ at the output's extent, scanout-capable with FB ids. A no-op
-  // while they are valid.
-  bool CreateOwnCompositeBuffers();
+  // while they are valid. GL context current. On failure there are none.
+  bool EnsureCompositionBuffers();
 
   // Draws @p layers into @p fbo, @p target_h rows tall, each turned by @p rot
   // from render space onto it. @p top_first: the target is stored top row
@@ -1044,6 +1046,7 @@ class DrmCompositor : public IFlipSink {
   std::atomic<uint64_t> last_frame_commit_ns_{0};
 
   // Double-buffered composition buffer for layers that overflow HW planes.
+  // Most apps never need one: made on first use (EnsureCompositionBuffers).
   static constexpr int kNumCompBufs = 2;
   GbmBackingStore comp_bufs_[kNumCompBufs];
   int comp_idx_{0};
@@ -1217,6 +1220,9 @@ class DrmCompositor : public IFlipSink {
   // Adds the buffer the queue needs.  Turns the queue off for good if it
   // cannot.
   [[nodiscard]] bool GrowForQueue(GbmBackingStore& store);
+  // Frees that buffer again once the queue was found to be no help.  Raster
+  // thread, context current, nothing queued.
+  void ShrinkAfterQueue();
   PlainFrame plain_;
   // The layer a lone backing store is shown on, whichever store it is: Flutter
   // presents another one each frame.
@@ -1437,6 +1443,24 @@ class DrmCompositor : public IFlipSink {
     return frames_queued_.load(std::memory_order_acquire);
   }
   void RefuseNextQueuedFrameForTest() { refuse_queued_for_test_ = true; }
+  // As if the queue had been tried and was no help.
+  void RefuseQueueForTest() {
+    queue_auto_ = true;
+    queue_on_ = false;
+  }
+  [[nodiscard]] size_t MostStoreBuffersForTest() const {
+    size_t most = 0;
+    for (const auto& [baton, store] : stores_) {
+      most = std::max(most, store->pool_size);
+    }
+    for (const auto& store : store_pool_) {
+      most = std::max(most, store->pool_size);
+    }
+    return most;
+  }
+  [[nodiscard]] bool HasCompositionBuffersForTest() const {
+    return comp_bufs_valid_;
+  }
   [[nodiscard]] bool HasNativeFenceForTest() const {
     return has_native_fence_sync_;
   }

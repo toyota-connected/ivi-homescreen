@@ -85,6 +85,8 @@ class FrameQueueGovernor {
   [[nodiscard]] bool on() const {
     return state_ == State::kTrial || state_ == State::kOn;
   }
+  // Whether it is off with no verdict pending, unlike between a trial and one.
+  [[nodiscard]] bool off() const { return state_ == State::kOff; }
   // Whether the queue is only being tried.
   [[nodiscard]] bool trying() const { return state_ == State::kTrial; }
 

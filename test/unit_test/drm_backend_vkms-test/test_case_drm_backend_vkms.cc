@@ -3086,6 +3086,30 @@ TEST_F(DrmBackendVkmsFrameQueue, AFrameAheadOfItsFlipIsQueued) {
       << "Flutter was given a buffer still queued or on screen";
 }
 
+// The fourth buffer goes once the queue is found to be no help, and not while a
+// frame in it is queued or on screen.
+TEST_F(DrmBackendVkmsFrameQueue, ARefusedQueueGivesItsBufferBack) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(Present(20));
+  ASSERT_EQ(compositor_->MostStoreBuffersForTest(), 4U);
+  compositor_->RefuseQueueForTest();
+  ASSERT_NO_FATAL_FAILURE(Present(10));
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->MostStoreBuffersForTest(), 3U);
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+}
+
+// Flutter's own content goes to a plane as it is.
+TEST_F(DrmBackendVkmsSceneExplicit, PlainFramesNeedNoCompositionBuffers) {
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  EXPECT_FALSE(compositor_->HasCompositionBuffersForTest());
+}
+
 // Whether the request held for the next vblank is answered as the frame after
 // one that took @p draw begins.
 class DrmBackendVkmsEarlyStart : public DrmBackendVkmsFrameQueue {
