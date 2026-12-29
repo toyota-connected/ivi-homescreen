@@ -607,6 +607,9 @@ class VulkanDrmBackend final : public Backend {
   /// Put the latch up without a commit, so a case can be sure it is testing the
   /// clearing rather than racing a flip event that cleared it first.
   void SetFlipPendingForTest(bool pending);
+  /// Stand in for the fence of the frame in flight: anything poll() reads as
+  /// drawn or not. The backend keeps a copy.
+  void SetFlipFenceForTest(int fd);
   /// Slots the plane-layer path is holding (scanning + pending). These are the
   /// lists AcquireScanoutSlot excludes, so a nonzero count after resume means
   /// the ring is reserving buffers nothing scans out.

@@ -70,15 +70,25 @@ class StallDetector {
   /// forever and the recovery is a no-op that logs like a success.
   using ClearLatch = std::function<bool()>;
 
+  /// True while the GPU still draws the frame of the commit in flight. Its flip
+  /// is not due yet, so such a tick is exempt. Called on the io_context.
+  using StillDrawing = std::function<bool()>;
+
   /// @param vsync    provider owning the baton
   /// @param paused   true while the session is revoked; such a tick is exempt
   /// @param clear    see ClearLatch
   /// @param tag      log prefix, e.g. "DrmBackend"
+  /// @param drawing  see StillDrawing; may be empty
   StallDetector(ivi::IVsyncProvider& vsync,
                 const std::atomic<bool>& paused,
                 ClearLatch clear,
-                const char* tag)
-      : vsync_(vsync), paused_(paused), clear_(std::move(clear)), tag_(tag) {}
+                const char* tag,
+                StillDrawing drawing = {})
+      : vsync_(vsync),
+        paused_(paused),
+        clear_(std::move(clear)),
+        tag_(tag),
+        drawing_(std::move(drawing)) {}
 
   StallDetector(const StallDetector&) = delete;
   StallDetector& operator=(const StallDetector&) = delete;
@@ -112,6 +122,14 @@ class StallDetector {
     // like a lost event. Forget what the last tick saw as well, or the first
     // tick after resume pairs with a pre-pause one.
     if (paused_.load(std::memory_order_acquire)) {
+      last_parked_ = false;
+      return;
+    }
+
+    // Nor is a frame that takes the GPU longer than a tick. Clearing the latch
+    // would send the next commit into a flip still to come: EBUSY, and a lost
+    // frame. Forgetting the last tick gives the flip a whole one once drawn.
+    if (drawing_ && drawing_()) {
       last_parked_ = false;
       return;
     }
@@ -204,6 +222,7 @@ class StallDetector {
   const std::atomic<bool>& paused_;
   ClearLatch clear_;
   const char* tag_;
+  StillDrawing drawing_;
 
   std::unique_ptr<asio::steady_timer> timer_;
   std::atomic<uint64_t> flips_{0};

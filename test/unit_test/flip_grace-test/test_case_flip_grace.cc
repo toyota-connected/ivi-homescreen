@@ -1,0 +1,61 @@
+/*
+ * Copyright 2026 Toyota Connected North America
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include <unistd.h>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+
+#include "backend/common/flip_grace.h"
+#include "gtest/gtest.h"
+
+// A frame that took the GPU longer than the flip timeout is shown on the next
+// vblank: its flip is not late the moment its fence signals.
+TEST(FlipGrace, AFlipIsLateOnlyLongAfterTheGpuIsDone) {
+  using std::chrono::milliseconds;
+  constexpr auto kTimeout = milliseconds(100);
+  constexpr uint64_t kMs = 1'000'000;
+  const auto left = [&](const uint64_t signaled, const uint64_t now) {
+    return FlipGraceAfterSignal(signaled * kMs, now * kMs, kTimeout);
+  };
+  EXPECT_EQ(left(500, 500), kTimeout);
+  EXPECT_EQ(left(500, 517), milliseconds(83));
+  EXPECT_EQ(left(500, 600), milliseconds(0));
+  EXPECT_EQ(left(500, 900), milliseconds(0));
+  EXPECT_EQ(left(501, 500), kTimeout);
+  // Not known: give up as before.
+  EXPECT_EQ(left(0, 500), milliseconds(0));
+}
+
+// poll() tells a fence that has yet to signal from one that has, and an empty
+// pipe looks to it like the first.
+TEST(FlipGrace, AFrameStillBeingDrawnGetsTheWholeTimeoutAgain) {
+  constexpr std::chrono::milliseconds kTimeout{100};
+  std::array<int, 2> fds{};
+  ASSERT_EQ(::pipe(fds.data()), 0);
+  EXPECT_EQ(FlipGraceLeft(fds[0], 1, kTimeout), kTimeout);
+  // Readable, but no time to go by: give up as before.
+  ASSERT_EQ(::write(fds[1], "x", 1), 1);
+  EXPECT_EQ(FlipGraceLeft(fds[0], 1, kTimeout), std::chrono::nanoseconds(0));
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+TEST(FlipGrace, AFrameWithoutAFenceGetsNone) {
+  EXPECT_EQ(FlipGraceLeft(-1, 1, std::chrono::milliseconds(100)),
+            std::chrono::nanoseconds(0));
+}

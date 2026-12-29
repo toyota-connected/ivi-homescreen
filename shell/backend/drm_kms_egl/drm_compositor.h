@@ -53,6 +53,7 @@
 #include <drm-cxx/sync/fence.hpp>
 
 #include "backend/common/flip_arm.h"
+#include "backend/common/flip_grace.h"
 #include "backend/common/frame_queue_governor.h"
 #include "backend/common/late_frame_catch_up.h"
 #include "backend/drm_kms_egl/drm_output_context.h"
@@ -315,18 +316,6 @@ class DrmCompositor : public IFlipSink {
   // done, and none for a frame with no fence.
   [[nodiscard]] std::chrono::nanoseconds FlipGraceLeft(
       std::chrono::nanoseconds timeout) const;
-  // @p signaled_ns is 0 when the kernel does not say.
-  [[nodiscard]] static constexpr std::chrono::nanoseconds FlipGraceAfterSignal(
-      const uint64_t signaled_ns,
-      const uint64_t now_ns,
-      const std::chrono::nanoseconds timeout) {
-    if (signaled_ns == 0) {
-      return std::chrono::nanoseconds::zero();
-    }
-    const auto since = std::chrono::nanoseconds(
-        now_ns > signaled_ns ? now_ns - signaled_ns : 0);
-    return since < timeout ? timeout - since : std::chrono::nanoseconds::zero();
-  }
   /// Whether a finished frame waits for the flip before it.
   [[nodiscard]] bool FrameQueued() const {
     return queue_active_.load(std::memory_order_acquire);
