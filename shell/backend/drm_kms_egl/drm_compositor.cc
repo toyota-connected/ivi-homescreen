@@ -1173,10 +1173,18 @@ bool DrmCompositor::InitFramedMode() {
       continue;
     }
     if (p->type == drm::planes::DRMPlaneType::OVERLAY &&
-        framed_overlay_id_ == 0) {
+        (framed_overlay_id_ == 0 || !framed_direct_)) {
       if (!p->supports_format(comp_format) || is_reserved(p->id)) {
         continue;
       }
+      // Rather one that can show Flutter's own buffer.
+      const bool direct = any_plane_supports_reflect_y_ &&
+                          p->supports_format(out_.resolved().bs_format) &&
+                          PlaneSupportsReflectY(card_fd(), p->id);
+      if (framed_overlay_id_ != 0 && !direct) {
+        continue;
+      }
+      framed_direct_ = direct;
       // Clamp to the advertised zpos range. When the overlay zpos is
       // immutable (rare), we have to take whatever it reports — the
       // allocator-free commit will still succeed as long as primary
@@ -1234,11 +1242,12 @@ bool DrmCompositor::InitFramedMode() {
 
   ihs::log::info(
       "[DrmCompositor] framed mode: primary={} overlay={} (zpos={}), "
-      "BG {}x{}, content {}x{} at ({},{})",
+      "BG {}x{}, content {}x{} at ({},{}), Flutter's buffer {}",
       framed_primary_id_, framed_overlay_id_, framed_overlay_zpos_,
       out_.mode_width(), out_.mode_height(), out_.width(), out_.height(),
       (out_.mode_width() - out_.width()) / 2,
-      (out_.mode_height() - out_.height()) / 2);
+      (out_.mode_height() - out_.height()) / 2,
+      framed_direct_ ? "on the plane" : "composited");
   return true;
 }
 
@@ -1252,7 +1261,7 @@ bool DrmCompositor::InitCompositionBuffers() {
   if (!framed_ && (scene_ || direct_overlay_mode_)) {
     return true;
   }
-  if (!EnsureCompositionBuffers()) {
+  if (!framed_direct_ && !EnsureCompositionBuffers()) {
     return false;
   }
 
@@ -2989,6 +2998,7 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   }
 #endif
 
+  gl_compositor_->ForgetTexture(0);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   ArmCommitTarget();
   const bool presented = backend_->Present();
@@ -3291,6 +3301,7 @@ bool DrmCompositor::PresentOwnComposite(const FlutterLayer** layers,
     gl_cursor_->Draw(out_.width(), out_.height(), &rot, comp.fbo,
                      /*top_first=*/true);
   }
+  gl_compositor_->ForgetTexture(comp.fbo);
   glFinish();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -3560,33 +3571,12 @@ void DrmCompositor::SettleAtomicCommit(ScopedFlipArm& arm,
 
 // ─── Framed-mode present (primary BG + overlay content) ─────────────────
 
-bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
-                                  const size_t count) {
-  // Frame profile fence posts: t0 entry → t1 post-wait → t2 post-compose
-  // → t3 post-TEST_ONLY → t4 post-commit. All in monotonic ns. Cheap
-  // enough (~30 ns per call) to leave unconditional; only the bookkeep
-  // + summary log are gated on IVI_DRM_PROFILE.
-  const bool profile = ProfileEnabled();
-  const uint64_t t0 = profile ? NsNow() : 0;
-
-  if (!WaitForPendingFlip()) {
-    return PresentViaGlFallback(layers, count);
-  }
-  WaitForRepaintWindow(LatchesPlatformViews(layers, count));
-
-  // The previous frame's flip has completed, so anything held for a post-flip
-  // release is off the plane -- return it to its producer.
-  // PresentLayersViaScene does the same after its own flip wait; this path did
-  // not, so a release deferred here was queued and never fired, and the
-  // producer waited out its fence timeout on every frame (#530).
-  DrainDeferredScanoutReleases();
-
-  const uint64_t t1 = profile ? NsNow() : 0;
-
+bool DrmCompositor::CompositeFramed(const GbmBackingStore& comp,
+                                    const FlutterLayer** layers,
+                                    const size_t count) {
   // Composite every Flutter layer into the current comp buffer. Same
   // pixel work as PresentViaGlFallback, but the destination is the GBM
   // BO we'll scan out on the overlay rather than FBO 0.
-  auto& comp = comp_bufs_[comp_idx_];
   glBindFramebuffer(GL_FRAMEBUFFER, comp.fbo);
   glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -3778,14 +3768,80 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
   }
 #endif
 
-  glFinish();
+  gl_compositor_->ForgetTexture(comp.fbo);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  return composited_any;
+}
+
+GbmBackingStore* DrmCompositor::FramedDirectStore(const FlutterLayer** layers,
+                                                  const size_t count) const {
+#if BUILD_HUD
+  if (backend_->HudEnabled()) {
+    return nullptr;  // drawn into the composite
+  }
+#endif
+  if (!framed_direct_ || framed_direct_refused_ || count != 1 ||
+      layers[0] == nullptr ||
+      layers[0]->type != kFlutterLayerContentTypeBackingStore ||
+      layers[0]->backing_store == nullptr) {
+    return nullptr;
+  }
+  const FlutterLayer& layer = *layers[0];
+  const auto* baton = static_cast<StoreBaton*>(layer.backing_store->user_data);
+  GbmBackingStore* store = baton != nullptr ? baton->store : nullptr;
+  // One that fills the content as it is.
+  if (store == nullptr || store->width != out_.width() ||
+      store->height != out_.height() || layer.offset.x != 0.0 ||
+      layer.offset.y != 0.0 ||
+      layer.size.width != static_cast<double>(store->width) ||
+      layer.size.height != static_cast<double>(store->height) ||
+      !EnsureDrmFbId(*store)) {
+    return nullptr;
+  }
+  return store;
+}
+
+bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
+                                  const size_t count) {
+  // Frame profile fence posts: t0 entry → t1 post-wait → t2 post-compose
+  // → t3 post-TEST_ONLY → t4 post-commit. All in monotonic ns. Cheap
+  // enough (~30 ns per call) to leave unconditional; only the bookkeep
+  // + summary log are gated on IVI_DRM_PROFILE.
+  const bool profile = ProfileEnabled();
+  const uint64_t t0 = profile ? NsNow() : 0;
+
+  if (!WaitForPendingFlip()) {
+    return PresentViaGlFallback(layers, count);
+  }
+  RetireSceneFence();
+  WaitForRepaintWindow(LatchesPlatformViews(layers, count));
+
+  // The previous frame's flip has completed, so anything held for a post-flip
+  // release is off the plane -- return it to its producer.
+  // PresentLayersViaScene does the same after its own flip wait; this path did
+  // not, so a release deferred here was queued and never fired, and the
+  // producer waited out its fence timeout on every frame (#530).
+  DrainDeferredScanoutReleases();
+
+  const uint64_t t1 = profile ? NsNow() : 0;
+
+  // A store of Flutter's that fills the content goes on the plane as it is.
+  // Anything else is drawn into a buffer of ours first.
+  GbmBackingStore* const direct = FramedDirectStore(layers, count);
+  if (direct == nullptr && !EnsureCompositionBuffers()) {
+    fallback_latched_ = true;
+    return PresentViaGlFallback(layers, count);
+  }
+  GbmBackingStore& shown = direct != nullptr ? *direct : comp_bufs_[comp_idx_];
+  const bool composited_any =
+      direct != nullptr || CompositeFramed(shown, layers, count);
 
   if (backend_->cfg_.debug_backend) {
     ihs::log::debug(
-        "[DrmCompositor] framed frame: layers={} composited={} comp_idx={} "
-        "comp_fb={}",
-        count, composited_any, comp_idx_, comp.active().drm_fb_id);
+        "[DrmCompositor] framed frame: layers={} composited={} direct={} "
+        "comp_idx={} fb={}",
+        count, composited_any, direct != nullptr, comp_idx_,
+        shown.active().drm_fb_id);
   }
 
   // ── Build the atomic request ──
@@ -3889,8 +3945,8 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
     }
   }
 
-  // Overlay: carries the composited content, centered on the CRTC.
-  if (!set(framed_overlay_id_, "FB_ID", comp.active().drm_fb_id) ||
+  // Overlay: carries the content, centered on the CRTC.
+  if (!set(framed_overlay_id_, "FB_ID", shown.active().drm_fb_id) ||
       !set(framed_overlay_id_, "CRTC_ID", crtc_id) ||
       !set(framed_overlay_id_, "CRTC_X",
            static_cast<uint64_t>(static_cast<int64_t>(lx))) ||
@@ -3902,6 +3958,16 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
       !set(framed_overlay_id_, "SRC_Y", 0) ||
       !set(framed_overlay_id_, "SRC_W", static_cast<uint64_t>(fb_w) << 16) ||
       !set(framed_overlay_id_, "SRC_H", static_cast<uint64_t>(fb_h) << 16)) {
+    return PresentViaGlFallback(layers, count);
+  }
+  // Flutter draws bottom row first, a composite is top row first.  The property
+  // is there wherever a store has been shown.
+  if (framed_direct_ &&
+      !set(framed_overlay_id_, "rotation",
+           direct == nullptr ? DRM_MODE_ROTATE_0
+           : std::exchange(refuse_framed_direct_for_test_, false)
+               ? 0  // no angle: the kernel refuses it
+               : DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_Y)) {
     return PresentViaGlFallback(layers, count);
   }
   if (auto pid = framed_props_.property_id(framed_overlay_id_, "zpos")) {
@@ -3957,6 +4023,23 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
       blocking ? DRM_MODE_ATOMIC_ALLOW_MODESET
                : (DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK);
 
+  // As on the scene path: with a fence the kernel waits for the GPU behind the
+  // commit and this thread goes on; a blocking commit would wait anyway.
+  drm::sync::SyncFence fence;
+  if (!blocking && out_.resolved().scene_fence && FenceSceneFrame({&shown})) {
+    fence = std::exchange(shown.acquire_fence, {});
+    const auto pid =
+        framed_props_.property_id(framed_overlay_id_, "IN_FENCE_FD");
+    if (!pid || !req.add_property(framed_overlay_id_, *pid,
+                                  static_cast<uint64_t>(fence.fd()))) {
+      fence = {};
+    }
+  }
+  const bool fenced = fence.valid();
+  if (!fenced) {
+    glFinish();
+  }
+
   // Profile fence post: end of compose / req build, just before the
   // optional TEST_ONLY probe + the real commit.
   const uint64_t t2 = profile ? NsNow() : 0;
@@ -3987,9 +4070,13 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
   // we get back here, and a latch raised afterwards is a latch for a flip
   // that already retired (#649). The arm disarms itself on every exit below
   // that does not reach SettleAtomicCommit.
+  // The slot generation goes first for the same reason.
+  ScopedSlotPublish slots(*this, ActiveSlotsOf({direct}), !blocking);
   ScopedFlipArm arm(flip_pending_, backend_->vsync_, !blocking, drives_vsync_,
                     /*mirror_source_pending=*/false);
   ArmCommitTarget();
+  flip_fenced_.store(fenced, std::memory_order_release);
+  committed_ = fenced ? presenting_ : DrawTime{};
   // Staged before the ioctl for the same reason as the latch: an early
   // event reads atomic_serial_ to name what it showed.
   ScopedPresentation pres(*this, blocking);
@@ -4005,6 +4092,18 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
             "frame");
       }
       return false;
+    }
+    if (direct != nullptr) {
+      // The composite has shown on this plane wherever framed mode works.
+      ihs::log::warn(
+          "[DrmCompositor] framed: plane {} refused Flutter's buffer ({}); "
+          "compositing from here on",
+          framed_overlay_id_, r.error().message());
+      framed_direct_refused_ = true;
+      arm.Abort();
+      pres.Abort();
+      slots.Abort();
+      return false;  // the caller presents it again, composited
     }
     ihs::log::warn(
         "[DrmCompositor] framed atomic commit failed ({}); latching GL "
@@ -4024,7 +4123,13 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
 
   SettleAtomicCommit(arm, blocking);
   pres.Commit();
-  comp_idx_ ^= 1;
+  slots.Commit();
+  if (direct != nullptr) {
+    ++framed_direct_frames_;
+    RotateShownStore(*direct, slots.slots(), blocking);
+  } else {
+    comp_idx_ ^= 1;
+  }
 
   if (profile && profile_) {
     const uint64_t t4 = NsNow();
@@ -4293,7 +4398,11 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   // (see PresentFramed). Skips the drm-cxx Allocator's
   // composition-on-primary assumption that amdgpu DC rejects.
   if (framed_) {
-    return PresentFramed(layers, layer_count);
+    const bool refused = framed_direct_refused_;
+    const bool presented = PresentFramed(layers, layer_count);
+    return presented || refused == framed_direct_refused_
+               ? presented
+               : PresentFramed(layers, layer_count);
   }
 
 #if BUILD_HUD
@@ -6326,6 +6435,32 @@ bool DrmCompositor::EnsureBgStore(const uint32_t format, const char* what) {
   return true;
 }
 
+void DrmCompositor::RotateShownStore(GbmBackingStore& store,
+                                     const std::vector<SlotRef>& shown,
+                                     const bool blocking) {
+  if (store.pool_size <= 1) {
+    return;
+  }
+  std::vector<PendingRotation> rotations;
+  ChooseNextSlots({&store}, rotations);
+  if (ApplyRotations(rotations)) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  }
+  // A blocking commit gets no event, so its generation has to be promoted here
+  // rather than left on the deque for good.
+  if (blocking && !shown.empty()) {
+    const std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
+    for (auto& ref : scanning_slots_) {
+      ref.store->pool[ref.slot_idx].state = GbmBackingStore::Slot::State::Free;
+    }
+    scanning_slots_ = shown;
+    for (auto& ref : scanning_slots_) {
+      ref.store->pool[ref.slot_idx].state =
+          GbmBackingStore::Slot::State::Pending;
+    }
+  }
+}
+
 bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
                                          const size_t count) {
   const bool profile = ProfileEnabled();
@@ -6539,27 +6674,7 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
   // Rotate the BS pool slot so Flutter's next render targets a different
   // BO than the one the kernel is scanning out. Same slot-release
   // pipeline bookkeeping as the scene path.
-  if (store->pool_size > 1) {
-    std::vector<PendingRotation> rotations;
-    ChooseNextSlots({store}, rotations);
-    if (ApplyRotations(rotations)) {
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    }
-    // See the other paths: a blocking commit gets no event, so its generation
-    // has to be promoted here rather than left on the deque for good.
-    if (blocking && !slots.slots().empty()) {
-      std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
-      for (auto& ref : scanning_slots_) {
-        ref.store->pool[ref.slot_idx].state =
-            GbmBackingStore::Slot::State::Free;
-      }
-      scanning_slots_ = slots.slots();
-      for (auto& ref : scanning_slots_) {
-        ref.store->pool[ref.slot_idx].state =
-            GbmBackingStore::Slot::State::Pending;
-      }
-    }
-  }
+  RotateShownStore(*store, slots.slots(), blocking);
 
   if (profile && profile_) {
     const uint64_t t3 = NsNow();
@@ -6639,7 +6754,9 @@ bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
     // GL-driver memory pressure.
     // The queue adds a fourth once a frame needs it (GrowForQueue).
     const size_t pool_size =
-        !any_plane_supports_reflect_y_ ? 1 : kFlutterBsPoolSize;
+        !any_plane_supports_reflect_y_ || (framed_ && !framed_direct_)
+            ? 1
+            : kFlutterBsPoolSize;
     if (!CreateGbmStore(*store, w, h, backing_format, pool_size)) {
       return false;
     }

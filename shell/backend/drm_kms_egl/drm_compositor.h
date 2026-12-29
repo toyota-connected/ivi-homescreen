@@ -715,6 +715,14 @@ class DrmCompositor : public IFlipSink {
   // convention can't produce a partial-coverage primary and amdgpu DC
   // rejects that anyway.
   bool PresentFramed(const FlutterLayer** layers, size_t count);
+  // Draws every layer into @p comp.  Whether it drew any.
+  bool CompositeFramed(const GbmBackingStore& comp,
+                       const FlutterLayer** layers,
+                       size_t count);
+  // The store that can go on the framed overlay as it is, if this frame is
+  // one.  Null for a frame to composite.
+  [[nodiscard]] GbmBackingStore* FramedDirectStore(const FlutterLayer** layers,
+                                                   size_t count) const;
 
   // Non-framed present path driven by drm::scene::LayerScene. Walks
   // FlutterLayer[], syncs the scene's layer membership against it via
@@ -1077,6 +1085,12 @@ class DrmCompositor : public IFlipSink {
   uint32_t framed_primary_id_{0};
   uint32_t framed_overlay_id_{0};
   uint64_t framed_overlay_zpos_{0};
+  // That overlay takes Flutter's buffers, bottom row first; and it said so but
+  // refused one.
+  bool framed_direct_{false};
+  bool framed_direct_refused_{false};
+  bool refuse_framed_direct_for_test_{false};
+  uint64_t framed_direct_frames_{0};
   drm::PropertyStore framed_props_;
 
   // PresentOwnComposite's primary plane and its cached properties (with the
@@ -1369,6 +1383,11 @@ class DrmCompositor : public IFlipSink {
   // thread only: reads active_idx, which no other thread touches.
   [[nodiscard]] static std::vector<SlotRef> ActiveSlotsOf(
       const std::vector<GbmBackingStore*>& stores);
+  // Points Flutter's next frame at another buffer of @p store than the one
+  // just committed.
+  void RotateShownStore(GbmBackingStore& store,
+                        const std::vector<SlotRef>& shown,
+                        bool blocking);
 
   // Takes this frame's committed slots into the release pipeline *before* the
   // commit. A NONBLOCK commit's PAGE_FLIP_EVENT can be dispatched before the
@@ -1438,6 +1457,12 @@ class DrmCompositor : public IFlipSink {
   /// Whether frames are queued now, and the decision may still go the other
   /// way.
   [[nodiscard]] bool QueueOnForTest() const { return queue_on_; }
+  /// Has the display refuse Flutter's buffer the next time it is offered one.
+  void RefuseFramedDirectForTest() { refuse_framed_direct_for_test_ = true; }
+  /// Framed frames shown from Flutter's own buffer.
+  [[nodiscard]] uint64_t FramedDirectFramesForTest() const {
+    return framed_direct_frames_;
+  }
   /// Frames the queue thread committed.
   [[nodiscard]] uint64_t FramesQueuedForTest() const {
     return frames_queued_.load(std::memory_order_acquire);

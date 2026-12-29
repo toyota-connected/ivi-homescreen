@@ -925,9 +925,15 @@ The backend solves both with a **3-slot BS pool + IN_FENCE_FD**:
 
 Pool size auto-scales: BSes get 3 slots only when `any_plane_supports_reflect_y_` is true (i.e. direct-scanout is reachable). Drivers without REFLECT_Y or with the universal kill-switch `IVI_DRM_NO_DIRECT_SCANOUT=1` keep pool_size=1 to avoid 3× GBM allocation footprint on memory-constrained targets.
 
-Those three are all the full-screen buffers an app without platform views needs, plus the frame queue's fourth. The two composition buffers are made when a frame first has to be composited into them (at startup in framed mode, which always does), and the context is current without the GBM window surface until a frame goes through the GL fallback, where the driver has `EGL_KHR_surfaceless_context`. On a Raspberry Pi 4 at 1280x1440 that is 21 MB of display memory instead of 42, or 28 instead of 49 with the queue in use.
+Those three are all the full-screen buffers an app without platform views needs, plus the frame queue's fourth. The two composition buffers are made when a frame first has to be composited into them (at startup in framed mode where no overlay plane takes Flutter's buffers), and the context is current without the GBM window surface until a frame goes through the GL fallback, where the driver has `EGL_KHR_surfaceless_context`. On a Raspberry Pi 4 at 1280x1440 that is 21 MB of display memory instead of 42, or 28 instead of 49 with the queue in use.
 
 Validated end-to-end on `nvidia-drm` Jetson Orin L4T R36.4.7: clean 60 Hz lock at 1440p with the full direct-scanout speedup, no visible flicker. Composite path remains the safe fallback via `IVI_DRM_NO_DIRECT_SCANOUT=1` if a new driver release ever exhibits a regression.
+
+### Framed mode
+
+An app smaller than the mode (`-w`, `--height`) is centered on an overlay plane, over a black background on the primary. Where that plane takes Flutter's buffer format and REFLECT_Y, a frame of Flutter's content alone is shown from Flutter's own buffer. A frame with a platform view, the debug HUD or anything else over it is composited first. Both wait for the GPU with a fence where the plane path does. On a Raspberry Pi 4 at 1000x900 a Rive scene runs at 37 to 38 fps this way and at 35 composited; a Raspberry Pi 5 keeps 60 either way. The startup log says which it is ("Flutter's buffer on the plane" or "composited").
+
+V3D cannot sample the linear buffers its display scans out: the driver copies such a buffer whole for every draw it is held in. After compositing, `GlCompositor::ForgetTexture` has the driver let go of it, or every later draw of Flutter's that samples nothing would copy it again. `V3D_DEBUG=perf` prints a line for each copy.
 
 ### Tegra L4T (nvidia-drm) — measured numbers
 
