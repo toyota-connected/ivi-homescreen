@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <string>
 
+#include <vulkan/vulkan.h>
+
 namespace drm_kms_vulkan {
 
 // Capability summary for the DRM/KMS Vulkan scanout backend, filled at device
@@ -51,6 +53,7 @@ struct DeviceCaps {
   uint32_t max_image_2d = 0;          // clamp surface size (4096 on vc4)
   std::string device_name;
   std::string driver_name;
+  VkDriverId driver_id{};
 };
 
 // Probe the local Vulkan + DRM stack for the zero-copy scanout gate. On

@@ -65,6 +65,7 @@
 #include "backend/common/flip_arm.h"
 #include "backend/common/flip_grace.h"
 #include "backend/common/repaint_window.h"
+#include "backend/common/scanout_layout.h"
 #include "backend/common/slow_impeller_driver.h"
 #include "backend/common/sync_file_time.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
@@ -939,8 +940,8 @@ struct VulkanDrmBackend::CompositorState {
   // the rotation (RotationReachedPlane), and what it found. Raster thread only.
   bool rotation_checked = false;
   bool rotation_on_plane = false;
-  // Modifiers the backing stores allocate against. LINEAR for an unrotated
-  // scanout (simple, universally importable). For 90/270, see
+  // Modifiers the backing stores allocate against. For an unrotated scanout see
+  // UnrotatedScanoutModifiers. For 90/270, see
   // RotatedScanoutModifiers: tiled where the driver has one it can rotate,
   // else LINEAR where the driver rotates that (amdgpu does not).
   std::vector<uint64_t> scanout_modifiers;
@@ -1402,7 +1403,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
                                   static_cast<int32_t>(state->crtc_width),
                                   static_cast<int32_t>(state->crtc_height)};
     state->rotation = DRM_MODE_ROTATE_0;
-    state->scanout_modifiers.assign(1, DRM_FORMAT_MOD_LINEAR);
+    state->scanout_modifiers =
+        UnrotatedScanoutModifiers(allowed, caps_.driver_id);
     state->render_modifiers = drm_kms_vulkan::ExportableModifiers(
         physical_device_, VK_FORMAT_B8G8R8A8_UNORM);
     if (state->render_modifiers.empty()) {
@@ -1435,7 +1437,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     ihs::log::info("[VulkanDrmBackend] rotation {} backing-store modifiers:{}",
                    rotation_, picked);
   } else {
-    state->scanout_modifiers.push_back(DRM_FORMAT_MOD_LINEAR);
+    state->scanout_modifiers =
+        UnrotatedScanoutModifiers(allowed, caps_.driver_id);
   }
 
   // A plane per layer would put each store on the panel unturned.
@@ -2128,13 +2131,12 @@ int VulkanDrmBackend::AcquireScanoutSlot(const uint32_t w, const uint32_t h) {
     }
     std::string err;
     // Whichever direction the setup probe settled on. Exported: allocate
-    // against the negotiated modifier set (LINEAR when unrotated, a tiled
-    // non-DCC modifier for 90/270), the driver picks one and reports its
-    // per-plane layout. Imported: one linear buffer from the contiguous heap,
-    // whose layout we state. Either way AddSlot imports the framebuffer with
-    // store.modifier(), so the layout is honored end to end.
-    // Turned on the GPU, a slot is only rendered and sampled, never scanned
-    // out: allocate it for that, whichever direction the scanout went.
+    // against scanout_modifiers (see there), the driver picks one and reports
+    // its per-plane layout. Imported: one linear buffer from the contiguous
+    // heap, whose layout we state. Either way AddSlot imports the framebuffer
+    // with store.modifier(), so the layout is honored end to end. Turned on the
+    // GPU, a slot is only rendered and sampled, never scanned out: allocate it
+    // for that, whichever direction the scanout went.
     auto store =
         c.turn ? drm_kms_vulkan::VulkanBackingStore::Create(
                      physical_device_, device_, w, h, VK_FORMAT_B8G8R8A8_UNORM,
@@ -2763,6 +2765,27 @@ void NormalizeEngineOutputLayout(VkCommandBuffer cmd, VkImage image) {
                            nullptr, 0, nullptr, 1, &barrier);
 }
 
+// The last thing recorded for a buffer the display is about to scan out: hand
+// it over, so that the driver writes out what it kept compressed. The image is
+// in GENERAL. Nothing takes it back: the next frame drawn into it discards what
+// is there. Nothing to do for VK_NULL_HANDLE.
+void VulkanDrmBackend::ReleaseToDisplay(const CompositorState& c,
+                                        VkCommandBuffer cmd,
+                                        VkImage image) const {
+  if (image == VK_NULL_HANDLE || !has_drm_modifiers_ ||
+      !ScanoutNeedsRelease(c.scanout_modifiers)) {
+    return;
+  }
+  VkImageMemoryBarrier release =
+      ColorBarrier(image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                   VK_ACCESS_MEMORY_WRITE_BIT, 0);
+  release.srcQueueFamilyIndex = graphics_queue_family_;
+  release.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+  d().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
+                           0, nullptr, 1, &release);
+}
+
 int VulkanDrmBackend::SubmitScanoutBarrier(
     CompositorState& c,
     VkImage image,
@@ -2803,12 +2826,16 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr,
                 1, &barrier);
           }
+          VkImage shown = image;
 #if BUILD_COMPOSITOR
           // Turned on the GPU, what scans out is the turn target, drawn last.
           if (c.turn) {
-            (void)RecordTurn(c, cmd, image);
+            shown = RecordTurn(c, cmd, image)
+                        ? c.turn_targets[c.turn_target]->image()
+                        : VK_NULL_HANDLE;
           }
 #endif
+          ReleaseToDisplay(c, cmd, shown);
         },
         c.pending_acquire_waits);
     // This path blocks until the submit retires, so the imported semaphores
@@ -2863,6 +2890,7 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
                                nullptr, 0, nullptr, 1, &pb);
+      ReleaseToDisplay(c, cmd, img);
     }
     d().vkEndCommandBuffer(cmd);
     return SubmitSyncRing(c, i);
@@ -2911,14 +2939,17 @@ int VulkanDrmBackend::SubmitScanoutBarrier(
   (void)layers;
   (void)count;
 #endif
+  VkImage shown = image;
 #if BUILD_COMPOSITOR
   // Turned on the GPU, the finished frame -- HUD included, so it turns with
   // the picture -- is drawn into the turn target the scene scans out. Same
   // submit, so the exported fence covers it.
   if (c.turn) {
-    (void)RecordTurn(c, cmd, image);
+    shown = RecordTurn(c, cmd, image) ? c.turn_targets[c.turn_target]->image()
+                                      : VK_NULL_HANDLE;
   }
 #endif
+  ReleaseToDisplay(c, cmd, shown);
   d().vkEndCommandBuffer(cmd);
   return SubmitSyncRing(c, i);
 }
@@ -5612,6 +5643,7 @@ void VulkanDrmBackend::PopulateCaps() {
   p2.pNext = &driver;
   d().vkGetPhysicalDeviceProperties2(physical_device_, &p2);
   caps_.driver_name = driver.driverName;
+  caps_.driver_id = driver.driverID;
   if (ihs::engine_switches::ImpellerActive() &&
       SlowUnderImpeller(driver.driverID, p2.properties.driverVersion)) {
     ihs::log::warn("[VulkanDrmBackend] {}", kSlowUnderImpellerWarning);
