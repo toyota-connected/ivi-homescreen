@@ -1477,6 +1477,17 @@ bool DrmBackend::DrmVsyncProvider::IsSourcePending() const {
   return flip;
 }
 
+bool DrmBackend::DrmVsyncProvider::StartsOverLatePresent() const {
+#if BUILD_COMPOSITOR
+  // The GPU was done with it just too late for this vblank.  A frame it is
+  // still drawing does not count as pending in the first place.
+  return backend_->compositor_ && backend_->compositor_->planes_active() &&
+         backend_->compositor_->FencedFlipPending();
+#else
+  return false;
+#endif
+}
+
 uint32_t DrmBackend::DrmVsyncProvider::PeriodNs() const {
   // frame_target_time, so this is the budget Flutter is told it has. From the
   // timings for the same reason the reported rate is (#762); the two must

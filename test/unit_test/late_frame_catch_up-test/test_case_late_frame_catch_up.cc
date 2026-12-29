@@ -1,0 +1,92 @@
+/*
+ * Copyright 2026 Toyota Connected North America
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Leaving a frame out to stop running a frame behind: only where frames fit in
+// a refresh, and less and less often.
+
+#include <gtest/gtest.h>
+
+#include "backend/common/late_frame_catch_up.h"
+
+namespace {
+
+constexpr uint64_t kPeriod = 16'666'667;
+constexpr uint64_t kQuick = kPeriod / 3;
+constexpr uint64_t kJustFits = kPeriod * 9 / 10;
+
+// Frames until one is left out, or 0 if none is in @p most.
+uint32_t FramesToSkip(LateFrameCatchUp& c, const uint32_t most) {
+  for (uint32_t i = 1; i <= most; ++i) {
+    if (c.OnFrame(/*behind=*/true, kQuick, kPeriod)) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
+TEST(LateFrameCatchUp, QuickFramesThatStayBehindLeaveOneOut) {
+  LateFrameCatchUp c;
+  EXPECT_EQ(FramesToSkip(c, 100), LateFrameCatchUp::kFewest);
+}
+
+TEST(LateFrameCatchUp, FramesInStepLeaveNoneOut) {
+  LateFrameCatchUp c;
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_FALSE(c.OnFrame(/*behind=*/false, kQuick, kPeriod)) << i;
+  }
+}
+
+TEST(LateFrameCatchUp, FramesThatOnlyJustFitStayBehind) {
+  LateFrameCatchUp c;
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_FALSE(c.OnFrame(/*behind=*/true, kJustFits, kPeriod)) << i;
+  }
+}
+
+TEST(LateFrameCatchUp, ATimeNotKnownLeavesNoneOut) {
+  LateFrameCatchUp c;
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_FALSE(c.OnFrame(/*behind=*/true, 0, kPeriod)) << i;
+  }
+}
+
+TEST(LateFrameCatchUp, OneSlowFrameStartsTheCountAgain) {
+  LateFrameCatchUp c;
+  ASSERT_EQ(FramesToSkip(c, LateFrameCatchUp::kFewest - 1), 0U);
+  EXPECT_FALSE(c.OnFrame(/*behind=*/true, kJustFits, kPeriod));
+  EXPECT_EQ(FramesToSkip(c, 100), LateFrameCatchUp::kFewest);
+}
+
+TEST(LateFrameCatchUp, EachTimeTakesTwiceAsLongUpToTheMost) {
+  LateFrameCatchUp c;
+  uint32_t want = LateFrameCatchUp::kFewest;
+  for (int i = 0; i < 10; ++i) {
+    EXPECT_EQ(FramesToSkip(c, 5000), want) << i;
+    want = std::min(want * 2, LateFrameCatchUp::kMost);
+  }
+}
+
+TEST(LateFrameCatchUp, KeepingInStepBringsTheFirstWaitBack) {
+  LateFrameCatchUp c;
+  ASSERT_NE(FramesToSkip(c, 5000), 0U);
+  ASSERT_NE(FramesToSkip(c, 5000), 0U);
+  for (uint32_t i = 0; i < LateFrameCatchUp::kMost; ++i) {
+    ASSERT_FALSE(c.OnFrame(/*behind=*/false, kQuick, kPeriod));
+  }
+  EXPECT_EQ(FramesToSkip(c, 5000), LateFrameCatchUp::kFewest);
+}

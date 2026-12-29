@@ -2024,6 +2024,7 @@ void DrmCompositor::OnFlipComplete() {
   // Called from DrmBackend::UnifiedPageFlipHandler on the platform
   // task runner thread when planes are active. Baton return is the
   // unified handler's job; we just record the flip.
+  flip_fenced_.store(false, std::memory_order_release);
   flip_pending_.store(false, std::memory_order_release);
 
   // Advance the BS-slot release pipeline. The slots that *were*
@@ -2498,6 +2499,7 @@ bool DrmCompositor::CommitQueuedLocked(QueuedFrame& frame) {
                           /*nonblocking=*/true);
   ScopedFlipArm arm(flip_pending_, backend_->vsync_, /*nonblocking=*/true,
                     drives_vsync_, /*mirror_source_pending=*/false);
+  flip_fenced_.store(true, std::memory_order_release);
   ScopedPresentation pres(*this, /*blocking=*/false);
   const auto report =
       scene_->commit(DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK,
@@ -2530,10 +2532,23 @@ void DrmCompositor::RetireSceneFence() {
     fence = std::exchange(scene_fence_, {});
   }
   const uint64_t start = std::exchange(fenced_start_ns_, 0);
-  if (!fence.valid() || start == 0) {
+  const DrawTime drawn = std::exchange(committed_, {});
+  if (!fence.valid()) {
     return;
   }
   const uint64_t done = SyncFileSignaledNs(fence.fd());
+  // The queue catches up by itself (DrainQueueWhenQuick).
+  if (!queue_enabled_ && drawn.start_ns != 0 &&
+      catch_up_.OnFrame(
+          drawn.behind,
+          done != 0 ? std::max(done, drawn.end_ns) - drawn.start_ns : 0,
+          backend_->RefreshPeriodNs())) {
+    backend_->SkipNextVblank();
+    caught_up_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  if (start == 0) {
+    return;
+  }
   composite_ns_ = TrackCompositeNs(
       composite_ns_,
       std::max(fenced_cpu_ns_, done > start ? done - start : uint64_t{0}));
@@ -4078,8 +4093,11 @@ bool DrmCompositor::PresentView(const int64_t /*view_id*/,
 
 bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                                   const size_t layer_count) {
+  presenting_ = {};
   if (const uint64_t start = std::exchange(draw_start_ns_, 0); start != 0) {
-    last_draw_ns_ = NsNow() - start;
+    const uint64_t now = NsNow();
+    presenting_ = {start, now, flip_pending_.load(std::memory_order_acquire)};
+    last_draw_ns_ = now - start;
     last_draw_slow_ = layer_count == 1 &&
                       layers[0]->type == kFlutterLayerContentTypeBackingStore &&
                       last_draw_ns_ > backend_->RefreshPeriodNs();
@@ -5772,6 +5790,8 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   ScopedFlipArm arm(flip_pending_, backend_->vsync_, !blocking_modeset,
                     drives_vsync_, /*mirror_source_pending=*/false);
   ArmCommitTarget();
+  flip_fenced_.store(scene_frame_fenced_, std::memory_order_release);
+  committed_ = scene_frame_fenced_ ? presenting_ : DrawTime{};
   scene_frame_fenced_ = false;
   // Staged before the ioctl for the same reason as the latch: an early
   // event reads atomic_serial_ to name what it showed.
@@ -6464,12 +6484,12 @@ bool DrmCompositor::PresentDirectOverlay(const FlutterLayer** layers,
 
 bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
                                        FlutterBackingStore* out) {
-  if (queue_enabled_ && drives_vsync_ && draw_start_ns_ == 0) {
+  if (drives_vsync_ && draw_start_ns_ == 0) {
     draw_start_ns_ = NsNow();
     // Flutter is done with the frame before, so it has room for another.  Its
     // request came while it had none, and would wait for the next vblank with
     // this thread soon out of work.
-    if (last_draw_slow_ && backend_->AnswerHeldVsync()) {
+    if (queue_enabled_ && last_draw_slow_ && backend_->AnswerHeldVsync()) {
       early_starts_.fetch_add(1, std::memory_order_acq_rel);
     }
   }

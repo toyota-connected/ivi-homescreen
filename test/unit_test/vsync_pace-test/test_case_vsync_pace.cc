@@ -81,7 +81,81 @@ class VsyncPace : public ::testing::Test {
   std::vector<uint64_t> scheduled_;
 };
 
+// A source that takes a frame while the one before waits to be shown.
+class VsyncPaceLate : public ::testing::Test {
+ protected:
+  class Provider : public ivi::IVsyncProvider {
+   protected:
+    [[nodiscard]] bool StartsOverLatePresent() const override { return true; }
+  };
+
+  // A frame started on kVblank and still in flight at the vblank after it,
+  // where the request held for that one is due.
+  void SetUp() override {
+    vsync_.SetEngine(nullptr, runner_.get());
+    vsync_.SetPeriodNs(static_cast<uint32_t>(kPeriod));
+    vsync_.SetPaceToVblank(true);
+    vsync_.SetPacingClockForTest(
+        [this] { return now_; },
+        [this](uint64_t due) { scheduled_.push_back(due); });
+    now_ = kVblank;
+    vsync_.DeliverVsync(kVblank);
+    ASSERT_TRUE(Request(kVblank + 1 * kMs));
+    vsync_.SetSourcePending(true);
+    ASSERT_FALSE(Request(kVblank + 2 * kMs));
+    vsync_.SetSourcePending(false);
+    ASSERT_FALSE(Request(kVblank + 3 * kMs));
+    vsync_.SetSourcePending(true);
+    now_ = kVblank + kPeriod;
+    vsync_.FireDeferredForTest();
+  }
+  bool Request(uint64_t at) {
+    now_ = at;
+    vsync_.SubmitBaton(nullptr, kBaton);
+    return !vsync_.HasParkedBaton();
+  }
+  void Shown(uint64_t vblank, uint64_t at) {
+    now_ = at;
+    vsync_.SetSourcePending(false);
+    vsync_.DeliverVsync(vblank);
+  }
+
+  WiredRunner runner_;
+  Provider vsync_;
+  uint64_t now_{0};
+  std::vector<uint64_t> scheduled_;
+};
+
 }  // namespace
+
+TEST_F(VsyncPaceLate, AFrameThatMissedItsVblankDoesNotHoldTheNext) {
+  EXPECT_FALSE(vsync_.HasParkedBaton()) << "answered on the vblank";
+}
+
+// The late frame is shown a vblank later, which starts a frame as usual.
+TEST_F(VsyncPaceLate, ItsFlipAVblankLaterAnswersAsUsual) {
+  ASSERT_FALSE(Request(kVblank + kPeriod + 1 * kMs));
+  Shown(kVblank + 2 * kPeriod, kVblank + 2 * kPeriod - 1 * kMs);
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+}
+
+// It was not late: its flip was only reported after the vblank.
+TEST_F(VsyncPaceLate, AFlipReportedAfterItsVblankStartsNoSecondFrame) {
+  ASSERT_FALSE(Request(kVblank + kPeriod + kMs / 10));
+  Shown(kVblank + kPeriod, kVblank + kPeriod + kMs / 5);
+  EXPECT_TRUE(vsync_.HasParkedBaton()) << "a second frame in one refresh";
+  EXPECT_EQ(scheduled_.back(), kVblank + 2 * kPeriod);
+  now_ = kVblank + 2 * kPeriod;
+  vsync_.FireDeferredForTest();
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+}
+
+TEST_F(VsyncPaceLate, ThatFlipIsForgottenAfterOne) {
+  Shown(kVblank + kPeriod, kVblank + kPeriod + kMs / 5);
+  ASSERT_FALSE(Request(kVblank + kPeriod + 1 * kMs));
+  Shown(kVblank + 2 * kPeriod, kVblank + 2 * kPeriod);
+  EXPECT_FALSE(vsync_.HasParkedBaton());
+}
 
 TEST_F(VsyncPace, OffAnswersEveryRequestAtOnce) {
   vsync_.SetPaceToVblank(false);

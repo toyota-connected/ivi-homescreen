@@ -385,6 +385,7 @@ add_subdirectory(flip_arm-test)
 add_subdirectory(flip_sinks-test)
 add_subdirectory(vsync_park-test)
 add_subdirectory(vsync_pace-test)
+add_subdirectory(late_frame_catch_up-test)
 add_subdirectory(repaint_window-test)
 add_subdirectory(mutation_stack-test)
 # The MCP registry is only compiled into ihs_shared when BUILD_MCP is on, so
