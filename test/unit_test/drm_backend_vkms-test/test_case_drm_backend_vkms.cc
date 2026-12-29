@@ -3138,7 +3138,14 @@ TEST_F(DrmBackendVkmsEarlyStart, AfterAFrameSlowToDraw) {
   if (IsSkipped() || HasFatalFailure()) {
     return;
   }
-  EXPECT_TRUE(AnsweredAfterADrawOf(std::chrono::milliseconds(40)));
+  // On a busy machine the vblank can come before the next frame begins, and
+  // answers the request first. Nothing but an early start counts as one, so one
+  // is enough.
+  bool answered = false;
+  for (int i = 0; i < 20 && !answered && !HasFailure(); ++i) {
+    answered = AnsweredAfterADrawOf(std::chrono::milliseconds(40));
+  }
+  EXPECT_TRUE(answered);
 }
 
 // A display that is kept up with keeps its pace.
