@@ -97,6 +97,7 @@ extern "C" {
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -2982,6 +2983,104 @@ class DrmBackendVkmsSceneExplicit : public DrmBackendVkmsScene {
     cfg.explicit_sync = drm_config::TriState::kYes;
   }
 };
+
+// A framed output fenced as the scene is.
+class DrmBackendVkmsFramedStore : public DrmBackendVkmsFramed {
+ protected:
+  void Configure(DrmConfig& cfg) override {
+    DrmBackendVkmsFramed::Configure(cfg);
+    cfg.explicit_sync = drm_config::TriState::kYes;
+  }
+
+  // The rotation of the plane showing the content, which does not cover the
+  // mode; 0 if none does.
+  uint64_t ContentRotation() const {
+    const int fd = backend_->device().fd();
+    uint64_t found = 0;
+    drmModePlaneRes* planes = drmModeGetPlaneResources(fd);
+    for (uint32_t i = 0; planes != nullptr && i < planes->count_planes; ++i) {
+      std::map<std::string, uint64_t> values;
+      auto* props = drmModeObjectGetProperties(fd, planes->planes[i],
+                                               DRM_MODE_OBJECT_PLANE);
+      for (uint32_t p = 0; props != nullptr && p < props->count_props; ++p) {
+        if (auto* prop = drmModeGetProperty(fd, props->props[p])) {
+          values[prop->name] = props->prop_values[p];
+          drmModeFreeProperty(prop);
+        }
+      }
+      drmModeFreeObjectProperties(props);
+      if (values["CRTC_ID"] == backend_->crtc_id() &&
+          values["CRTC_W"] == content_w_) {
+        found = values["rotation"];
+      }
+    }
+    drmModeFreePlaneResources(planes);
+    return found;
+  }
+};
+
+// Flutter's content alone needs no composite: its buffer goes on the plane, and
+// it is never handed one that is on screen or on its way there.
+TEST_F(DrmBackendVkmsFramedStore, FlutterAloneIsShownFromItsOwnBuffer) {
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->FramedDirectFramesForTest(), 10U);
+  EXPECT_FALSE(compositor_->HasCompositionBuffersForTest());
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+  EXPECT_EQ(ContentRotation(),
+            static_cast<uint64_t>(DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_Y))
+      << "Flutter draws the bottom row first";
+  if (compositor_->HasNativeFenceForTest()) {
+    EXPECT_EQ(compositor_->SceneFramesFencedForTest(), 9U);
+    EXPECT_FALSE(compositor_->SceneFencePending());
+  }
+}
+
+// A plane may refuse what it says it takes. That frame is composited, not lost,
+// and so are the ones after it.
+TEST_F(DrmBackendVkmsFramedStore, ARefusedBufferIsCompositedInstead) {
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->RefuseFramedDirectForTest();
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(ContentRotation(), static_cast<uint64_t>(DRM_MODE_ROTATE_0));
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->FramedDirectFramesForTest(), 3U);
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+}
+
+// With a view over it the frame is composited, and goes back to the plane
+// after.
+TEST_F(DrmBackendVkmsFramedStore, AViewIsCompositedInBetween) {
+  auto view = std::make_shared<FakePlatformView>(31);
+  view->set_texture(tex_);
+  compositor_->RegisterSurface(31, view);
+  for (int i = 0; i < 12; ++i) {
+    const bool with_view = i % 4 == 2;
+    ASSERT_TRUE(
+        PresentStore(compositor_, content_w_, content_h_, with_view ? 31 : 0))
+        << i;
+    compositor_->WaitForLastFlip();
+    EXPECT_EQ(ContentRotation(),
+              static_cast<uint64_t>(with_view ? DRM_MODE_ROTATE_0
+                                              : DRM_MODE_ROTATE_0 |
+                                                    DRM_MODE_REFLECT_Y))
+        << i;
+  }
+  EXPECT_EQ(compositor_->FramedDirectFramesForTest(), 9U);
+  EXPECT_TRUE(compositor_->HasCompositionBuffersForTest());
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+  compositor_->UnregisterSurface(31);
+}
 
 // On the plane path the display waits for the GPU, not the raster thread: each
 // frame after the first (a blocking modeset) is committed with a fence, and

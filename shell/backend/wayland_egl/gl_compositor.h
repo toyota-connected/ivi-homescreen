@@ -299,12 +299,24 @@ class GlCompositor {
   void BeginFrame();
   void EndFrame();
 
+  /**
+   * @brief Have the driver let go of the texture last composited.
+   *
+   * Unbinding it is not enough on Mesa: the driver keeps the last draw's
+   * textures until another draw samples one, and Flutter's often do not.  V3D
+   * cannot sample a linear buffer and copies it whole for each draw it is held
+   * in, unused or not.  Call it after the last composite of a present, with the
+   * framebuffer that was drawn into.  Draws nothing.
+   */
+  void ForgetTexture(GLuint fbo);
+
  private:
   const GlCaps* caps_;
 
   // Fallback quad resources (lazy-initialized on first use).
   bool quad_initialized_{false};
   GLuint program_{0};
+  GLuint small_tex_{0};  // ForgetTexture
   GLuint vbo_{0};
   // The vertices of a quad drawn as pieces (QuadMask::parts), rewritten for
   // each such draw.

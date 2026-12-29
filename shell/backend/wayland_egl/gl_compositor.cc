@@ -311,6 +311,9 @@ GlCompositor::~GlCompositor() {
       caps_->delete_vertex_arrays != nullptr) {
     caps_->delete_vertex_arrays(1, &quad_vao_);
   }
+  if (small_tex_ != 0) {
+    glDeleteTextures(1, &small_tex_);
+  }
   if (program_) {
     glDeleteProgram(program_);
   }
@@ -867,6 +870,31 @@ void GlCompositor::EndFrame() {
     persistent_state_emitted_ = false;
   }
   frame_open_ = false;
+}
+
+void GlCompositor::ForgetTexture(const GLuint fbo) {
+  if (program_ == 0 || attr_pos_ < 0) {
+    return;  // nothing was composited
+  }
+  glActiveTexture(GL_TEXTURE0);
+  if (small_tex_ == 0) {
+    constexpr std::array<GLubyte, 4> kPixel = {0, 0, 0, 0};
+    glGenTextures(1, &small_tex_);
+    glBindTexture(GL_TEXTURE_2D, small_tex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 kPixel.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
+  UnbindSampler0(caps_);
+  glBindTexture(GL_TEXTURE_2D, small_tex_);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glUseProgram(program_);
+  // The arrays are off after a composite, so every corner is this one point.
+  glVertexAttrib2f(static_cast<GLuint>(attr_pos_), 0.0F, 0.0F);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glUseProgram(0);
+  glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 void GlCompositor::CompositeViaQuad(GLuint src_color_tex,
