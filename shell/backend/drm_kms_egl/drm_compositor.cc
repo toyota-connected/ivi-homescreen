@@ -400,13 +400,19 @@ DrmCompositor::DrmCompositor(DrmBackend* backend,
                            : static_cast<uint32_t>(std::min<uint64_t>(
                                  repaint_window_base_ns_, UINT32_MAX)),
                        std::memory_order_release);
-  // Asked for only: it adds a frame of delay.  And behind the fence only:
-  // without it the raster thread has waited for the GPU by the time it commits.
-  const char* queue = std::getenv("IVI_DRM_FRAME_QUEUE");
-  if (queue != nullptr && std::string_view(queue) == "1") {
+  // Behind the fence only: without it the raster thread has waited for the GPU
+  // by the time it commits.  And unless asked for, only where it is measured to
+  // help (FrameQueueGovernor), as it can add a frame of delay.
+  const char* env = std::getenv("IVI_DRM_FRAME_QUEUE");
+  const std::string_view queue = env != nullptr ? env : "";
+  if (queue != "0") {
     queue_enabled_ = out_.resolved().scene_fence;
+    queue_auto_ = queue != "1";
+    queue_on_ = queue_enabled_ && !queue_auto_;
     ihs::log::info("[DrmCompositor] frame queue {}",
-                   queue_enabled_ ? "on" : "off: frames are not fenced here");
+                   !queue_enabled_ ? "off: frames are not fenced here"
+                   : queue_auto_   ? "where it helps"
+                                   : "on");
   }
   // Last: a flip reader may call either from here on.
   FlipSinks::Add(this);
@@ -1387,6 +1393,101 @@ void DrmCompositor::EnsureGlCapsProbed() {
 
 // ─── GBM store create / destroy ──────────────────────────────────────────
 
+bool DrmCompositor::CreateStoreSlot(GbmBackingStore& store,
+                                    const size_t i,
+                                    const bool force_scanout) const {
+  const uint32_t w = store.width;
+  const uint32_t h = store.height;
+  const uint32_t format = store.format;
+  uint32_t usage = (planes_available_ || force_scanout)
+                       ? (GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT)
+                       : GBM_BO_USE_RENDERING;
+  // On another card (#1004) the buffer is drawn here and scanned out there:
+  // LINEAR is the layout two devices agree on without asking each other.
+  if (card_ != nullptr) {
+    usage |= GBM_BO_USE_LINEAR;
+  }
+
+  auto& slot = store.pool[i];
+  slot.bo = gbm_bo_create(backend_->gbm(), w, h, format, usage);
+  if (!slot.bo) {
+    ihs::log::error("[DrmCompositor] gbm_bo_create slot={} {}x{}: {}", i, w, h,
+                    std::strerror(errno));
+    return false;
+  }
+
+  // Import the gbm_bo via EGL_EXT_image_dma_buf_import. Mesa's
+  // EGL_NATIVE_PIXMAP_KHR-over-gbm_bo convention is not implemented
+  // by NVIDIA's EGL (returns EGL_BAD_PARAMETER on L4T). The dmabuf
+  // path is portable across amdgpu / Intel / Mali / NVIDIA. Modifier
+  // attribs are appended when the bo carries a real modifier —
+  // required by NVIDIA, harmless to Mesa.
+  const int dmabuf_fd = gbm_bo_get_fd(slot.bo);
+  if (dmabuf_fd < 0) {
+    ihs::log::error("[DrmCompositor] gbm_bo_get_fd slot={}: {}", i,
+                    std::strerror(errno));
+    return false;
+  }
+  const uint32_t stride = gbm_bo_get_stride_for_plane(slot.bo, 0);
+  const uint32_t offset = gbm_bo_get_offset(slot.bo, 0);
+  const uint64_t modifier = gbm_bo_get_modifier(slot.bo);
+
+  // eglCreateImageKHR's attrib_list is EGLint*, not EGLAttrib*;
+  // modifier halves are passed as the bit-pattern of each 32-bit half.
+  std::array<EGLint, 21> attribs{};
+  size_t n = 0;
+  attribs[n++] = EGL_WIDTH;
+  attribs[n++] = static_cast<EGLint>(w);
+  attribs[n++] = EGL_HEIGHT;
+  attribs[n++] = static_cast<EGLint>(h);
+  attribs[n++] = EGL_LINUX_DRM_FOURCC_EXT;
+  attribs[n++] = static_cast<EGLint>(format);
+  attribs[n++] = EGL_DMA_BUF_PLANE0_FD_EXT;
+  attribs[n++] = dmabuf_fd;
+  attribs[n++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
+  attribs[n++] = static_cast<EGLint>(offset);
+  attribs[n++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
+  attribs[n++] = static_cast<EGLint>(stride);
+  if (modifier != DRM_FORMAT_MOD_INVALID) {
+    attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+    attribs[n++] = static_cast<EGLint>(modifier & 0xffffffffULL);
+    attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+    attribs[n++] = static_cast<EGLint>(modifier >> 32);
+  }
+  attribs[n++] = EGL_NONE;
+
+  slot.egl_image = eglCreateImageKHR_(
+      backend_->egl_display(), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT,
+      static_cast<EGLClientBuffer>(nullptr), attribs.data());
+  close(dmabuf_fd);  // EGL dup's the fd; safe to close after the call.
+  if (slot.egl_image == EGL_NO_IMAGE_KHR) {
+    ihs::log::error(
+        "[DrmCompositor] eglCreateImageKHR(slot={}, LINUX_DMA_BUF, "
+        "fourcc={}, stride={}, offset={}, mod=0x{:x}): 0x{:x}",
+        i, drm::format_name(format), stride, offset, modifier, eglGetError());
+    return false;
+  }
+
+  if (!pv_modifier_logged_) {
+    pv_modifier_logged_ = true;
+    ihs::log::info(
+        "[DrmCompositor] platform-view import: fourcc={} mod=0x{:016x} ({})",
+        drm::format_name(format), modifier,
+        modifier == DRM_FORMAT_MOD_INVALID  ? "invalid"
+        : modifier == DRM_FORMAT_MOD_LINEAR ? "linear"
+                                            : "tiled or compressed");
+  }
+  glGenTextures(1, &slot.color_tex);
+  glBindTexture(GL_TEXTURE_2D, slot.color_tex);
+  glEGLImageTargetTexture2DOES_(GL_TEXTURE_2D,
+                                static_cast<GLeglImageOES>(slot.egl_image));
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  return true;
+}
+
 bool DrmCompositor::CreateGbmStore(GbmBackingStore& store,
                                    uint32_t w,
                                    uint32_t h,
@@ -1403,15 +1504,6 @@ bool DrmCompositor::CreateGbmStore(GbmBackingStore& store,
   store.height = h;
   store.format = format;
   store.pool_size = pool_size;
-  uint32_t usage = (planes_available_ || force_scanout)
-                       ? (GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT)
-                       : GBM_BO_USE_RENDERING;
-  // On another card (#1004) the buffer is drawn here and scanned out there:
-  // LINEAR is the layout two devices agree on without asking each other.
-  if (card_ != nullptr) {
-    usage |= GBM_BO_USE_LINEAR;
-  }
-
   // Allocate N (= pool_size) gbm_bos + EGLImages + color textures, one
   // per pool slot. Shared FBO + depth/stencil RB are created once at the
   // end and attached to slot 0 initially; PresentLayers rebinds the
@@ -1419,86 +1511,10 @@ bool DrmCompositor::CreateGbmStore(GbmBackingStore& store,
   // DestroyGbmStore handles partial state (it tolerates zero-value
   // fields in each slot).
   for (size_t i = 0; i < pool_size; ++i) {
-    auto& slot = store.pool[i];
-    slot.bo = gbm_bo_create(backend_->gbm(), w, h, format, usage);
-    if (!slot.bo) {
-      ihs::log::error("[DrmCompositor] gbm_bo_create slot={} {}x{}: {}", i, w,
-                      h, std::strerror(errno));
+    if (!CreateStoreSlot(store, i, force_scanout)) {
       DestroyGbmStore(store);
       return false;
     }
-
-    // Import the gbm_bo via EGL_EXT_image_dma_buf_import. Mesa's
-    // EGL_NATIVE_PIXMAP_KHR-over-gbm_bo convention is not implemented
-    // by NVIDIA's EGL (returns EGL_BAD_PARAMETER on L4T). The dmabuf
-    // path is portable across amdgpu / Intel / Mali / NVIDIA. Modifier
-    // attribs are appended when the bo carries a real modifier —
-    // required by NVIDIA, harmless to Mesa.
-    const int dmabuf_fd = gbm_bo_get_fd(slot.bo);
-    if (dmabuf_fd < 0) {
-      ihs::log::error("[DrmCompositor] gbm_bo_get_fd slot={}: {}", i,
-                      std::strerror(errno));
-      DestroyGbmStore(store);
-      return false;
-    }
-    const uint32_t stride = gbm_bo_get_stride_for_plane(slot.bo, 0);
-    const uint32_t offset = gbm_bo_get_offset(slot.bo, 0);
-    const uint64_t modifier = gbm_bo_get_modifier(slot.bo);
-
-    // eglCreateImageKHR's attrib_list is EGLint*, not EGLAttrib*;
-    // modifier halves are passed as the bit-pattern of each 32-bit half.
-    std::array<EGLint, 21> attribs{};
-    size_t n = 0;
-    attribs[n++] = EGL_WIDTH;
-    attribs[n++] = static_cast<EGLint>(w);
-    attribs[n++] = EGL_HEIGHT;
-    attribs[n++] = static_cast<EGLint>(h);
-    attribs[n++] = EGL_LINUX_DRM_FOURCC_EXT;
-    attribs[n++] = static_cast<EGLint>(format);
-    attribs[n++] = EGL_DMA_BUF_PLANE0_FD_EXT;
-    attribs[n++] = dmabuf_fd;
-    attribs[n++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
-    attribs[n++] = static_cast<EGLint>(offset);
-    attribs[n++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
-    attribs[n++] = static_cast<EGLint>(stride);
-    if (modifier != DRM_FORMAT_MOD_INVALID) {
-      attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
-      attribs[n++] = static_cast<EGLint>(modifier & 0xffffffffULL);
-      attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
-      attribs[n++] = static_cast<EGLint>(modifier >> 32);
-    }
-    attribs[n++] = EGL_NONE;
-
-    slot.egl_image = eglCreateImageKHR_(
-        backend_->egl_display(), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT,
-        static_cast<EGLClientBuffer>(nullptr), attribs.data());
-    close(dmabuf_fd);  // EGL dup's the fd; safe to close after the call.
-    if (slot.egl_image == EGL_NO_IMAGE_KHR) {
-      ihs::log::error(
-          "[DrmCompositor] eglCreateImageKHR(slot={}, LINUX_DMA_BUF, "
-          "fourcc={}, stride={}, offset={}, mod=0x{:x}): 0x{:x}",
-          i, drm::format_name(format), stride, offset, modifier, eglGetError());
-      DestroyGbmStore(store);
-      return false;
-    }
-
-    if (!pv_modifier_logged_) {
-      pv_modifier_logged_ = true;
-      ihs::log::info(
-          "[DrmCompositor] platform-view import: fourcc={} mod=0x{:016x} ({})",
-          drm::format_name(format), modifier,
-          modifier == DRM_FORMAT_MOD_INVALID  ? "invalid"
-          : modifier == DRM_FORMAT_MOD_LINEAR ? "linear"
-                                              : "tiled or compressed");
-    }
-    glGenTextures(1, &slot.color_tex);
-    glBindTexture(GL_TEXTURE_2D, slot.color_tex);
-    glEGLImageTargetTexture2DOES_(GL_TEXTURE_2D,
-                                  static_cast<GLeglImageOES>(slot.egl_image));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }
 
   // Shared FBO + depth/stencil RB. Color attachment initially points
@@ -2311,7 +2327,7 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
                                   const size_t layer_count) {
   // Nothing in flight: a commit now is as good, and carries the frame a thread
   // hop sooner.
-  if (!queue_enabled_ || !plain_.valid ||
+  if (!queue_on_ || !plain_.valid ||
       !flip_pending_.load(std::memory_order_acquire) ||
       queue_refused_.exchange(false, std::memory_order_acq_rel)) {
     return false;
@@ -2336,6 +2352,7 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
       gbm_bo_get_modifier(store->active().bo) != plain_.modifier) {
     return false;
   }
+  bool grow = false;
   {
     // Flutter draws its next frame into this store while the slot it just
     // drew waits, so another has to be free now.
@@ -2345,9 +2362,14 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
       free_slot |= i != store->active_idx &&
                    store->pool[i].state == GbmBackingStore::Slot::State::Free;
     }
-    if (!free_slot) {
+    // The other three are on screen, behind the flip and about to be queued.
+    if (!free_slot && store->pool_size >= kFlutterBsQueuePoolSize) {
       return false;
     }
+    grow = !free_slot;
+  }
+  if (grow && !GrowForQueue(*store)) {
+    return false;
   }
   drm::sync::SyncFence fence = CreateRenderFence();
   if (!fence.valid()) {
@@ -2373,8 +2395,52 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
   return true;
 }
 
+bool DrmCompositor::GrowForQueue(GbmBackingStore& store) {
+  const size_t added = store.pool_size;
+  if (!CreateStoreSlot(store, added)) {
+    ihs::log::warn(
+        "[DrmCompositor] frame queue off: no memory for another buffer");
+    queue_enabled_ = false;
+    queue_on_ = false;
+    return false;
+  }
+  // The flip thread looks at the slots of a store.
+  const std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
+  store.pool_size = added + 1;
+  return true;
+}
+
+void DrmCompositor::GovernQueue(const FlutterLayer** layers,
+                                const size_t layer_count) {
+  // Flutter keeps the pace of the output that drives it, no other.
+  if (!queue_enabled_ || !queue_auto_ || !drives_vsync_) {
+    return;
+  }
+  const bool plain = layer_count == 1 && layers[0] != nullptr &&
+                     layers[0]->type == kFlutterLayerContentTypeBackingStore &&
+                     plane_mode_set_;
+  governor_.SetPeriodNs(refresh_ns_);
+  const bool on = governor_.OnPresent(
+      NsNow(), plain, flip_pending_.load(std::memory_order_acquire));
+  if (on == queue_on_) {
+    return;
+  }
+  queue_on_ = on;
+  if (!on) {
+    draw_start_ns_ = 0;
+    last_draw_slow_ = false;
+    quick_queued_ = 0;
+    // Flutter is a frame ahead, and at the display's rate would stay there.
+    backend_->SkipNextVblank();
+  }
+  ihs::log::debug("[DrmCompositor] frame queue {}",
+                  !on                  ? "off"
+                  : governor_.trying() ? "on, to see if it helps"
+                                       : "on: more frames with it");
+}
+
 void DrmCompositor::DrainQueueWhenQuick(const bool queued) {
-  if (!queue_enabled_ || !drives_vsync_) {
+  if (!queue_on_ || !drives_vsync_) {
     return;
   }
   if (last_draw_slow_) {
@@ -2538,7 +2604,7 @@ void DrmCompositor::RetireSceneFence() {
   }
   const uint64_t done = SyncFileSignaledNs(fence.fd());
   // The queue catches up by itself (DrainQueueWhenQuick).
-  if (!queue_enabled_ && drawn.start_ns != 0 &&
+  if (!queue_on_ && drawn.start_ns != 0 &&
       catch_up_.OnFrame(
           drawn.behind,
           done != 0 ? std::max(done, drawn.end_ns) - drawn.start_ns : 0,
@@ -4102,6 +4168,7 @@ bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                       layers[0]->type == kFlutterLayerContentTypeBackingStore &&
                       last_draw_ns_ > backend_->RefreshPeriodNs();
   }
+  GovernQueue(layers, layer_count);
   // Before the scene lock, which the queue thread takes to commit.
   WaitForQueue();
   // Before the scene lock, which OnModeChanged takes itself. Left latched
@@ -5228,8 +5295,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   }
 
   // One backing store alone keeps one layer, for the frame queue to go on with.
-  const bool lone = queue_enabled_ && layer_count == 1 &&
-                    frame_layers.size() == 1 &&
+  const bool lone = queue_on_ && layer_count == 1 && frame_layers.size() == 1 &&
                     frame_layers[0].store != nullptr;
   if (lone) {
     if (!lone_baton_.scene_source &&
@@ -6489,7 +6555,7 @@ bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
     // Flutter is done with the frame before, so it has room for another.  Its
     // request came while it had none, and would wait for the next vblank with
     // this thread soon out of work.
-    if (queue_enabled_ && last_draw_slow_ && backend_->AnswerHeldVsync()) {
+    if (queue_on_ && last_draw_slow_ && backend_->AnswerHeldVsync()) {
       early_starts_.fetch_add(1, std::memory_order_acq_rel);
     }
   }
@@ -6530,9 +6596,9 @@ bool DrmCompositor::CreateBackingStore(const FlutterBackingStoreConfig* config,
     // the GBM footprint of image-heavy bundles (image_list,
     // wonderous, …) and visibly regress steady-state cadence via
     // GL-driver memory pressure.
-    const size_t pool_size = !any_plane_supports_reflect_y_ ? 1
-                             : queue_enabled_ ? kFlutterBsQueuePoolSize
-                                              : kFlutterBsPoolSize;
+    // The queue adds a fourth once a frame needs it (GrowForQueue).
+    const size_t pool_size =
+        !any_plane_supports_reflect_y_ ? 1 : kFlutterBsPoolSize;
     if (!CreateGbmStore(*store, w, h, backing_format, pool_size)) {
       return false;
     }

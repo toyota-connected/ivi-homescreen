@@ -53,6 +53,7 @@
 #include <drm-cxx/sync/fence.hpp>
 
 #include "backend/common/flip_arm.h"
+#include "backend/common/frame_queue_governor.h"
 #include "backend/common/late_frame_catch_up.h"
 #include "backend/drm_kms_egl/drm_output_context.h"
 #include "backend/drm_kms_egl/flip_sink.h"
@@ -455,6 +456,11 @@ class DrmCompositor : public IFlipSink {
                       uint32_t format,
                       size_t pool_size = 1,
                       bool force_scanout = false) const;
+  // One buffer of a store's pool, with the texture the FBO draws into.  On a
+  // failure what there is of it stays for DestroyGbmStore.
+  [[nodiscard]] bool CreateStoreSlot(GbmBackingStore& store,
+                                     size_t i,
+                                     bool force_scanout = false) const;
   uint32_t ImportBoAsFb(gbm_bo* bo) const;
   // Lazily import the store's BO as a DRM framebuffer on first direct-
   // scanout use. Returns true when @c store.drm_fb_id is non-zero on
@@ -1200,7 +1206,17 @@ class DrmCompositor : public IFlipSink {
   // thread takes to commit.
   void WaitForQueue();
   void StopQueue();
+  // The queue can be used here; it decides for itself when (GovernQueue); and
+  // it is in use.  Raster thread, once constructed.
   bool queue_enabled_{false};
+  bool queue_auto_{false};
+  bool queue_on_{false};
+  FrameQueueGovernor governor_{0};
+  // Turns the queue on or off for the frame about to be presented.
+  void GovernQueue(const FlutterLayer** layers, size_t layer_count);
+  // Adds the buffer the queue needs.  Turns the queue off for good if it
+  // cannot.
+  [[nodiscard]] bool GrowForQueue(GbmBackingStore& store);
   PlainFrame plain_;
   // The layer a lone backing store is shown on, whichever store it is: Flutter
   // presents another one each frame.
@@ -1413,6 +1429,9 @@ class DrmCompositor : public IFlipSink {
   [[nodiscard]] uint64_t EarlyStartsForTest() const {
     return early_starts_.load(std::memory_order_acquire);
   }
+  /// Whether frames are queued now, and the decision may still go the other
+  /// way.
+  [[nodiscard]] bool QueueOnForTest() const { return queue_on_; }
   /// Frames the queue thread committed.
   [[nodiscard]] uint64_t FramesQueuedForTest() const {
     return frames_queued_.load(std::memory_order_acquire);
