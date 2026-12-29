@@ -3126,6 +3126,86 @@ TEST_F(DrmBackendVkmsSceneExplicit, FramesInStepLeaveNoVblankOut) {
   EXPECT_EQ(compositor_->CaughtUpForTest(), 0U);
 }
 
+// Flutter presents another of its buffers each time.  The planes were tested
+// with the first; the ones after differ only in the picture.
+TEST_F(DrmBackendVkmsScene, FramesAlikeAreTestedOnce) {
+  FlutterBackingStoreConfig cfg{};
+  cfg.struct_size = sizeof(FlutterBackingStoreConfig);
+  cfg.size = FlutterSize{static_cast<double>(content_w_),
+                         static_cast<double>(content_h_)};
+  std::array<FlutterBackingStore, 2> stores{};
+  for (auto& bs : stores) {
+    bs.struct_size = sizeof(FlutterBackingStore);
+    ASSERT_TRUE(compositor_->CreateBackingStore(&cfg, &bs));
+  }
+  ASSERT_NE(stores[0].user_data, stores[1].user_data);
+  uint64_t tests = 0;
+  for (size_t i = 0; i < 12; ++i) {
+    FlutterLayer layer{};
+    layer.struct_size = sizeof(FlutterLayer);
+    layer.type = kFlutterLayerContentTypeBackingStore;
+    layer.backing_store = &stores[i % 2];
+    layer.size = cfg.size;
+    const FlutterLayer* layers[] = {&layer};
+    ASSERT_TRUE(compositor_->PresentLayers(layers, 1)) << i;
+    if (i == 1) {
+      tests = compositor_->SceneTestsForTest();
+      EXPECT_GT(tests, 0U);
+    }
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests);
+  EXPECT_FALSE(compositor_->fallback_latched());
+  EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U);
+
+  for (auto& bs : stores) {
+    compositor_->CollectBackingStore(&bs);
+  }
+}
+
+// An untested frame the display refuses is shown through GL.  That says nothing
+// about the next, which is tested and goes on the plane again.
+TEST_F(DrmBackendVkmsScene, ARefusedUntestedFrameDoesNotEndThePlanePath) {
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  const uint64_t tests = compositor_->SceneTestsForTest();
+  compositor_->RefuseNextSceneCommitForTest();
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests) << "it was tested";
+  EXPECT_FALSE(compositor_->fallback_latched());
+  // GL's own flip, which the scene does not wait for.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_FALSE(backend_->FlipPendingForTest());
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests + 1);
+  EXPECT_FALSE(compositor_->fallback_latched());
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+}
+
+// Nor is a frame taken for one like the last after a view was over it.
+TEST_F(DrmBackendVkmsScene, AFrameAfterAViewIsTested) {
+  GbmSolidBuffer buffer;
+  ASSERT_TRUE(buffer.Create(backend_->device().fd(), 64, 64, 0xFF1E7A46u));
+  auto view = std::make_shared<FakeDmabufPlatformView>(33, buffer, 0);
+  compositor_->RegisterSurface(33, view);
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  const uint64_t tests = compositor_->SceneTestsForTest();
+  view->Submit();
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_, 33));
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests + 1);
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests + 2);
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  EXPECT_EQ(compositor_->SceneTestsForTest(), tests + 2);
+  compositor_->UnregisterSurface(33);
+}
+
 // The repaint window has to leave room for the GPU's part of a fenced frame
 // too, which is not over when the frame is committed.
 TEST_F(DrmBackendVkmsSceneExplicit, AFencedFrameWithAViewIsTimed) {
