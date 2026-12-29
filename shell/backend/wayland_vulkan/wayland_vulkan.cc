@@ -48,6 +48,7 @@
 #include <drm_fourcc.h>      // DRM_FORMAT_XRGB8888
 #include <wayland-client.h>  // wl_surface_attach/damage_buffer/commit
 
+#include "backend/common/slow_impeller_driver.h"
 #include "backend/common/sync_file_time.h"
 #include "backend/wayland_vulkan/dmabuf_feedback_start.h"
 #include "backend/wayland_vulkan/frame_wait.h"
@@ -836,6 +837,12 @@ void WaylandVulkanBackend::findPhysicalDevice() {
         ihs::log::info("Vulkan device driver: {} {}",
                        driverProperties.driverName,
                        driverProperties.driverInfo);
+        if (ihs::engine_switches::ImpellerActive() &&
+            SlowUnderImpeller(driverProperties.driverID,
+                              properties.driverVersion)) {
+          ihs::log::warn("[WaylandVulkanBackend] {}",
+                         kSlowUnderImpellerWarning);
+        }
       }
 
       // Print out some properties of the GPU for diagnostic purposes.

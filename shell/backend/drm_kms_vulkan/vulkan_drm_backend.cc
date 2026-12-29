@@ -64,6 +64,7 @@
 
 #include "backend/common/flip_arm.h"
 #include "backend/common/repaint_window.h"
+#include "backend/common/slow_impeller_driver.h"
 #include "backend/common/sync_file_time.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_egl/scene_layer_source_vk.h"
@@ -5557,6 +5558,10 @@ void VulkanDrmBackend::PopulateCaps() {
   p2.pNext = &driver;
   d().vkGetPhysicalDeviceProperties2(physical_device_, &p2);
   caps_.driver_name = driver.driverName;
+  if (ihs::engine_switches::ImpellerActive() &&
+      SlowUnderImpeller(driver.driverID, p2.properties.driverVersion)) {
+    ihs::log::warn("[VulkanDrmBackend] {}", kSlowUnderImpellerWarning);
+  }
 
   VkPhysicalDeviceMemoryProperties mem{};
   d().vkGetPhysicalDeviceMemoryProperties(physical_device_, &mem);

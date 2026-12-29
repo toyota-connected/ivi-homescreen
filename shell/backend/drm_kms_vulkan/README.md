@@ -166,6 +166,22 @@ through the root surface instead ...
 platform-view content is composited into the one image instead of reaching its
 own plane. The backend logs a warning when it takes that path.
 
+**On a Raspberry Pi, Impeller needs Mesa 26.3 or later.** For some blend modes
+Impeller reads the frame it is drawing, with a barrier inside the render pass
+before each such draw. The Pi's Vulkan driver (V3DV) used to write the whole
+multisampled frame to memory and read it back at each one
+([mesa!43939](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43939)).
+A Rive scene with 45 of them a frame ran at 2 fps on a Pi 5 with Mesa 26.2.2 and
+at 60 with 26.3.3. Scenes without such blends are not affected. The backend logs
+a warning on an older driver. There, use Skia
+(`--engine-arg=--enable-impeller=false`) or `drm-kms-egl`.
+
+With the newer driver, Flutter 3.50.4 can draw thin dark lines along the edges
+and diagonals of areas blended that way, because its shader also averages samples
+outside the triangle being drawn. Flutter 3.52 has the fix
+([flutter#196197](https://github.com/flutter/flutter/pull/196197)). It removed
+most of the lines on a Pi 5; a few short dashes remained.
+
 Declaring the extensions is not optional either way: Impeller's capability
 check reads the lists the embedder declares, so under Impeller the backend
 enables `VK_KHR_surface`, one window-system extension and `VK_KHR_swapchain`,
