@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -146,6 +147,159 @@ TEST(TextureSpan, ManyThreadsDrainBeforeShutdownReturns) {
   for (auto& t : threads) {
     t.join();
   }
+}
+
+TEST(TextureSpan, AnotherThreadWaitsForTheContext) {
+  FlutterDesktopTextureRegistrar reg{};
+  OpenSpan(&reg);
+
+  auto other = std::async(std::launch::async, [&] {
+    const bool entered = TextureSpanEnterMake(&reg, 5s);
+    if (entered) {
+      TextureSpanLeaveMake(&reg, true);
+      EXPECT_TRUE(TextureSpanIsMine(&reg));
+      CloseSpan(&reg);
+    }
+    return entered;
+  });
+  EXPECT_EQ(other.wait_for(100ms), std::future_status::timeout);
+  EXPECT_TRUE(TextureSpanIsMine(&reg));
+
+  CloseSpan(&reg);
+  ASSERT_EQ(other.wait_for(2s), std::future_status::ready);
+  EXPECT_TRUE(other.get());
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 1s));
+}
+
+TEST(TextureSpan, AWaitForTheContextIsBounded) {
+  FlutterDesktopTextureRegistrar reg{};
+  OpenSpan(&reg);
+
+  auto other = std::async(std::launch::async, [&] {
+    bool timed_out = false;
+    const bool entered = TextureSpanEnterMake(&reg, 100ms, &timed_out);
+    EXPECT_TRUE(timed_out);
+    // A plugin that ignores the failure clears all the same.  That must not
+    // give this thread's context away.
+    if (TextureSpanEnterClear(&reg)) {
+      TextureSpanLeaveClear(&reg);
+    }
+    return entered;
+  });
+  ASSERT_EQ(other.wait_for(2s), std::future_status::ready);
+  EXPECT_FALSE(other.get());
+  EXPECT_TRUE(TextureSpanIsMine(&reg));
+
+  CloseSpan(&reg);
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 1s));
+}
+
+TEST(TextureSpan, AFailedMakeLetsTheNextThreadIn) {
+  FlutterDesktopTextureRegistrar reg{};
+  ASSERT_TRUE(TextureSpanEnterMake(&reg));
+  TextureSpanLeaveMake(&reg, false);
+  EXPECT_FALSE(TextureSpanIsMine(&reg));
+
+  auto other = std::async(std::launch::async, [&] {
+    const bool entered = TextureSpanEnterMake(&reg, 100ms);
+    if (entered) {
+      TextureSpanLeaveMake(&reg, false);
+    }
+    return entered;
+  });
+  EXPECT_TRUE(other.get());
+}
+
+TEST(TextureSpan, MakingItCurrentTwiceIsOneSpan) {
+  FlutterDesktopTextureRegistrar reg{};
+  OpenSpan(&reg);
+  OpenSpan(&reg);
+  CloseSpan(&reg);
+  EXPECT_FALSE(TextureSpanIsMine(&reg));
+
+  const auto start = Clock::now();
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 2s));
+  EXPECT_LT(Clock::now() - start, 100ms);
+}
+
+TEST(TextureSpan, ShutdownEndsAWaitForTheContext) {
+  FlutterDesktopTextureRegistrar reg{};
+  OpenSpan(&reg);
+  auto waiter = std::async(std::launch::async, [&] {
+    bool timed_out = false;
+    const bool entered = TextureSpanEnterMake(&reg, 10s, &timed_out);
+    EXPECT_FALSE(timed_out);
+    return entered;
+  });
+  EXPECT_EQ(waiter.wait_for(100ms), std::future_status::timeout);
+
+  auto shutdown = std::async(std::launch::async,
+                             [&] { return BeginTextureShutdown(&reg, 5s); });
+  ASSERT_EQ(waiter.wait_for(2s), std::future_status::ready);
+  EXPECT_FALSE(waiter.get());
+
+  CloseSpan(&reg);
+  ASSERT_EQ(shutdown.wait_for(2s), std::future_status::ready);
+  EXPECT_TRUE(shutdown.get());
+}
+
+TEST(TextureSpan, ThreadsTakeTurns) {
+  FlutterDesktopTextureRegistrar reg{};
+  std::atomic<bool> stop{false};
+  std::atomic<int> laps{0};
+  // Draws without a pause: takes the context again as soon as it is free.
+  std::thread busy([&] {
+    while (!stop) {
+      OpenSpan(&reg);
+      std::this_thread::sleep_for(1ms);
+      ++laps;
+      CloseSpan(&reg);
+    }
+  });
+  while (laps == 0) {
+    std::this_thread::yield();
+  }
+  for (int frame = 0; frame < 20; ++frame) {
+    const int before = laps;
+    OpenSpan(&reg);
+    // The span that was open, and at most one taken before this thread queued.
+    EXPECT_LE(laps - before, 2);
+    CloseSpan(&reg);
+  }
+  stop = true;
+  busy.join();
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 1s));
+}
+
+TEST(TextureSpan, OneThreadAtATime) {
+  FlutterDesktopTextureRegistrar reg{};
+  std::atomic<int> inside{0};
+  std::atomic<int> overlaps{0};
+  std::atomic<int> refused{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 6; ++i) {
+    threads.emplace_back([&] {
+      for (int frame = 0; frame < 300; ++frame) {
+        if (!TextureSpanEnterMake(&reg, 10s)) {
+          ++refused;
+          continue;
+        }
+        if (inside.fetch_add(1) != 0) {
+          ++overlaps;
+        }
+        TextureSpanLeaveMake(&reg, true);
+        std::this_thread::sleep_for(20us);
+        inside.fetch_sub(1);
+        CloseSpan(&reg);
+      }
+    });
+  }
+  for (auto& t : threads) {
+    t.join();
+  }
+  EXPECT_EQ(overlaps, 0);
+  EXPECT_EQ(refused, 0);
+  EXPECT_TRUE(BeginTextureShutdown(&reg, 1s));
 }
 
 TEST(TextureSpan, ShutdownWaitsForWorkInProgress) {

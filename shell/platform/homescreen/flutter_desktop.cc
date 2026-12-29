@@ -709,18 +709,22 @@ void FlutterDesktopTextureRegistrarUnregisterExternalTexture(
     // unless we compile this branch out.
     if (removed->pixel_buffer_callback && removed->name != 0) {
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_DRM_KMS_EGL
-      Backend* backend = nullptr;
-      if (texture_registrar->engine &&
+      const bool has_backend =
+          texture_registrar->engine &&
           texture_registrar->engine->view_controller &&
-          texture_registrar->engine->view_controller->view) {
-        backend =
-            texture_registrar->engine->view_controller->view->GetBackend();
-      }
-      if (backend && backend->TextureMakeCurrent()) {
+          texture_registrar->engine->view_controller->view &&
+          texture_registrar->engine->view_controller->view->GetBackend();
+      // A caller that has the context current keeps it.
+      const bool mine = TextureSpanIsMine(texture_registrar);
+      if (has_backend && FlutterDesktopTextureMakeCurrent(texture_registrar)) {
         GLuint name = removed->name;
         glDeleteTextures(1, &name);
-        backend->TextureClearCurrent();
-      } else {
+        if (!mine) {
+          FlutterDesktopTextureClearCurrent(texture_registrar);
+        }
+      } else if (!texture_registrar->shutting_down.load(
+                     std::memory_order_acquire)) {
+        // At shutdown the texture goes with its context.
         ihs::log::warn(
             "UnregisterExternalTexture: backend texture context unavailable; "
             "GL texture {} leaked",
@@ -770,7 +774,15 @@ bool FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
 
 bool FlutterDesktopTextureMakeCurrent(
     FlutterDesktopTextureRegistrarRef texture_registrar) {
-  if (!TextureSpanEnterMake(texture_registrar)) {
+  bool timed_out = false;
+  if (!TextureSpanEnterMake(texture_registrar, kTextureContextWait,
+                            &timed_out)) {
+    if (timed_out) {
+      ihs::log::warn(
+          "TextureMakeCurrent: another thread has held the texture context for "
+          "{} ms",
+          kTextureContextWait.count());
+    }
     return false;
   }
   const auto backend =

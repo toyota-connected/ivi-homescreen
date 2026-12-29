@@ -7,8 +7,10 @@
 #include <GLES2/gl2.h>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include <flutter_texture_registrar.h>
@@ -82,11 +84,19 @@ struct FlutterDesktopTextureRegistrar {
   // and closes it with FlutterDesktopTextureClearCurrent.  |in_calls| counts
   // make/clear calls still inside the backend.  Teardown waits for both to
   // reach zero so no plugin thread holds a context current when the
-  // backend destroys EGL.  Only texture_span.cc touches these.
+  // backend destroys EGL.  The backend has one texture context, which can be
+  // current on one thread at a time: |context_owner| is the thread that has
+  // it, or is making it current, and |context_current| says which of the two.
+  // |context_waiters| are the threads waiting for it, first come first served:
+  // a thread drawing without a pause would otherwise keep others out.
+  // Only texture_span.cc touches these.
   std::mutex span_mutex;
   std::condition_variable span_cv;
   int open_spans{0};
   int in_calls{0};
+  std::thread::id context_owner;
+  bool context_current{false};
+  std::deque<std::thread::id> context_waiters;
 };
 
 // Resolve a registered external texture for the Flutter engine's

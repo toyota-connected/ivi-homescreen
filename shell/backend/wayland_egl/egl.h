@@ -173,6 +173,12 @@ class Egl {
   void ReleaseContexts();
 
  private:
+  // Makes |context| current on this thread, if it is not already.  Logs and
+  // returns false if EGL refuses, as it does when another thread has it.
+  bool BindContext(EGLSurface surface,
+                   EGLContext context,
+                   const char* what) const;
+
   EGLConfig m_config{};
   EGLContext m_texture_context{};
 

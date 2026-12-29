@@ -82,6 +82,12 @@ on).
   plumbing. DRM/KMS and software backends own a `profiling::MotionToPhoton`
   instance on `Backend`; Wayland owns its instance on `Display`. All are gated by
   `IVI_M2P_PROFILE`.
+- **The texture context.** `FlutterDesktopTextureMakeCurrent` gives a plugin the
+  one GL context that all plugins share. EGL lets one thread at a time have it,
+  so the shell hands it out in turn: a call waits until the thread before it has
+  called `FlutterDesktopTextureClearCurrent`, and returns false after a second
+  without it. A plugin that draws often is better off with a context of its own,
+  made with `ihs_pv_egl_context`.
 - **`backend_registry.h` / `.cc` — the registry.** `BackendDescriptor` is one
   compiled-in backend's runtime identity: a string `key`, a `make_display`
   callable, a `make_backend` callable (which expects the `IDisplay` its own
