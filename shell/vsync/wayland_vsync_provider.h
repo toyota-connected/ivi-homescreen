@@ -41,6 +41,7 @@ class MotionToPhoton;  // fed by OnPresented when IVI_M2P_PROFILE is set
 }  // namespace profiling
 
 struct wl_registry;
+struct wl_callback;
 struct wl_surface;
 
 class Engine;
@@ -86,6 +87,12 @@ class WpFeedbackHandler final
   // read on the event thread: the compositor's reply does not order the two
   // for the memory model, so it is atomic.
   std::atomic<uint64_t> take_ns_{0};
+  // The commit's frame callback, null once it fired, and when it did (0 = not
+  // yet). A report that never follows is given up (CheckLostReports): lost_.
+  // All guarded by the provider's feedback_mu_.
+  wl_callback* frame_callback_{nullptr};
+  uint64_t answered_ns_{0};
+  bool lost_{false};
 
  private:
   WaylandVsyncProvider* owner_;
@@ -305,6 +312,14 @@ class WaylandVsyncProvider : public IVsyncProvider {
 
   /// Test seam: the number of commits waiting to be shown, as RequestFeedback
   /// and RetireFeedback keep it, without a compositor.
+  // A commit as RequestFeedback records it, without a compositor, and its frame
+  // callback firing.
+  WpFeedbackHandler* AddCommitForTest();
+  void AnswerCommitForTest(WpFeedbackHandler* fb) { NoteAnswered(fb); }
+  [[nodiscard]] size_t InFlightForTest() const {
+    return in_flight_.load(std::memory_order_acquire);
+  }
+
   void SetInFlightForTest(size_t n) {
     in_flight_.store(n, std::memory_order_release);
     feedback_pending_.store(n != 0, std::memory_order_release);
@@ -385,6 +400,21 @@ class WaylandVsyncProvider : public IVsyncProvider {
 
   std::mutex feedback_mu_;
   std::vector<std::unique_ptr<WpFeedbackHandler>> feedback_in_flight_;
+  // Sets in_flight_ and feedback_pending_ from the vector, without the lost
+  // ones. Under feedback_mu_.
+  void CountInFlight();
+
+  // A compositor can answer a commit's frame callback and never report its
+  // presentation. The baton held for that report would then never go out, and
+  // the app would stand still. So a report still missing kLostReportNs after
+  // the callback is given up, and the baton handed back. A window that is not
+  // shown gets no callback either, and stays idle.
+  static constexpr uint64_t kLostReportNs = 250'000'000;
+  std::atomic<bool> lost_check_armed_{false};
+  static void OnFrameCallback(void* data, wl_callback* callback, uint32_t time);
+  void NoteAnswered(WpFeedbackHandler* fb);
+  void ArmLostCheck(uint64_t delay_ns);
+  void CheckLostReports();
   // Added views' feedback (RequestViewFeedback), under feedback_mu_.
   std::vector<std::unique_ptr<ViewFeedbackHandler>> view_feedback_in_flight_;
   friend class ViewFeedbackHandler;

@@ -65,6 +65,12 @@ when a frame is actually presented or dropped. `PostOnVsync` posts
 `FlutterEngineOnVsync` onto the platform runner — Flutter rejects it from any
 other thread.
 
+A Wayland compositor can answer a commit's frame callback and still never report
+its presentation; Mutter does this for some commits made as a window opens. The
+baton held for that report would never go out, so `WaylandVsyncProvider` gives
+the report up 250 ms after the callback and returns the baton as for a discard.
+A window that is not shown gets no callback, and stays idle.
+
 ### Module responsibilities
 
 - **`IVsyncProvider`** ([ivsync_provider.{h,cc}](ivsync_provider.h)) — the
