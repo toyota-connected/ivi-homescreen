@@ -1948,10 +1948,7 @@ void DrmCompositor::OnFlipEvent(const unsigned int sequence,
     displaced_pending_.store(true, std::memory_order_release);
     AfterSceneUnlock();
     // A present holding the scene through its repaint window takes them.
-    {
-      const std::lock_guard<std::mutex> lk(flip_wake_mu_);
-    }
-    flip_wake_cv_.notify_all();
+    WakeFlipWaiters();
   }
   if (!off_screen.empty()) {
     const std::scoped_lock lock(deferred_releases_mu_);
@@ -2049,9 +2046,6 @@ void DrmCompositor::OnFlipComplete() {
   // Called from DrmBackend::UnifiedPageFlipHandler on the platform
   // task runner thread when planes are active. Baton return is the
   // unified handler's job; we just record the flip.
-  flip_fenced_.store(false, std::memory_order_release);
-  flip_pending_.store(false, std::memory_order_release);
-
   // Advance the BS-slot release pipeline. The slots that *were*
   // scanning out are now displaced and free; the slots from the most
   // recent commit (front of in_flight_slots_) become the new scanning
@@ -2069,6 +2063,12 @@ void DrmCompositor::OnFlipComplete() {
       in_flight_slots_.pop_front();
     }
   }
+
+  // After the slots: a present waiting for this picks one at once, and would
+  // find none free.
+  flip_fenced_.store(false, std::memory_order_release);
+  flip_pending_.store(false, std::memory_order_release);
+  WakeFlipWaiters();
 
   // The backend's flip stats and stall detector track the primary output.
   if (drives_vsync_) {
@@ -2255,9 +2255,25 @@ bool DrmCompositor::WaitForPendingFlip() const {
           "100ms; proceeding (PAGE_FLIP_EVENT likely lost)");
       return true;
     }
-    std::this_thread::sleep_for(200us);
+    // Woken by the flip.  The slice bounds the wait where the flag is cleared
+    // without a wake: a commit that failed on another thread disarms it.
+    std::unique_lock<std::mutex> lock(flip_wake_mu_);
+    flip_wake_cv_.wait_until(
+        lock, std::min(deadline, std::chrono::steady_clock::now() + 5ms),
+        [this] {
+          return !flip_pending_.load(std::memory_order_acquire) ||
+                 paused_.load(std::memory_order_acquire);
+        });
   }
   return true;
+}
+
+void DrmCompositor::WakeFlipWaiters() const {
+  // Taken so that a waiter is either before its check or asleep.
+  {
+    const std::lock_guard<std::mutex> lock(flip_wake_mu_);
+  }
+  flip_wake_cv_.notify_all();
 }
 
 drm::sync::SyncFence DrmCompositor::CreateRenderFence() const {
@@ -2332,6 +2348,26 @@ bool DrmCompositor::SceneFencePending() const {
   return ::poll(&pfd, 1, 0) == 0;
 }
 
+bool DrmCompositor::PlainFrame::Matches(const PlainFrame& now) const {
+  return valid && now.valid && offset.x == now.offset.x &&
+         offset.y == now.offset.y && size.width == now.size.width &&
+         size.height == now.size.height && width == now.width &&
+         height == now.height && format == now.format &&
+         modifier == now.modifier;
+}
+
+DrmCompositor::PlainFrame DrmCompositor::PlainFrameOf(
+    const FlutterLayer& layer,
+    const GbmBackingStore& store) {
+  return {true,
+          layer.offset,
+          layer.size,
+          store.width,
+          store.height,
+          store.format,
+          gbm_bo_get_modifier(store.active().bo)};
+}
+
 bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
                                   const size_t layer_count) {
   // Nothing in flight: a commit now is as good, and carries the frame a thread
@@ -2343,11 +2379,7 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
   }
   if (layer_count != 1 || layers[0] == nullptr ||
       layers[0]->type != kFlutterLayerContentTypeBackingStore ||
-      layers[0]->backing_store == nullptr ||
-      layers[0]->offset.x != plain_.offset.x ||
-      layers[0]->offset.y != plain_.offset.y ||
-      layers[0]->size.width != plain_.size.width ||
-      layers[0]->size.height != plain_.size.height) {
+      layers[0]->backing_store == nullptr) {
     return false;
   }
   if (!plane_mode_set_ || !scene_owns_crtc_ || scene_rebound_ || scene_stale_) {
@@ -2356,9 +2388,7 @@ bool DrmCompositor::TryQueueFrame(const FlutterLayer** layers,
   auto* baton = static_cast<StoreBaton*>(layers[0]->backing_store->user_data);
   GbmBackingStore* store = baton != nullptr ? baton->store : nullptr;
   if (store == nullptr || !EnsureDrmFbId(*store) ||
-      store->width != plain_.width || store->height != plain_.height ||
-      store->format != plain_.format ||
-      gbm_bo_get_modifier(store->active().bo) != plain_.modifier) {
+      !plain_.Matches(PlainFrameOf(*layers[0], *store))) {
     return false;
   }
   bool grow = false;
@@ -3522,6 +3552,7 @@ void DrmCompositor::CursorFlipSink::OnFlipEvent(
     const unsigned int /*tv_sec*/,
     const unsigned int /*tv_usec*/) {
   owner_.flip_pending_.store(false, std::memory_order_release);
+  owner_.WakeFlipWaiters();
   // A baton Flutter asked for during the flip waited for it.
   if (owner_.drives_vsync_) {
     (void)owner_.backend_->vsync_.DeliverParkedBaton();
@@ -5047,7 +5078,7 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   if (queued) {
     return true;
   }
-  plain_ = {};
+  const PlainFrame was_plain = std::exchange(plain_, {});
   const bool profile = ProfileEnabled();
   const uint64_t t0 = profile ? NsNow() : 0;
 
@@ -5444,8 +5475,11 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
     frame_batons.push_back(&scene_bg_baton_);
   }
 
-  // One backing store alone keeps one layer, for the frame queue to go on with.
-  const bool lone = queue_on_ && layer_count == 1 && frame_layers.size() == 1 &&
+  // One backing store alone keeps one layer, whichever store it is.  A layer of
+  // its own for each would be new to the scene whenever Flutter presents
+  // another one, and have the planes searched and tested again.  The frame
+  // queue goes on with it too.
+  const bool lone = layer_count == 1 && frame_layers.size() == 1 &&
                     frame_layers[0].store != nullptr;
   if (lone) {
     if (!lone_baton_.scene_source &&
@@ -5872,15 +5906,33 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
         bs_reused, bs_new, bs_pruned, pv_reused, pv_new, pv_pruned);
   }
 
+  // GL has changed the planes since the scene's last commit: send all it knows
+  // of them, from the test on, or that is of a state they are not in.
+  if (scene_stale_) {
+    scene_->set_force_full_property_writes(true);
+  }
+
   // TEST_ONLY probe: if any layer would land in the composition
   // bucket, route the frame through PresentViaGlFallback. The GL
   // composite path is materially faster than drm-cxx's CompositeCanvas
   // over uncached GBM read-back for backing-store layers, and PVs
   // already short-circuited above.
-  auto test = [this] {
+  //
+  // Not for a frame just like the one before, but for its buffer: the kernel
+  // took that one, and checks this one as it is committed.  The test costs as
+  // much as the commit itself.
+  const bool known =
+      lone && bs_new == 0 && bs_pruned == 0 && pv_pruned == 0 &&
+      plane_mode_set_ && scene_owns_crtc_ && !scene_rebound_ && !scene_stale_ &&
+      !scene_test_rejected_ &&
+      was_plain.Matches(PlainFrameOf(*layers[0], *frame_layers[0].store));
+  drm::expected<drm::scene::CommitReport, std::error_code> test =
+      drm::scene::CommitReport{};
+  if (!known) {
     const EglCurrentGuard keep_context;
-    return scene_->test();
-  }();
+    test = scene_->test();
+    scene_tests_.fetch_add(1, std::memory_order_acq_rel);
+  }
   if (!test) {
     if (test.error() == std::errc::permission_denied) {
       if (!paused_.load(std::memory_order_acquire)) {
@@ -5992,9 +6044,6 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // cheap on repeat.
   scene_->set_output_metadata(output_hdr);
 
-  if (scene_stale_) {
-    scene_->set_force_full_property_writes(true);
-  }
   // Arm before the ioctl. This is the path #649 was reported on: the scene's
   // NONBLOCK commit can complete on the flip reader before this thread gets
   // back, and a latch raised afterwards parks the next baton forever.
@@ -6012,7 +6061,14 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   // Staged before the ioctl for the same reason as the latch: an early
   // event reads atomic_serial_ to name what it showed.
   ScopedPresentation pres(*this, blocking_modeset);
-  auto report = [this, commit_flags] {
+  auto report = [this, commit_flags]()
+      -> drm::expected<drm::scene::CommitReport, std::error_code> {
+#if defined(UNIT_TEST)
+    if (refuse_scene_commit_for_test_.exchange(false)) {
+      return drm::unexpected<std::error_code>(
+          std::make_error_code(std::errc::invalid_argument));
+    }
+#endif
     const EglCurrentGuard keep_context;
     return scene_->commit(commit_flags, static_cast<IFlipSink*>(this));
   }();
@@ -6042,6 +6098,17 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
       ihs::log::warn(
           "[DrmCompositor] LayerScene::commit EBUSY x{}; latching GL fallback",
           scene_ebusy_streak_);
+    } else if (known) {
+      // It was not tested, so this says no more than a failed test would: only
+      // this frame goes through GL, and the next is tested.
+      ihs::log::warn(
+          "[DrmCompositor] LayerScene::commit: {}; routing this frame through "
+          "GL",
+          report.error().message());
+      arm.Abort();
+      pres.Abort();
+      slots.Abort();
+      return PresentViaGlFallback(layers, layer_count);
     }
     ihs::log::warn(
         "[DrmCompositor] LayerScene::commit failed ({}); latching GL "
@@ -6077,15 +6144,8 @@ bool DrmCompositor::PresentLayersViaScene(const FlutterLayer** layers,
   }
   pres.Commit();
   scene_commit_seq_ = report->commit_seq;
-  if (lone) {
-    const GbmBackingStore& shown = *frame_layers[0].store;
-    plain_ = {true,
-              layers[0]->offset,
-              layers[0]->size,
-              shown.width,
-              shown.height,
-              shown.format,
-              gbm_bo_get_modifier(shown.active().bo)};
+  if (lone && report->layers_assigned == 1) {
+    plain_ = PlainFrameOf(*layers[0], *frame_layers[0].store);
   }
   // The scene queues what it hands back after its ioctl returns. A flip that
   // completed before then found nothing to send (see OnFlipEvent), and none
@@ -7109,6 +7169,7 @@ void DrmCompositor::ApplyPendingOutputMode() {
 void DrmCompositor::DetachFromCard() {
   SetUnplugged(true);
   flip_pending_.store(false, std::memory_order_release);
+  WakeFlipWaiters();
   WaitForQueue();
   DrainDeferredScanoutReleases();
   ReleaseAllSlots();
@@ -7157,6 +7218,7 @@ void DrmCompositor::DetachFromCard() {
 
 void DrmCompositor::SetPaused(const bool paused) {
   paused_.store(paused, std::memory_order_release);
+  WakeFlipWaiters();
   // Mirror the pause edge into the scene so its layer sources can
   // drop fd-bound state before the kernel revokes master. Idempotent
   // and infallible per the LayerBufferSource::on_session_paused

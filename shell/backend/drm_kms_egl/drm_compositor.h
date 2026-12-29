@@ -413,7 +413,9 @@ class DrmCompositor : public IFlipSink {
   // report that it actually recovered something. Anything else clearing this
   // latch is the #649 bug -- only the flip event may, or this.
   bool ClearStalledFlip() {
-    return flip_pending_.exchange(false, std::memory_order_acq_rel);
+    const bool was = flip_pending_.exchange(false, std::memory_order_acq_rel);
+    WakeFlipWaiters();
+    return was;
   }
 
  private:
@@ -530,6 +532,8 @@ class DrmCompositor : public IFlipSink {
                              bool external = false) const;
 
   bool WaitForPendingFlip() const;
+  // Wake whoever waits for the flip, after flip_pending_ or paused_ changed.
+  void WakeFlipWaiters() const;
   // A fence for all GL work queued so far.  Empty if the driver has none to
   // give.
   [[nodiscard]] drm::sync::SyncFence CreateRenderFence() const;
@@ -935,8 +939,8 @@ class DrmCompositor : public IFlipSink {
   std::atomic<bool> displaced_pending_{false};
   // Wakes a present holding the scene through its repaint window when a flip
   // sets displaced_pending_ (WaitForRepaintWindow).
-  std::mutex flip_wake_mu_;
-  std::condition_variable flip_wake_cv_;
+  mutable std::mutex flip_wake_mu_;
+  mutable std::condition_variable flip_wake_cv_;
   // With scene_mu_ held: when no commit is in flight, release what the last
   // commit's flip took off screen (LayerScene::release_displaced) and send
   // those releases. False when there was nothing to do.
@@ -1212,7 +1216,13 @@ class DrmCompositor : public IFlipSink {
     uint32_t height{0};
     uint32_t format{0};
     uint64_t modifier{0};
+    // Whether @p now is shown as this frame was: the same place, from a buffer
+    // of the same kind.
+    [[nodiscard]] bool Matches(const PlainFrame& now) const;
   };
+  // What @p store at @p layer looks like to a plane.
+  static PlainFrame PlainFrameOf(const FlutterLayer& layer,
+                                 const GbmBackingStore& store);
   [[nodiscard]] bool TryQueueFrame(const FlutterLayer** layers,
                                    size_t layer_count);
   void QueueLoop();
@@ -1252,6 +1262,7 @@ class DrmCompositor : public IFlipSink {
   // The last queued frame was refused: the next one is presented in full.
   std::atomic<bool> queue_refused_{false};
   std::atomic<uint64_t> frames_queued_{0};
+  std::atomic<uint64_t> scene_tests_{0};
 
   // Raster thread only.  When Flutter began to draw the frame it is drawing, 0
   // between frames and on an output that does not pace it, and whether the
@@ -1273,6 +1284,7 @@ class DrmCompositor : public IFlipSink {
   uint64_t last_draw_ns_{0};
 #if defined(UNIT_TEST)
   std::atomic<bool> refuse_queued_for_test_{false};
+  std::atomic<bool> refuse_scene_commit_for_test_{false};
 #endif
   std::thread queue_thread_;
   // How long the window held the last present (0 = not held). Raster thread
@@ -1463,6 +1475,12 @@ class DrmCompositor : public IFlipSink {
   [[nodiscard]] uint64_t FramedDirectFramesForTest() const {
     return framed_direct_frames_;
   }
+  /// Frames whose planes were tested before the commit.
+  [[nodiscard]] uint64_t SceneTestsForTest() const {
+    return scene_tests_.load(std::memory_order_acquire);
+  }
+  /// Has the display refuse the next frame the scene commits.
+  void RefuseNextSceneCommitForTest() { refuse_scene_commit_for_test_ = true; }
   /// Frames the queue thread committed.
   [[nodiscard]] uint64_t FramesQueuedForTest() const {
     return frames_queued_.load(std::memory_order_acquire);

@@ -85,7 +85,9 @@ This document is the architecture + operations guide for the backend.
     the next frame is built while the GPU still draws this one. On other
     drivers, which have not been checked, without the extension, or with
     `--drm-explicit-sync no`, the raster thread waits in `glFinish`. A
-    platform view's displaced buffer is returned with the `OUT_FENCE_PTR` of the commit that displaced it (gated on
+    frame of one backing store that differs from the last only in its buffer
+    is committed without a `TEST_ONLY` commit first; if the kernel refuses
+    it, that frame goes through GL and the next is tested. A platform view's displaced buffer is returned with the `OUT_FENCE_PTR` of the commit that displaced it (gated on
     `explicit_sync`, and only where the CRTC advertises the property).
     Implicit sync via dma-buf reservations still covers producers that
     hand back no acquire fence, and the GL-composite path releases on
@@ -928,6 +930,14 @@ Pool size auto-scales: BSes get 3 slots only when `any_plane_supports_reflect_y_
 Those three are all the full-screen buffers an app without platform views needs, plus the frame queue's fourth. The two composition buffers are made when a frame first has to be composited into them (at startup in framed mode where no overlay plane takes Flutter's buffers), and the context is current without the GBM window surface until a frame goes through the GL fallback, where the driver has `EGL_KHR_surfaceless_context`. On a Raspberry Pi 4 at 1280x1440 that is 21 MB of display memory instead of 42, or 28 instead of 49 with the queue in use.
 
 Validated end-to-end on `nvidia-drm` Jetson Orin L4T R36.4.7: clean 60 Hz lock at 1440p with the full direct-scanout speedup, no visible flicker. Composite path remains the safe fallback via `IVI_DRM_NO_DIRECT_SCANOUT=1` if a new driver release ever exhibits a regression.
+
+### CPU clock
+
+The `ondemand` governor, the default on Raspberry Pi OS, picks the clock by how busy the CPU is, and a video alone does not keep it busy. On a Raspberry Pi 4 it stays at 720 to 800 MHz while one 1080p H.264 video plays under an animated UI, which then runs at 47 to 50 fps; at the top clock, 1500 MHz, the same app holds 60. Where video has to be smooth, select the `performance` governor, at the cost of power and heat:
+
+```sh
+echo performance | sudo tee /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+```
 
 ### Framed mode
 
