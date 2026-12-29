@@ -253,6 +253,13 @@ class IVsyncProvider {
     return source_pending_.load(std::memory_order_acquire);
   }
 
+  /// With SetPaceToVblank: whether a request held for a vblank is answered on
+  /// it although a present is still in flight then.  That present missed the
+  /// vblank, and waiting for its flip starts no frame in the whole refresh.
+  /// Only for a source that can take a frame while the one before waits to be
+  /// shown.  Default false: the flip answers.
+  [[nodiscard]] virtual bool StartsOverLatePresent() const { return false; }
+
   /// Display refresh period in nanoseconds (for frame_target_time). Default
   /// reads period_ns_; subclasses may override with their own source.
   [[nodiscard]] virtual uint32_t PeriodNs() const {
@@ -334,6 +341,10 @@ class IVsyncProvider {
   // presentation or discard must leave the baton for the next vblank (and
   // arms that delivery if one is parked).
   bool DeferToPace();
+  // True when StartsOverLatePresent had the vblank at @p vblank_ns answered
+  // before the presentation on it was reported: a baton parked since waits for
+  // the next vblank.
+  bool AnsweredOverPresent(uint64_t vblank_ns);
   std::atomic<bool> pace_{false};
   std::atomic<bool> publish_frame_clock_{false};
   std::atomic<bool> pace_flips_{false};
@@ -343,6 +354,8 @@ class IVsyncProvider {
   std::atomic<uint64_t> last_vblank_ns_{0};
   std::atomic<uint64_t> next_allowed_ns_{0};
   std::atomic<uint64_t> deferred_due_ns_{0};
+  // The vblank last answered over a present in flight, 0 for none.
+  std::atomic<uint64_t> over_present_ns_{0};
   // The vblank SkipNextVblank holds requests until, 0 for none.
   std::atomic<uint64_t> skip_until_ns_{0};
   // Deferred waits run on the runner's io_context and may fire after this

@@ -3002,6 +3002,31 @@ TEST_F(DrmBackendVkmsSceneExplicit, AFrameIsCommittedWithAFence) {
   EXPECT_FALSE(backend_->FlipPendingForTest());
 }
 
+// Frames ready before the one ahead of them is shown stay a refresh behind for
+// as long as they come; quick ones leave a vblank out now and then to catch up.
+TEST_F(DrmBackendVkmsSceneExplicit, QuickFramesThatStayBehindCatchUp) {
+  ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+  if (!compositor_->HasNativeFenceForTest()) {
+    GTEST_SKIP() << "no EGL_ANDROID_native_fence_sync here";
+  }
+  for (int i = 0; i < 60; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+  }
+  compositor_->WaitForLastFlip();
+  EXPECT_GE(compositor_->CaughtUpForTest(), 1U);
+  EXPECT_LE(compositor_->CaughtUpForTest(), 2U);
+  EXPECT_FALSE(compositor_->FencedFlipPending());
+}
+
+// Nor does a display kept up with leave any out.
+TEST_F(DrmBackendVkmsSceneExplicit, FramesInStepLeaveNoVblankOut) {
+  for (int i = 0; i < 60; ++i) {
+    ASSERT_TRUE(PresentStore(compositor_, content_w_, content_h_)) << i;
+    compositor_->WaitForLastFlip();
+  }
+  EXPECT_EQ(compositor_->CaughtUpForTest(), 0U);
+}
+
 // The repaint window has to leave room for the GPU's part of a fenced frame
 // too, which is not over when the frame is committed.
 TEST_F(DrmBackendVkmsSceneExplicit, AFencedFrameWithAViewIsTimed) {

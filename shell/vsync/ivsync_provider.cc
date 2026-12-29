@@ -177,7 +177,11 @@ void IVsyncProvider::OnDeferredDue(const uint64_t due_ns) {
     return;
   }
   if (IsSourcePending()) {
-    return;  // a present went out meanwhile: its flip returns the baton
+    if (!StartsOverLatePresent()) {
+      return;  // a present went out meanwhile: its flip returns the baton
+    }
+    // Its flip may still be about to arrive for this very vblank.
+    over_present_ns_.store(due_ns, std::memory_order_release);
   }
   DeliverBaton(due_ns, /*on_vblank=*/true);  // the vblank is this frame's start
 }
@@ -271,12 +275,25 @@ void IVsyncProvider::DeliverVsync(const uint64_t frame_start_ns) {
     last_vblank_ns_.store(frame_start_ns, std::memory_order_release);
     // A baton already went out on this refresh: the presentation of an older
     // frame must not start a second one. It waits for the next vblank.
-    if (DeferToPace() || HeldBySkip()) {
+    if (AnsweredOverPresent(frame_start_ns) || DeferToPace() || HeldBySkip()) {
       return;
     }
     deferred_due_ns_.store(0, std::memory_order_release);  // the flip delivers
   }
   DeliverBaton(frame_start_ns, /*on_vblank=*/true);
+}
+
+bool IVsyncProvider::AnsweredOverPresent(const uint64_t vblank_ns) {
+  const uint64_t over = over_present_ns_.exchange(0, std::memory_order_acq_rel);
+  if (over == 0 || vblank_ns >= over + PeriodNs() / 2) {
+    return false;  // shown on a later vblank: that one starts a frame
+  }
+  // Pairs with SubmitBaton's fence, as in DeferToPace.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (HasParkedBaton()) {
+    ScheduleDeferred(next_allowed_ns_.load(std::memory_order_acquire));
+  }
+  return true;
 }
 
 bool IVsyncProvider::DeferToPace() {
@@ -467,6 +484,7 @@ void IVsyncProvider::Stop() {
   deferred_due_ns_.store(0, std::memory_order_release);
   next_allowed_ns_.store(0, std::memory_order_release);
   last_vblank_ns_.store(0, std::memory_order_release);
+  over_present_ns_.store(0, std::memory_order_release);
   {
     // Waits still armed fire into nothing; SetEngine() binds them again.
     const std::lock_guard<std::mutex> lock(pace_timer_->mu);

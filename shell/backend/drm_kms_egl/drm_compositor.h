@@ -53,6 +53,7 @@
 #include <drm-cxx/sync/fence.hpp>
 
 #include "backend/common/flip_arm.h"
+#include "backend/common/late_frame_catch_up.h"
 #include "backend/drm_kms_egl/drm_output_context.h"
 #include "backend/drm_kms_egl/flip_sink.h"
 #include "backend/drm_plane_formats.h"
@@ -302,6 +303,12 @@ class DrmCompositor : public IFlipSink {
   // Whether the GPU is still drawing the scene frame committed last, so that
   // its flip has yet to become due.  Any thread.
   [[nodiscard]] bool SceneFencePending() const;
+  // Whether the flip in flight is of a scene frame committed with a fence,
+  // signaled or not.  Any thread.
+  [[nodiscard]] bool FencedFlipPending() const {
+    return flip_pending_.load(std::memory_order_acquire) &&
+           flip_fenced_.load(std::memory_order_acquire);
+  }
   // How much longer the flip of the scene frame committed last may take: all of
   // @p timeout while the GPU draws it, what is left of it since the GPU was
   // done, and none for a frame with no fence.
@@ -1143,6 +1150,20 @@ class DrmCompositor : public IFlipSink {
   // (SceneFencePending).
   mutable std::mutex scene_fence_mu_;
   drm::sync::SyncFence scene_fence_;
+  // Set before such a frame is committed, and cleared as its flip completes.
+  std::atomic<bool> flip_fenced_{false};
+  // Raster thread only.  When Flutter began to draw the frame being presented,
+  // when it was done, and whether the flip ahead was still in flight then; and
+  // the same of the last frame committed, for when its fence is retired.
+  struct DrawTime {
+    uint64_t start_ns{0};
+    uint64_t end_ns{0};
+    bool behind{false};
+  };
+  DrawTime presenting_;
+  DrawTime committed_;
+  LateFrameCatchUp catch_up_;
+  std::atomic<uint64_t> caught_up_{0};
   // Scene frames committed with a fence.  For tests.
   uint64_t scene_frames_fenced_{0};
 
@@ -1197,9 +1218,10 @@ class DrmCompositor : public IFlipSink {
   std::atomic<uint64_t> frames_queued_{0};
 
   // Raster thread only.  When Flutter began to draw the frame it is drawing, 0
-  // between frames, and whether the frame before took longer to draw than a
-  // refresh lasts.  The wait for a flip or the queue does not count: with the
-  // GPU as the limit an early start adds delay and no frames.
+  // between frames and on an output that does not pace it, and whether the
+  // frame before took longer to draw than a refresh lasts.  The wait for a flip
+  // or the queue does not count: with the GPU as the limit an early start adds
+  // delay and no frames.
   uint64_t draw_start_ns_{0};
   bool last_draw_slow_{false};
   std::atomic<uint64_t> early_starts_{0};
@@ -1385,6 +1407,9 @@ class DrmCompositor : public IFlipSink {
     return scene_frames_fenced_;
   }
   /// Frames Flutter was told to start before their vblank.
+  [[nodiscard]] uint64_t CaughtUpForTest() const {
+    return caught_up_.load(std::memory_order_acquire);
+  }
   [[nodiscard]] uint64_t EarlyStartsForTest() const {
     return early_starts_.load(std::memory_order_acquire);
   }

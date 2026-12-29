@@ -892,6 +892,7 @@ class DrmBackend : public Backend, public IFlipSink {
 
    protected:
     [[nodiscard]] bool IsSourcePending() const override;
+    [[nodiscard]] bool StartsOverLatePresent() const override;
     [[nodiscard]] uint32_t PeriodNs() const override;
 
    private:
