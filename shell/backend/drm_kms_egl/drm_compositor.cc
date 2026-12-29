@@ -1247,13 +1247,14 @@ bool DrmCompositor::InitCompositionBuffers() {
   // must match what the primary accepts — use the resolved format, not a
   // hardcoded constant. (XRGB on most drivers, XBGR on e.g. tilcdc.)
   const uint32_t format = out_.resolved().primary_format;
-  for (auto& comp_buf : comp_bufs_) {
-    if (!CreateGbmStore(comp_buf, out_.width(), out_.height(), format) ||
-        !EnsureDrmFbId(comp_buf)) {
-      return false;
-    }
+  // The scene and direct-overlay paths scan Flutter's own buffers out. They
+  // may never need these two, so the first frame that does makes them.
+  if (!framed_ && (scene_ || direct_overlay_mode_)) {
+    return true;
   }
-  comp_bufs_valid_ = true;
+  if (!EnsureCompositionBuffers()) {
+    return false;
+  }
 
   if (framed_) {
     // Mode-sized opaque BG pinned to the primary plane for the session.
@@ -1886,27 +1887,26 @@ void DrmCompositor::DestroyGbmStore(GbmBackingStore& store) const {
     glDeleteRenderbuffers(1, &store.depth_stencil_rb);
     store.depth_stencil_rb = 0;
   }
-  // Per-slot resources.
   for (auto& slot : store.pool) {
-    if (slot.color_tex != 0) {
-      glDeleteTextures(1, &slot.color_tex);
-      slot.color_tex = 0;
-    }
-    if (slot.egl_image != EGL_NO_IMAGE_KHR && eglDestroyImageKHR_) {
-      eglDestroyImageKHR_(backend_->egl_display(), slot.egl_image);
-      slot.egl_image = EGL_NO_IMAGE_KHR;
-    }
-    if (slot.drm_fb_id != 0) {
-      drmModeRmFB(card_fd(), slot.drm_fb_id);
-      slot.drm_fb_id = 0;
-    }
-    if (slot.bo) {
-      gbm_bo_destroy(slot.bo);
-      slot.bo = nullptr;
-    }
-    slot.state = GbmBackingStore::Slot::State::Free;
+    DestroyStoreSlot(slot);
   }
   store.active_idx = 0;
+}
+
+void DrmCompositor::DestroyStoreSlot(GbmBackingStore::Slot& slot) const {
+  if (slot.color_tex != 0) {
+    glDeleteTextures(1, &slot.color_tex);
+  }
+  if (slot.egl_image != EGL_NO_IMAGE_KHR && eglDestroyImageKHR_) {
+    eglDestroyImageKHR_(backend_->egl_display(), slot.egl_image);
+  }
+  if (slot.drm_fb_id != 0) {
+    drmModeRmFB(card_fd(), slot.drm_fb_id);
+  }
+  if (slot.bo) {
+    gbm_bo_destroy(slot.bo);
+  }
+  slot = {};
 }
 
 // ─── Page-flip synchronization ───────────────────────────────────────────
@@ -2410,6 +2410,37 @@ bool DrmCompositor::GrowForQueue(GbmBackingStore& store) {
   return true;
 }
 
+void DrmCompositor::ShrinkAfterQueue() {
+  // While the queue is being judged it may be back within a second.
+  if (!queue_auto_ || queue_on_ || !governor_.off()) {
+    return;
+  }
+  const auto shrink = [this](GbmBackingStore* store) {
+    if (store == nullptr || store->pool_size <= kFlutterBsPoolSize) {
+      return;
+    }
+    GbmBackingStore::Slot slot;
+    {
+      const std::lock_guard<std::mutex> lock(slot_pipeline_mu_);
+      const size_t last = store->pool_size - 1;
+      // Free: neither drawn into, on its way to the screen nor on it.
+      if (last == store->active_idx ||
+          store->pool[last].state != GbmBackingStore::Slot::State::Free) {
+        return;  // a later present finds it so
+      }
+      slot = std::exchange(store->pool[last], {});
+      store->pool_size = last;
+    }
+    DestroyStoreSlot(slot);
+  };
+  for (const auto& [baton, store] : stores_) {
+    shrink(store.get());
+  }
+  for (const auto& store : store_pool_) {
+    shrink(store.get());
+  }
+}
+
 void DrmCompositor::GovernQueue(const FlutterLayer** layers,
                                 const size_t layer_count) {
   // Flutter keeps the pace of the output that drives it, no other.
@@ -2849,6 +2880,9 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
     scene_stale_ = true;
   }
 
+  if (!backend_->UseWindowSurface()) {
+    return false;
+  }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -3126,7 +3160,7 @@ bool DrmCompositor::EnsureOwnComposite() {
     // properties are the same CRTC's as before.
     own_composite_ready_ = false;
     own_composite_failed_ = true;  // until the buffers are back
-    if (!CreateOwnCompositeBuffers()) {
+    if (!EnsureCompositionBuffers()) {
       return false;
     }
     own_composite_failed_ = false;
@@ -3172,7 +3206,7 @@ bool DrmCompositor::EnsureOwnComposite() {
   }
   ReservePlanesOnCard({own_primary_id_});
 
-  if (!CreateOwnCompositeBuffers()) {
+  if (!EnsureCompositionBuffers()) {
     return false;
   }
 
@@ -3191,9 +3225,8 @@ bool DrmCompositor::EnsureOwnComposite() {
   return true;
 }
 
-// The plane path may have built them already, scanout-capable. Otherwise
-// build them here, for scanout whatever the plane path decided.
-bool DrmCompositor::CreateOwnCompositeBuffers() {
+// For scanout whatever the plane path decided.
+bool DrmCompositor::EnsureCompositionBuffers() {
   if (comp_bufs_valid_) {
     return true;
   }
@@ -3203,9 +3236,11 @@ bool DrmCompositor::CreateOwnCompositeBuffers() {
                         /*pool_size=*/1, /*force_scanout=*/true) ||
         !EnsureDrmFbId(comp_buf)) {
       ihs::log::error(
-          "[DrmCompositor] crtc={}: no {}x{} scanout buffer; frames are "
-          "dropped",
+          "[DrmCompositor] crtc={}: no {}x{} scanout buffer to composite into",
           out_.crtc_id(), out_.width(), out_.height());
+      for (auto& made : comp_bufs_) {
+        DestroyGbmStore(made);
+      }
       return false;
     }
   }
@@ -4171,6 +4206,7 @@ bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
   GovernQueue(layers, layer_count);
   // Before the scene lock, which the queue thread takes to commit.
   WaitForQueue();
+  ShrinkAfterQueue();
   // Before the scene lock, which OnModeChanged takes itself. Left latched
   // while paused: the flip wait it does would not complete, and the resume's
   // modeset carries whichever mode is current by then.
@@ -4298,6 +4334,11 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   // Baton return is handled inside PageFlipHandler (vsync-locked) and
   // the first-frame path below, so no baton work is needed here.
   if (!WaitForPendingFlip()) {
+    return PresentViaGlFallback(layers, layer_count);
+  }
+  // Made at bring-up, unless there was a scene then.
+  if (!EnsureCompositionBuffers()) {
+    fallback_latched_ = true;
     return PresentViaGlFallback(layers, layer_count);
   }
   WaitForRepaintWindow(LatchesPlatformViews(layers, layer_count));

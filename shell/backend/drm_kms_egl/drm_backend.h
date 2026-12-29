@@ -369,7 +369,12 @@ class DrmBackend : public Backend, public IFlipSink {
   // objects are gone from the fd's view, so no commit naming them succeeds.
   [[nodiscard]] bool LeaseRevoked();
 
+  // Without the window surface until UseWindowSurface() asked for it, where
+  // the plane compositor is expected to need none.
   bool MakeCurrent() const;
+  // Makes the window surface current before anything draws to framebuffer 0,
+  // from then on for good. Raster thread, context current.
+  [[nodiscard]] bool UseWindowSurface();
   bool ClearCurrent() const;
   bool MakeResourceCurrent() const;
   bool Present();
@@ -844,6 +849,8 @@ class DrmBackend : public Backend, public IFlipSink {
   EGLContext egl_resource_context_ = EGL_NO_CONTEXT;
   EGLContext egl_texture_context_ = EGL_NO_CONTEXT;
   EGLSurface egl_surface_ = EGL_NO_SURFACE;
+  // Nothing has drawn to egl_surface_, nor is expected to.
+  bool window_unused_ = false;
 
   // Release a queued depth-2 frame that will never reach the CRTC (teardown,
   // or a VT switch-out whose flip completion never arrives).
