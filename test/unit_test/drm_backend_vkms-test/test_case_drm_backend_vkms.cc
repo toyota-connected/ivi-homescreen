@@ -2940,11 +2940,12 @@ TEST_F(DrmBackendVkmsScene, TheHudIsOnAFrameThePlanesCouldTake) {
 #endif
 
 // Presents one full-screen backing store, and over it, if given, the platform
-// view @p id.
+// view @p id.  Drawing takes @p draw.
 bool PresentStore(DrmCompositor* compositor,
                   const uint32_t w,
                   const uint32_t h,
-                  const FlutterPlatformViewIdentifier id = 0) {
+                  const FlutterPlatformViewIdentifier id = 0,
+                  const std::chrono::milliseconds draw = {}) {
   FlutterBackingStoreConfig cfg{};
   cfg.struct_size = sizeof(FlutterBackingStoreConfig);
   cfg.size = FlutterSize{static_cast<double>(w), static_cast<double>(h)};
@@ -2966,6 +2967,7 @@ bool PresentStore(DrmCompositor* compositor,
   view.type = kFlutterLayerContentTypePlatformView;
   view.platform_view = &pv;
   view.size = FlutterSize{64.0, 64.0};
+  std::this_thread::sleep_for(draw);
   const FlutterLayer* layers[] = {&store, &view};
   const bool ok = compositor->PresentLayers(layers, id != 0 ? 2 : 1);
   compositor->CollectBackingStore(&bs);
@@ -3057,6 +3059,46 @@ TEST_F(DrmBackendVkmsFrameQueue, AFrameAheadOfItsFlipIsQueued) {
   EXPECT_FALSE(compositor_->SceneFencePending());
   EXPECT_EQ(compositor_->SlotGateMissesForTest(), 0U)
       << "Flutter was given a buffer still queued or on screen";
+}
+
+// Whether the request held for the next vblank is answered as the frame after
+// one that took @p draw begins.
+class DrmBackendVkmsEarlyStart : public DrmBackendVkmsFrameQueue {
+ protected:
+  bool AnsweredAfterADrawOf(const std::chrono::milliseconds draw,
+                            const FlutterPlatformViewIdentifier id = 0) {
+    FLUTTER_API_SYMBOL(FlutterEngine) no_engine = nullptr;
+    TaskRunner runner("early-start-test", no_engine);
+    ivi::IVsyncProvider& vsync = backend_->VsyncForTest();
+    vsync.SetEngine(nullptr, &runner);
+    EXPECT_TRUE(PresentStore(compositor_, content_w_, content_h_, id, draw));
+    compositor_->WaitForLastFlip();
+    // The first goes out at once, the second is held for the vblank.
+    vsync.SubmitBaton(nullptr, 0x6161);
+    vsync.SubmitBaton(nullptr, 0x6262);
+    const uint64_t before = compositor_->EarlyStartsForTest();
+    EXPECT_TRUE(PresentStore(compositor_, content_w_, content_h_));
+    compositor_->WaitForLastFlip();
+    vsync.SetEngine(nullptr, nullptr);
+    return compositor_->EarlyStartsForTest() > before;
+  }
+};
+
+TEST_F(DrmBackendVkmsEarlyStart, AfterAFrameSlowToDraw) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  EXPECT_TRUE(AnsweredAfterADrawOf(std::chrono::milliseconds(40)));
+}
+
+// A display that is kept up with keeps its pace.
+TEST_F(DrmBackendVkmsEarlyStart, NotAfterAQuickOne) {
+  Start();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  EXPECT_FALSE(AnsweredAfterADrawOf(std::chrono::milliseconds(0)));
 }
 
 // With nothing in flight a frame goes straight out.

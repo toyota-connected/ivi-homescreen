@@ -1195,6 +1195,24 @@ class DrmCompositor : public IFlipSink {
   // The last queued frame was refused: the next one is presented in full.
   std::atomic<bool> queue_refused_{false};
   std::atomic<uint64_t> frames_queued_{0};
+
+  // Raster thread only.  When Flutter began to draw the frame it is drawing, 0
+  // between frames, and whether the frame before took longer to draw than a
+  // refresh lasts.  The wait for a flip or the queue does not count: with the
+  // GPU as the limit an early start adds delay and no frames.
+  uint64_t draw_start_ns_{0};
+  bool last_draw_slow_{false};
+  std::atomic<uint64_t> early_starts_{0};
+  // Raster thread only.  Frames in a row that were queued although they took
+  // less than half a refresh to draw, and how many of them to see before a
+  // vblank is skipped: doubled each time, in case they queue for a reason a
+  // skip does not cure, and reset by a frame slow to draw.
+  void DrainQueueWhenQuick(bool queued);
+  static constexpr uint32_t kQuickQueuedMin = 15;
+  static constexpr uint32_t kQuickQueuedMax = 960;
+  uint32_t quick_queued_{0};
+  uint32_t quick_queued_limit_{kQuickQueuedMin};
+  uint64_t last_draw_ns_{0};
 #if defined(UNIT_TEST)
   std::atomic<bool> refuse_queued_for_test_{false};
 #endif
@@ -1365,6 +1383,10 @@ class DrmCompositor : public IFlipSink {
   /// Scene frames the display waited for the GPU on, rather than this thread.
   [[nodiscard]] uint64_t SceneFramesFencedForTest() const {
     return scene_frames_fenced_;
+  }
+  /// Frames Flutter was told to start before their vblank.
+  [[nodiscard]] uint64_t EarlyStartsForTest() const {
+    return early_starts_.load(std::memory_order_acquire);
   }
   /// Frames the queue thread committed.
   [[nodiscard]] uint64_t FramesQueuedForTest() const {
