@@ -531,7 +531,7 @@ a live run. The negotiated set is logged decoded (e.g. `AMD(GFX10_RBPLUS
 64K_R_X dcc=1 retile)`) — but note this lists what the plane *can* scan out, not
 what is used: the backing stores are allocated **LINEAR** by default (a tiled,
 non-DCC modifier only for a 90/270 rotation, which amdgpu requires; see
-"Rotation" above). So DCC is advertised but not yet consumed — making it real is
+"Rotation" above; and a block layout on NVIDIA, see below). So DCC is advertised but not yet consumed — making it real is
 a follow-on once the negotiated modifier drives allocation in the unrotated path.
 
 | Platform | Render → display | Result |
@@ -544,6 +544,7 @@ a follow-on once the negotiated modifier drives allocation in the unrotated path
 | NanoPC-T6 (rk3588) | Mali-G610 (blob, Vulkan 1.3) → `rockchip-drm` (vop2) | **Refuses** — vop2 planes want AFBC (on their Cluster/overlay planes); the Mali-blob Vulkan exports only `LINEAR`, so no common modifier |
 | BeaglePlay (AM625) | PowerVR AXE-1-16M (Mesa `pvr`, Vulkan 1.2) → `tidss` display | **Works** — via linear contiguous scanout (see below), since Mesa `pvr` has no `VK_EXT_image_drm_format_modifier`; validated at 1600×900 with the Khronos validation layer clean. Needs access to `/dev/dma_heap/linux,cma` (see "Board setup") |
 | i.MX 8M Plus | Vivante GC7000UL (VeriSilicon blob, Vulkan 1.3) → `imx-drm` | **Works** — via the contiguous scanout path, as linear images without modifiers and with CPU-fence sync, both chosen for the VeriSilicon driver (see below); validated at 3840×2160 with video |
+| Jetson Orin | NVIDIA 540.4.0 → `nvidia-drm` | **Works** — scans out an NVIDIA block layout, since LINEAR comes out unreadable there (see below); validated at 2560×1440 with Impeller |
 
 ### Driver versions that matter
 
@@ -624,6 +625,13 @@ depends on the **display** side:
     so KMS flips onto a frame still being drawn and changing regions (video)
     flicker. The backend takes the CPU-fence path there;
     `--drm-explicit-sync=yes` still forces `IN_FENCE_FD`.
+- **NVIDIA's proprietary driver (works, with one quirk).** It accepts a LINEAR
+  scanout image but renders it in its own blocks, which the display reads as
+  lines: the picture is unreadable at a normal frame rate, with nothing in the
+  log. There the backing stores use the block layouts the plane takes. Any
+  layout but LINEAR may stay compressed until the image is released to
+  `VK_QUEUE_FAMILY_FOREIGN_EXT`, so every such frame is, on any driver. The
+  choice is keyed on `driverID`, so Mesa's NVK keeps LINEAR.
 
 **The `cma=` boot setting is not what fixes this.** CMA *size* governs how much
 contiguous memory is available to allocate from; it has no effect on where V3D

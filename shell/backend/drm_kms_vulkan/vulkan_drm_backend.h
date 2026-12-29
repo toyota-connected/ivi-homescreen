@@ -898,6 +898,9 @@ class VulkanDrmBackend final : public Backend {
   // those callbacks reach it through here.
   static std::atomic<VulkanDrmBackend*> s_active_;
 
+  void ReleaseToDisplay(const CompositorState& c,
+                        VkCommandBuffer cmd,
+                        VkImage image) const;
   // Record + submit the scanout hand-off barrier for @p image. On the
   // explicit-sync path returns an owned sync_file fd (>=0) the caller wraps as
   // the ready slot's acquire fence (KMS waits via IN_FENCE_FD); on the
