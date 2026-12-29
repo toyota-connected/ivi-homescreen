@@ -300,26 +300,27 @@ void Egl::ReleaseContexts() {
   m_dpy = EGL_NO_DISPLAY;
 }
 
-bool Egl::MakeCurrent() const {
-  IHS_TRACE("+MakeCurrent(), thread_id=0x{:x}", pthread_self());
-  if (eglGetCurrentContext() != m_context) {
-    eglMakeCurrent(m_dpy, m_egl_surface, m_egl_surface, m_context);
-    IHS_TRACE("EGL Context={}", eglGetCurrentContext());
-    assert(m_context == eglGetCurrentContext());
+bool Egl::BindContext(EGLSurface surface,
+                      EGLContext context,
+                      const char* what) const {
+  IHS_TRACE("{}, thread_id=0x{:x}", what, pthread_self());
+  if (eglGetCurrentContext() == context) {
+    return true;
   }
-  IHS_TRACE("-MakeCurrent()");
+  if (eglMakeCurrent(m_dpy, surface, surface, context) != EGL_TRUE) {
+    // EGL_BAD_ACCESS: the context is current on another thread.
+    ihs::log::error("{}: eglMakeCurrent failed: 0x{:x}", what, eglGetError());
+    return false;
+  }
   return true;
 }
 
+bool Egl::MakeCurrent() const {
+  return BindContext(m_egl_surface, m_context, "MakeCurrent");
+}
+
 bool Egl::ClearCurrent() const {
-  IHS_TRACE("+ClearCurrent(), thread_id=0x{:x}", pthread_self());
-  if (eglGetCurrentContext() != EGL_NO_CONTEXT) {
-    eglMakeCurrent(m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    IHS_TRACE("EGL Context={}, thread_id=0x{:x}", eglGetCurrentContext(),
-              pthread_self());
-  }
-  IHS_TRACE("-ClearCurrent()");
-  return true;
+  return BindContext(EGL_NO_SURFACE, EGL_NO_CONTEXT, "ClearCurrent");
 }
 
 bool Egl::SwapBuffers() const {
@@ -330,27 +331,11 @@ bool Egl::SwapBuffers() const {
 }
 
 bool Egl::MakeResourceCurrent() const {
-  IHS_TRACE("+MakeResourceCurrent(), thread_id=0x{:x}", pthread_self());
-  if (eglGetCurrentContext() != m_context) {
-    eglMakeCurrent(m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, m_resource_context);
-    IHS_TRACE("EGL Context={}, thread_id=0x{:x}", eglGetCurrentContext(),
-              pthread_self());
-    assert(m_resource_context == eglGetCurrentContext());
-  }
-  IHS_TRACE("-MakeResourceCurrent()");
-  return true;
+  return BindContext(EGL_NO_SURFACE, m_resource_context, "MakeResourceCurrent");
 }
 
 bool Egl::MakeTextureCurrent() const {
-  IHS_TRACE("+MakeTextureCurrent(), thread_id=0x{:x}", pthread_self());
-  if (eglGetCurrentContext() != m_texture_context) {
-    eglMakeCurrent(m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, m_texture_context);
-    IHS_TRACE("EGL Context={}, thread_id=0x{:x}", eglGetCurrentContext(),
-              pthread_self());
-    assert(m_texture_context == eglGetCurrentContext());
-  }
-  IHS_TRACE("-MakeTextureCurrent()");
-  return true;
+  return BindContext(EGL_NO_SURFACE, m_texture_context, "MakeTextureCurrent");
 }
 
 bool Egl::HasEGLExtension(const char* extensions, const char* name) {
