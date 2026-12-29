@@ -172,11 +172,12 @@ bool WaylandVsyncProvider::TryBindGlobal(wl_registry* registry,
   }
   if (const char* env = std::getenv("IVI_WL_VSYNC_GRID_DEPTH")) {
     const unsigned long depth = std::strtoul(env, nullptr, 10);
-    if (depth < 1 || depth > kGridInFlight) {
+    if (depth < 1 || depth > kGridInFlightMax) {
       ihs::log::warn("[WaylandVsync] IVI_WL_VSYNC_GRID_DEPTH={} ignored (1-{})",
-                     env, kGridInFlight);
+                     env, kGridInFlightMax);
     } else {
       SetGridDepth(depth);
+      grid_depth_by_env_ = true;
     }
   }
   ihs::log::debug("[WaylandVsync] bound wp_presentation v{}", bind_ver);
@@ -229,7 +230,7 @@ void WaylandVsyncProvider::SetHandOutPhase(const int64_t phase_ns) {
 }
 
 void WaylandVsyncProvider::SetGridDepth(const size_t depth) {
-  grid_depth_.store(std::clamp<size_t>(depth, 1, kGridInFlight),
+  grid_depth_.store(std::clamp<size_t>(depth, 1, kGridInFlightMax),
                     std::memory_order_release);
 }
 

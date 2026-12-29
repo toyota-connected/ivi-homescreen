@@ -17,10 +17,13 @@
 #include "wayland_vulkan.h"
 #include "logging/logging.h"
 
+#include <unistd.h>
+
 #include <asio/post.hpp>
 #include <mutex>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
@@ -28,6 +31,7 @@
 #include <optional>
 #include <queue>
 #include <string_view>
+#include <utility>
 
 #include "config/common.h"
 #include "engine.h"
@@ -44,6 +48,7 @@
 #include <drm_fourcc.h>      // DRM_FORMAT_XRGB8888
 #include <wayland-client.h>  // wl_surface_attach/damage_buffer/commit
 
+#include "backend/common/sync_file_time.h"
 #include "backend/wayland_vulkan/dmabuf_feedback_start.h"
 #include "backend/wayland_vulkan/frame_wait.h"
 #include "backend/wayland_vulkan/swapchain_extent.h"
@@ -72,6 +77,13 @@ VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 // dependency on that other TU's global.
 static const auto& d() {
   return vk::detail::defaultDispatchLoaderDynamic;
+}
+
+static uint64_t MonotonicNs() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
+         static_cast<uint64_t>(ts.tv_nsec);
 }
 
 // The version the instance asks for. A device is used no further than that,
@@ -273,6 +285,10 @@ FlutterCompositor WaylandVulkanBackend::GetCompositorConfig() {
 WaylandVulkanBackend::~WaylandVulkanBackend() {
   if (vsync_ != nullptr) {
     vsync_->SetPresentationTracker(nullptr);
+    // The provider is the display's and outlives this backend.
+    if (pipeline_governor_.on()) {
+      vsync_->SetGridDepth(ivi::WaylandVsyncProvider::kGridInFlight);
+    }
   }
   // Session-aggregate profile summary (IVI_VK_PROFILE=1). Logged from
   // the dtor so it captures the whole run regardless of which present
@@ -347,10 +363,10 @@ WaylandVulkanBackend::~WaylandVulkanBackend() {
     // vsync feedback proxies rely on.
     {
       std::lock_guard<std::mutex> lock(frame_mu_);
-      if (frame_callback_ != nullptr) {
-        wl_callback_destroy(frame_callback_);
-        frame_callback_ = nullptr;
+      for (auto* callback : frame_callbacks_) {
+        wl_callback_destroy(callback);
       }
+      frame_callbacks_.clear();
     }
     DestroyScratchImage();
 #if BUILD_COMPOSITOR
@@ -396,6 +412,14 @@ WaylandVulkanBackend::~WaylandVulkanBackend() {
       d().vkDestroySemaphore(device_, s, nullptr);
     }
     frame_acquire_waits_.clear();
+    if (drawn_fd_ >= 0) {
+      close(drawn_fd_);
+      drawn_fd_ = -1;
+    }
+    if (drawn_sem_ != VK_NULL_HANDLE) {
+      d().vkDestroySemaphore(device_, drawn_sem_, nullptr);
+      drawn_sem_ = VK_NULL_HANDLE;
+    }
     if (release_sem_ != VK_NULL_HANDLE) {
       d().vkDestroySemaphore(device_, release_sem_, nullptr);
       release_sem_ = VK_NULL_HANDLE;
@@ -1017,6 +1041,11 @@ bool WaylandVulkanBackend::EnsureSwapChain() {
 bool WaylandVulkanBackend::InitializeSwapChain() {
   if (resize_pending_) {
     resize_pending_ = false;
+    // Drain first: the last frame may still be drawing into one of the images.
+    {
+      std::lock_guard<std::mutex> queue_lock(queue_mutex_);
+      CHECK_VK_RESULT(d().vkQueueWaitIdle(queue_));
+    }
     d().vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     // Nothing may use the destroyed handle or its images: if the rebuild below
     // fails, the next frame must see no swapchain rather than a dead one
@@ -1024,10 +1053,6 @@ bool WaylandVulkanBackend::InitializeSwapChain() {
     swapchain_ = VK_NULL_HANDLE;
     swapchain_images_.clear();
 
-    {
-      std::lock_guard<std::mutex> queue_lock(queue_mutex_);
-      CHECK_VK_RESULT(d().vkQueueWaitIdle(queue_));
-    }
     // Queue is idle: drop the old swapchain image views before they are
     // recreated for the new image set below, and the layer compositor's
     // framebuffers built from them (else it would reuse a framebuffer that
@@ -1454,6 +1479,7 @@ FlutterVulkanImage WaylandVulkanBackend::GetNextImageCallback(
   CHECK_VK_RESULT(d().vkWaitForFences(b->device_, 1, &b->image_ready_fence_,
                                       true, UINT64_MAX));
   CHECK_VK_RESULT(d().vkResetFences(b->device_, 1, &b->image_ready_fence_));
+  b->draw_start_ns_ = MonotonicNs();
 
   return {
       .struct_size = sizeof(FlutterVulkanImage),
@@ -1491,11 +1517,17 @@ bool WaylandVulkanBackend::PresentCallback(
   submit_info.commandBufferCount = 1;
   submit_info.pCommandBuffers =
       &b->present_transition_buffers_[b->last_image_index_];
-  submit_info.signalSemaphoreCount = 1;
-  submit_info.pSignalSemaphores = &transition_semaphore;
+  // Signaled once the engine's work, submitted before this, is done too.
+  VkSemaphore drawn = b->CatchUp();
+  const std::array signals = {transition_semaphore, drawn};
+  submit_info.signalSemaphoreCount = drawn != VK_NULL_HANDLE ? 2 : 1;
+  submit_info.pSignalSemaphores = signals.data();
   {
     std::lock_guard<std::mutex> queue_lock(b->queue_mutex_);
-    d().vkQueueSubmit(b->queue_, 1, &submit_info, nullptr);
+    if (d().vkQueueSubmit(b->queue_, 1, &submit_info, nullptr) == VK_SUCCESS &&
+        drawn != VK_NULL_HANDLE) {
+      b->NoteSubmitted();
+    }
   }
 
   // Wait on the signaled semaphore in vkQueuePresentKHR
@@ -1510,6 +1542,7 @@ bool WaylandVulkanBackend::PresentCallback(
   // Wayland WSI does wl_surface.commit inside that call, and the
   // feedback object binds to the most recent surface request prior to
   // the commit.
+  b->GovernPipeline();
   b->RequestPresentationFeedback();
   // Likewise the pacing callback the next frame waits on.
   b->ArmFrameCallback(b->wl_surface_.load(std::memory_order_acquire));
@@ -1896,14 +1929,11 @@ void WaylandVulkanBackend::OnFrameDone(void* data,
   auto* self = static_cast<WaylandVulkanBackend*>(data);
   {
     std::lock_guard<std::mutex> lock(self->frame_mu_);
-    // Only the current in-flight callback advances pacing; a stale one (a prior
-    // frame whose callback fired after this frame's present timed out waiting)
-    // is still retired, just without touching state.
-    if (self->frame_callback_ == cb) {
-      self->frame_callback_ = nullptr;
-      self->frame_ready_ = true;
-    }
-    // Any callback, stale or not, shows the compositor is still sending them.
+    // One that DisarmFrameCallback dropped is not in the list, but still shows
+    // that the compositor is sending them.
+    auto& pending = self->frame_callbacks_;
+    pending.erase(std::remove(pending.begin(), pending.end(), cb),
+                  pending.end());
     self->last_frame_done_ = std::chrono::steady_clock::now();
   }
   wl_callback_destroy(cb);
@@ -1911,39 +1941,141 @@ void WaylandVulkanBackend::OnFrameDone(void* data,
 }
 
 void WaylandVulkanBackend::ArmFrameCallback(wl_surface* surface) {
-  // Request it before the commit it is paired with. A prior callback still in
-  // flight (that frame's wait timed out) is left to fire and self-retire in
-  // OnFrameDone; only the newest one advances pacing.
+  // Request it before the commit it is paired with.
   static const wl_callback_listener kFrameListener = {
       &WaylandVulkanBackend::OnFrameDone};
   std::lock_guard<std::mutex> lock(frame_mu_);
-  frame_callback_ = wl_surface_frame(surface);
-  wl_callback_add_listener(frame_callback_, &kFrameListener, this);
-  frame_ready_ = false;
+  wl_callback* callback = wl_surface_frame(surface);
+  wl_callback_add_listener(callback, &kFrameListener, this);
+  frame_callbacks_.push_back(callback);
 }
 
 void WaylandVulkanBackend::DisarmFrameCallback() {
   std::lock_guard<std::mutex> lock(frame_mu_);
-  frame_callback_ = nullptr;
-  frame_ready_ = true;
+  if (!frame_callbacks_.empty()) {
+    frame_callbacks_.pop_back();
+  }
 }
 
 bool WaylandVulkanBackend::WaitFrameReady() {
+  const size_t images = swapchain_images_.size();
+  const uint32_t refresh_ns = vsync_ != nullptr ? vsync_->RefreshPeriodNs() : 0;
+  const size_t ahead =
+      early_frames_ && vsync_ != nullptr ? vsync_->GridDepth() - 1 : 0;
   std::unique_lock<std::mutex> lock(frame_mu_);
-  return frame_cv_.wait_for(lock, std::chrono::milliseconds(100),
-                            [this] { return frame_ready_; });
+  return frame_cv_.wait_for(lock, wl_vulkan::kFrameWaitCap, [&] {
+    return wl_vulkan::MayStartFrame(frame_callbacks_.size(), ahead, images,
+                                    std::chrono::steady_clock::now(),
+                                    last_frame_done_, refresh_ns);
+  });
 }
 
 bool WaylandVulkanBackend::CompositorAnswering() {
   std::lock_guard<std::mutex> lock(frame_mu_);
   // No callback outstanding: nothing was committed, or the last commit was
   // answered. Otherwise a visible surface has had one within a refresh or so.
-  if (frame_callback_ == nullptr) {
+  if (frame_callbacks_.empty()) {
     return true;
   }
   return last_frame_done_.has_value() &&
          std::chrono::steady_clock::now() - *last_frame_done_ <
              std::chrono::seconds(1);
+}
+
+bool WaylandVulkanBackend::CanStartEarly() const {
+  if (shell_display_ == nullptr ||
+      d().vkGetPhysicalDeviceProperties2 == nullptr) {
+    return false;
+  }
+  VkPhysicalDeviceDriverProperties driver{};
+  driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+  VkPhysicalDeviceProperties2 properties{};
+  properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+  properties.pNext = &driver;
+  d().vkGetPhysicalDeviceProperties2(physical_device_, &properties);
+  // All of Mesa's say so here ("Mesa 25.0.7"), whatever their driverID. A
+  // driver that does not know the struct leaves it empty.
+  const bool mesa = std::string_view(driver.driverInfo).rfind("Mesa ", 0) == 0;
+  return wl_vulkan::WsiQueuesFrames(mesa, properties.properties.driverVersion,
+                                    shell_display_->HasFifo());
+}
+
+VkSemaphore WaylandVulkanBackend::CatchUp() {
+  const uint64_t start = std::exchange(submitted_start_ns_, 0);
+  if (const int fd = std::exchange(drawn_fd_, -1); fd >= 0) {
+    const uint64_t done = SyncFileSignaledNs(fd);
+    close(fd);
+    if (catch_up_.OnFrame(/*behind=*/true, done > start ? done - start : 0,
+                          vsync_->RefreshPeriodNs())) {
+      vsync_->SkipNextVblank();
+    }
+  }
+  // A deeper pipeline is behind on purpose.
+  if (vsync_ == nullptr || !early_frames_ || drawn_sem_failed_ ||
+      pipeline_governor_.on()) {
+    return VK_NULL_HANDLE;
+  }
+  if (vsync_->InFlight() == 0) {
+    (void)catch_up_.OnFrame(/*behind=*/false, 0, 0);
+    return VK_NULL_HANDLE;
+  }
+  if (drawn_sem_ == VK_NULL_HANDLE) {
+    const bool exportable = std::any_of(
+        enabled_device_extensions_.begin(), enabled_device_extensions_.end(),
+        [](const char* name) {
+          return strcmp(name, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0;
+        });
+    VkExportSemaphoreCreateInfo export_info{};
+    export_info.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
+    export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    VkSemaphoreCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    info.pNext = &export_info;
+    if (!exportable || d().vkCreateSemaphore(device_, &info, nullptr,
+                                             &drawn_sem_) != VK_SUCCESS) {
+      drawn_sem_ = VK_NULL_HANDLE;
+      drawn_sem_failed_ = true;
+    }
+  }
+  return drawn_sem_;
+}
+
+void WaylandVulkanBackend::NoteSubmitted() {
+  // SYNC_FD export unsignals the semaphore for the next frame.
+  VkSemaphoreGetFdInfoKHR info{};
+  info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+  info.semaphore = drawn_sem_;
+  info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+  if (d().vkGetSemaphoreFdKHR(device_, &info, &drawn_fd_) != VK_SUCCESS) {
+    drawn_fd_ = -1;
+    drawn_sem_failed_ = true;  // still signaled, so it cannot be used again
+    return;
+  }
+  submitted_start_ns_ = draw_start_ns_;
+}
+
+void WaylandVulkanBackend::GovernPipeline() {
+  // The commit goes out long before the GPU has drawn the frame, so a frame
+  // that takes over a refresh to draw holds its place in the pipeline for two
+  // or three. Two places can then leave the GPU idle part of the time.
+  if (vsync_ == nullptr || !early_frames_ ||
+      swapchain_images_.size() <= ivi::WaylandVsyncProvider::kGridInFlightMax ||
+      vsync_->GridDepthSetByEnv()) {
+    return;
+  }
+  const uint64_t now_ns = MonotonicNs();
+  const bool was = pipeline_governor_.on();
+  pipeline_governor_.SetPeriodNs(vsync_->RefreshPeriodNs());
+  const bool on = pipeline_governor_.OnPresent(now_ns, /*plain=*/true,
+                                               /*held=*/vsync_->InFlight() > 0);
+  if (on != was) {
+    vsync_->SetGridDepth(on ? ivi::WaylandVsyncProvider::kGridInFlightMax
+                            : ivi::WaylandVsyncProvider::kGridInFlight);
+    ihs::log::debug("[WaylandVulkanBackend] third frame in flight: {}",
+                    !on                           ? "off"
+                    : pipeline_governor_.trying() ? "on, to see if it helps"
+                                                  : "on");
+  }
 }
 
 bool WaylandVulkanBackend::EnsureScratchImage() {
@@ -2118,6 +2250,9 @@ void WaylandVulkanBackend::CreateSurface(size_t /* index */,
 
   findPhysicalDevice();
   createLogicalDevice();
+  early_frames_ = CanStartEarly();
+  ihs::log::debug("[WaylandVulkanBackend] frames start {} the frame callback",
+                  early_frames_ ? "before" : "after");
 
 #if BUILD_COMPOSITOR
   // Select the zero-copy dma-buf present path when the compositor advertises a
@@ -2901,6 +3036,7 @@ bool WaylandVulkanBackend::PresentLayersImpl(const FlutterLayer** layers,
   present_info.swapchainCount = 1;
   present_info.pSwapchains = &swapchain_;
   present_info.pImageIndices = &image_index;
+  GovernPipeline();
   // Mint wp_presentation_feedback before the commit baked into
   // vkQueuePresentKHR. See PresentCallback for rationale.
   const uint64_t feedback = RequestPresentationFeedback();
@@ -3798,7 +3934,8 @@ bool WaylandVulkanBackend::PresentLayersDmabuf(const FlutterLayer** layers,
     const auto deadline = wl_vulkan::FrameWaitDeadline(
         std::chrono::steady_clock::now(), slot_free, last_dmabuf_commit_,
         last_frame_done_, refresh_ns);
-    frame_cv_.wait_until(lock, deadline, [this] { return frame_ready_; });
+    frame_cv_.wait_until(lock, deadline,
+                         [this] { return frame_callbacks_.empty(); });
   }
   // Prefer a slot whose wl_buffer the compositor has released, so we don't
   // overwrite a buffer that is still being scanned out. Start at the

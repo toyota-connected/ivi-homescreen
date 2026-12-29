@@ -270,9 +270,19 @@ class WaylandVsyncProvider : public IVsyncProvider {
 
   /// Commits that may wait to be shown while grid pacing starts new frames:
   /// kGridInFlight unless IVI_WL_VSYNC_GRID_DEPTH says otherwise. Clamped to
-  /// 1..kGridInFlight.
+  /// 1..kGridInFlightMax.
   static constexpr size_t kGridInFlight = 2;
+  static constexpr size_t kGridInFlightMax = 3;
   void SetGridDepth(size_t depth);
+  [[nodiscard]] size_t GridDepth() const {
+    return grid_depth_.load(std::memory_order_acquire);
+  }
+  /// Whether IVI_WL_VSYNC_GRID_DEPTH chose the depth, so nothing else should.
+  [[nodiscard]] bool GridDepthSetByEnv() const { return grid_depth_by_env_; }
+  /// Commits waiting to be shown.
+  [[nodiscard]] size_t InFlight() const {
+    return in_flight_.load(std::memory_order_acquire);
+  }
 
   /// On the grid, how long after a refresh's vblank a request, with no frame
   /// started in that refresh, still starts at once (SetPaceStartWindow): 2 ms
@@ -346,6 +356,7 @@ class WaylandVsyncProvider : public IVsyncProvider {
   std::atomic<bool> grid_{false};
   void ApplyGrid(bool on);
   std::atomic<size_t> grid_depth_{kGridInFlight};
+  bool grid_depth_by_env_{false};  // set once, before the event thread runs
   std::atomic<uint64_t> start_window_ns_{kStartWindowNs};
   std::atomic<int64_t> hand_out_phase_ns_{0};
 

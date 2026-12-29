@@ -246,8 +246,18 @@ TEST_F(WaylandVsyncGrid, GridDepthIsClamped) {
   vsync_.SetInFlightForTest(1);
   EXPECT_FALSE(Request(kVblank + 1 * kMs)) << "0 means 1";
   vsync_.SetGridDepth(99);
+  vsync_.SetInFlightForTest(3);
+  EXPECT_FALSE(Request(kVblank + 2 * kPeriod + 1 * kMs)) << "99 means 3";
+}
+
+TEST_F(WaylandVsyncGrid, GridDepthThreeStartsOverTwoCommits) {
+  EXPECT_EQ(vsync_.GridDepth(), ivi::WaylandVsyncProvider::kGridInFlight);
+  Present(kVblank);
   vsync_.SetInFlightForTest(2);
-  EXPECT_FALSE(Request(kVblank + 2 * kPeriod + 1 * kMs)) << "99 means 2";
+  EXPECT_FALSE(Request(kVblank + 1 * kMs)) << "not unless asked for";
+  vsync_.SetGridDepth(ivi::WaylandVsyncProvider::kGridInFlightMax);
+  EXPECT_EQ(vsync_.GridDepth(), ivi::WaylandVsyncProvider::kGridInFlightMax);
+  EXPECT_TRUE(Request(kVblank + 2 * kPeriod + 1 * kMs));
 }
 
 TEST_F(WaylandVsyncGrid, ADiscardInARefreshWithAFrameWaits) {

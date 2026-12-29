@@ -50,6 +50,8 @@
 #include "vulkan/vulkan_wayland.h"
 
 #include "backend/backend.h"
+#include "backend/common/frame_queue_governor.h"
+#include "backend/common/late_frame_catch_up.h"
 #include "backend/wayland_vulkan/compositor_mode.h"
 #include "backend/wayland_vulkan/surface_size_latch.h"
 #include "config/common.h"
@@ -890,11 +892,11 @@ class WaylandVulkanBackend final : public Backend {
   // hands it the scratch image below.
   std::mutex frame_mu_;
   std::condition_variable frame_cv_;
-  bool frame_ready_{true};  // guarded by frame_mu_; true = may present
   // When any frame callback last fired; guarded by frame_mu_.
   std::optional<std::chrono::steady_clock::time_point> last_frame_done_;
-  wl_callback* frame_callback_{
-      nullptr};  // in-flight, retired on the event thread
+  // One per commit not yet answered, oldest first; guarded by frame_mu_.
+  // Retired on the event thread.
+  std::vector<wl_callback*> frame_callbacks_;
   // wl_surface.frame done handler (Display event thread).
   static void OnFrameDone(void* data, wl_callback* cb, uint32_t time);
   // Arms the pacing callback for the commit about to be made on |surface|.
@@ -903,12 +905,40 @@ class WaylandVulkanBackend final : public Backend {
   // not wait on it. The callback still fires with the next commit and retires
   // itself in OnFrameDone.
   void DisarmFrameCallback();
-  // Waits, bounded, for the last armed callback. True if it fired.
+  // Waits, bounded, until a swapchain frame may start; see
+  // wl_vulkan::MayStartFrame. False if the compositor did not answer.
   bool WaitFrameReady();
   // Whether the compositor still answers commits: no callback outstanding, or
   // one fired within the last second. False when it is not showing the
   // surface.
   bool CompositorAnswering();
+
+  // Whether frames may start over unanswered commits (WsiQueuesFrames). The
+  // third commit and the catch-up below need it too. Set with the device.
+  bool early_frames_{false};
+  [[nodiscard]] bool CanStartEarly() const;
+
+  // Whether a third commit may wait to be shown (GovernPipeline); rasterizer
+  // thread only.
+  FrameQueueGovernor pipeline_governor_{0};
+  // Called for each frame before its commit: tries a deeper pipeline where
+  // frames miss the refresh, and keeps it if they come faster.
+  void GovernPipeline();
+
+  // Root-surface path, rasterizer thread only: leaves a frame out when each
+  // one waits a refresh behind the one before it although it was drawn in time
+  // (LateFrameCatchUp). How long a frame took comes from a sync_file of its
+  // submit, looked at a frame later; without one nothing is left out.
+  LateFrameCatchUp catch_up_;
+  VkSemaphore drawn_sem_{VK_NULL_HANDLE};  // SYNC_FD exportable
+  bool drawn_sem_failed_{false};
+  int drawn_fd_{-1};
+  uint64_t draw_start_ns_{0};       // the frame being drawn
+  uint64_t submitted_start_ns_{0};  // the frame drawn_fd_ is for
+  // Judges the frame before. Returns the semaphore this frame's submit should
+  // signal for NoteSubmitted, or null if its time is of no interest.
+  VkSemaphore CatchUp();
+  void NoteSubmitted();
 
   // Rendered into instead of a swapchain image when the root-surface path
   // gets no frame callback; PresentCallback drops that frame. Made on first

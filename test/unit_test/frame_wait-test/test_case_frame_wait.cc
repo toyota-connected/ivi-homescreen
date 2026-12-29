@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-// The wait policy behind the dma-buf path's refresh pacing. What is worth
-// pinning is when the wait may end early (a free slot, a known refresh, a
+// The wait policies behind the refresh pacing. For the dma-buf path, what is
+// worth pinning is when the wait may end early (a free slot, a known refresh, a
 // prior commit, a recent callback -- all four) and that early never means two
 // commits inside one repaint, a wait past the cap, or an occluded surface
 // rendering at the refresh rate.
@@ -102,6 +102,59 @@ TEST(FrameWait, NeverPastTheCap) {
   // A refresh period long enough to push the spacing past the cap.
   EXPECT_EQ(FrameWaitDeadline(kNow, true, kNow, kRecent, 1'000'000'000),
             kNow + kFrameWaitCap);
+}
+
+// Early starts are for a WSI that hands its frames to the compositor to queue.
+// Any other may wait for a callback that a hidden window never gets.
+constexpr uint32_t Mesa(const uint32_t major, const uint32_t minor) {
+  return major << 22 | minor << 12;
+}
+
+TEST(WsiQueuesFrames, RecentMesaWithFifo) {
+  EXPECT_TRUE(wl_vulkan::WsiQueuesFrames(true, Mesa(25, 0), true));
+  EXPECT_TRUE(wl_vulkan::WsiQueuesFrames(true, Mesa(26, 3), true));
+}
+
+TEST(WsiQueuesFrames, NothingElse) {
+  EXPECT_FALSE(wl_vulkan::WsiQueuesFrames(true, Mesa(26, 3), false));
+  EXPECT_FALSE(wl_vulkan::WsiQueuesFrames(true, Mesa(24, 3), true));
+  EXPECT_FALSE(wl_vulkan::WsiQueuesFrames(false, Mesa(512, 0), true));
+}
+
+// When a swapchain frame may start. Only a few commits may be unanswered, and
+// only while callbacks arrive and an image is free: that is what keeps a
+// surface nobody shows from acquiring an image the compositor never releases.
+using wl_vulkan::MayStartFrame;
+
+TEST(MayStartFrame, EverythingAnsweredStarts) {
+  EXPECT_TRUE(MayStartFrame(0, 0, 2, kNow, std::nullopt, 0));
+}
+
+TEST(MayStartFrame, UnansweredStartsWhileCallbacksArrive) {
+  EXPECT_TRUE(MayStartFrame(1, 1, 3, kNow, kRecent, k60Hz));
+  EXPECT_TRUE(MayStartFrame(2, 2, 4, kNow, kRecent, k60Hz));
+}
+
+TEST(MayStartFrame, MoreThanAskedForWaits) {
+  EXPECT_FALSE(MayStartFrame(1, 0, 8, kNow, kRecent, k60Hz));
+  EXPECT_FALSE(MayStartFrame(2, 1, 8, kNow, kRecent, k60Hz));
+}
+
+TEST(MayStartFrame, NoFreeImageWaits) {
+  EXPECT_FALSE(MayStartFrame(1, 1, 2, kNow, kRecent, k60Hz));
+  EXPECT_FALSE(MayStartFrame(2, 2, 3, kNow, kRecent, k60Hz));
+}
+
+TEST(MayStartFrame, NeverShownWaits) {
+  EXPECT_FALSE(MayStartFrame(1, 1, 4, kNow, std::nullopt, k60Hz));
+}
+
+TEST(MayStartFrame, CallbacksStoppedWaits) {
+  EXPECT_FALSE(MayStartFrame(1, 1, 4, kNow, kNow - milliseconds(34), k60Hz));
+}
+
+TEST(MayStartFrame, UnknownRefreshWaits) {
+  EXPECT_FALSE(MayStartFrame(1, 1, 4, kNow, kRecent, 0));
 }
 
 }  // namespace
