@@ -1110,9 +1110,12 @@ std::vector<Configuration::Config> Configuration::ParseArgcArgv(
         "offers the angle and turns the picture on the GPU where none does; "
         "drm-kms-egl always turns it on the GPU. Refused by the software "
         "backends; ignored on Wayland, where the compositor rotates",
-        cxxopts::value<int>())("drm-compositor",
-                               "DRM compositor strategy: auto|planes|gl",
-                               cxxopts::value<std::string>())(
+        cxxopts::value<int>())(
+        "drm-compositor",
+        "DRM compositor strategy: auto|planes|gl|root. root "
+        "draws no platform views, and on drm-kms-egl "
+        "redraws only what changed",
+        cxxopts::value<std::string>())(
         "wayland-compositor",
         "wayland-vulkan: the compositor or the root surface: auto|on|off. auto "
         "takes the root surface under Impeller on an engine before 3.52",

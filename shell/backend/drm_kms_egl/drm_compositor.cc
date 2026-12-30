@@ -1398,6 +1398,8 @@ bool DrmCompositor::CreateStoreSlot(GbmBackingStore& store,
   }
 
   auto& slot = store.pool[i];
+  static std::atomic<uint64_t> next_id{1};
+  slot.id = next_id.fetch_add(1, std::memory_order_relaxed);
   slot.bo = gbm_bo_create(backend_->gbm(), w, h, format, usage);
   if (!slot.bo) {
     ihs::log::error("[DrmCompositor] gbm_bo_create slot={} {}x{}: {}", i, w, h,
@@ -6886,6 +6888,16 @@ DrmCompositor* DrmCompositor::OwnerOf(const FlutterBackingStore* store) {
     return nullptr;
   }
   return static_cast<StoreBaton*>(store->user_data)->owner;
+}
+
+void DrmCompositor::OnDrawStart() {
+  if (drives_vsync_ && draw_start_ns_ != 0) {
+    draw_start_ns_ = NsNow();
+  }
+}
+
+uint64_t DrmCompositor::BufferOf(const FlutterBackingStore& store) {
+  return static_cast<const StoreBaton*>(store.user_data)->store->active().id;
 }
 
 bool DrmCompositor::CollectBackingStore(const FlutterBackingStore* store) {

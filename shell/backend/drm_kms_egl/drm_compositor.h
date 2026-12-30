@@ -106,6 +106,8 @@ struct GbmBackingStore {
   //   Active  — FBO color attachment points here; Flutter is rendering
   //   Pending — atomic-committed; awaiting PAGE_FLIP_EVENT
   struct Slot {
+    // Never the same for two buffers, unlike a pointer or an FBO name.
+    uint64_t id = 0;
     gbm_bo* bo = nullptr;
     EGLImageKHR egl_image = EGL_NO_IMAGE_KHR;
     GLuint color_tex = 0;
@@ -199,6 +201,12 @@ class DrmCompositor : public IFlipSink {
   // CollectBackingStore routes back to it -- each compositor owns its own store
   // pool. Null if the store carries no baton. Static: reads only the store.
   static DrmCompositor* OwnerOf(const FlutterBackingStore* store);
+  // Flutter starts drawing the frame now. For the root surface, whose buffer is
+  // asked for as soon as the frame before is shown: counted from then, every
+  // frame would look too slow to catch up after a late one.
+  void OnDrawStart();
+  // Which buffer Flutter draws @p store into: GbmBackingStore::Slot::id.
+  static uint64_t BufferOf(const FlutterBackingStore& store);
   bool PresentLayers(const FlutterLayer** layers, size_t layer_count);
 
   // How long before the vblank a present latches platform views' buffers: the
