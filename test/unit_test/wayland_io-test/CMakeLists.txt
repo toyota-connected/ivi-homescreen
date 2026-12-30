@@ -25,3 +25,4 @@ add_test(
         NAME ${TESTCASE_NAME}
         COMMAND ${TESTCASE_NAME}
 )
+set_tests_properties(${TESTCASE_NAME} PROPERTIES TIMEOUT 10)

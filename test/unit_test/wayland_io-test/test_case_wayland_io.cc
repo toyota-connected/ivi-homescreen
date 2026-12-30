@@ -15,6 +15,7 @@
  */
 
 #include "wayland/display_io.h"
+#include "wayland/startup_sync.h"
 
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -91,5 +92,52 @@ TEST_F(DisplayIoTest, TeardownCancelsPreparedReadAndDetachesSocket) {
   EXPECT_EQ(failures, 0);
   EXPECT_TRUE(loop.stopped());
   EXPECT_GE(wl_display_flush(display), 0);
+}
+
+TEST_F(DisplayIoTest, SilentRegistryTimesOutAndReleasesReader) {
+  EXPECT_FALSE(ivi::StartupRoundtrip(display, 20ms));
+  // A later dispatch must still be able to read from the same connection.
+  io->Arm();
+  close(peer);
+  peer = -1;
+  loop.run_for(100ms);
+  EXPECT_EQ(failures, 1);
+}
+
+TEST_F(DisplayIoTest, BindingRequiresItsOwnEvent) {
+  bool bound = false;
+  EXPECT_FALSE(ivi::WaitForWayland(display, bound, 20ms));
+  bound = true;
+  EXPECT_TRUE(ivi::WaitForWayland(display, bound, 20ms));
+}
+
+TEST_F(DisplayIoTest, RegistrySyncAcceptsDone) {
+  // First client-created object has ID 2. wl_callback.done carries a serial.
+  const uint32_t done[] = {2, 12u << 16, 1};
+  ASSERT_EQ(write(peer, done, sizeof(done)),
+            static_cast<ssize_t>(sizeof(done)));
+  EXPECT_TRUE(ivi::StartupRoundtrip(display, 200ms));
+}
+
+TEST_F(DisplayIoTest, UnrelatedEventsDoNotExtendBindingDeadline) {
+  auto* cb = wl_display_sync(display);
+  ASSERT_NE(cb, nullptr);
+  bool called = false;
+  static constexpr wl_callback_listener listener{
+      [](void* data, wl_callback*, uint32_t) {
+        *static_cast<bool*>(data) = true;
+        usleep(60000);
+      }};
+  ASSERT_EQ(wl_callback_add_listener(cb, &listener, &called), 0);
+  const uint32_t done[] = {wl_proxy_get_id(reinterpret_cast<wl_proxy*>(cb)),
+                           12u << 16, 1};
+  ASSERT_EQ(write(peer, done, sizeof(done)),
+            static_cast<ssize_t>(sizeof(done)));
+  const bool bound = false;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(ivi::WaitForWayland(display, bound, 100ms));
+  EXPECT_TRUE(called);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 145ms);
+  wl_callback_destroy(cb);
 }
 }  // namespace

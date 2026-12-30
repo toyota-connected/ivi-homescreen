@@ -16,6 +16,7 @@
 #include "display.h"
 #include "logging/logging.h"
 #include "shutdown_flag.h"
+#include "wayland/startup_sync.h"
 
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -113,7 +114,10 @@ Display::Display(const bool enable_cursor,
   // pulls in events the server emits ONLY in response to our binds — notably
   // wp_presentation.clock_id (now handled by the vsync provider).
   wl_display_dispatch(m_display);
-  wl_display_roundtrip(m_display);
+  if (!ivi::StartupRoundtrip(m_display)) {
+    ihs::log::critical("Wayland registry sync failed or timed out");
+    exit(EXIT_FAILURE);
+  }
 
   // A text input for each seat bound so far; one that arrives later gets its
   // own as it is bound (HandleGlobal).

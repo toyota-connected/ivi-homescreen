@@ -23,6 +23,7 @@
 #include <wl/client_helpers.hpp>
 
 #include "logging/logging.h"
+#include "wayland/startup_sync.h"
 
 namespace ivi {
 
@@ -75,15 +76,9 @@ bool AglShell::Sync(wl_display* display) {
   // bound_ok/bound_fail may have already arrived during earlier display-init
   // roundtrips. Only block if we have not seen it yet, otherwise we would wait
   // for a second event that the compositor never sends.
-  if (!bound_received_) {
-    bound_pending_ = true;
-    while (bound_pending_) {
-      if (wl_display_roundtrip(display) < 0) {
-        ihs::log::error(
-            "[AglShell] roundtrip failed waiting for agl_shell.bound");
-        return false;
-      }
-    }
+  if (!WaitForWayland(display, bound_received_)) {
+    ihs::log::error("[AglShell] binding failed or timed out");
+    return false;
   }
   if (!bound_ok_) {
     ihs::log::error("[AglShell] agl_shell already in use by another client");
