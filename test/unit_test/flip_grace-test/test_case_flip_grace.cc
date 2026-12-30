@@ -59,3 +59,35 @@ TEST(FlipGrace, AFrameWithoutAFenceGetsNone) {
   EXPECT_EQ(FlipGraceLeft(-1, 1, std::chrono::milliseconds(100)),
             std::chrono::nanoseconds(0));
 }
+
+TEST(FlipGrace, UnsignaledFenceCannotRenewWaitForever) {
+  using namespace std::chrono_literals;
+  using Result = FlipWaitBudget::Result;
+  std::array<int, 2> fds{};
+  ASSERT_EQ(::pipe(fds.data()), 0);
+  const FlipWaitBudget::Clock::time_point start{};
+  const FlipWaitBudget budget(start);
+  auto deadline = start + 100ms;
+  for (int attempt = 1; attempt < 50; ++attempt) {
+    const auto now = deadline;
+    ASSERT_EQ(budget.Extend(now, FlipGraceLeft(fds[0], 1, 100ms), deadline),
+              Result::kWait);
+    EXPECT_EQ(deadline, now + 100ms);
+  }
+  EXPECT_EQ(deadline, start + 5s);
+  EXPECT_EQ(budget.Extend(deadline, FlipGraceLeft(fds[0], 1, 100ms), deadline),
+            Result::kStalled);
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+TEST(FlipGrace, GraceIsClampedAndLostEventsRemainDistinct) {
+  using namespace std::chrono_literals;
+  using Result = FlipWaitBudget::Result;
+  const FlipWaitBudget::Clock::time_point start{};
+  const FlipWaitBudget budget(start);
+  auto deadline = start + 4970ms;
+  EXPECT_EQ(budget.Extend(deadline, 90ms, deadline), Result::kWait);
+  EXPECT_EQ(deadline, start + 5s);
+  EXPECT_EQ(budget.Extend(deadline, 0ms, deadline), Result::kGraceExpired);
+}

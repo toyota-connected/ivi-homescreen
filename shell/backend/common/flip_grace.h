@@ -18,6 +18,7 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 
@@ -56,3 +57,31 @@
   }
   return FlipGraceAfterSignal(SyncFileSignaledNs(fence_fd), now_ns, timeout);
 }
+
+// Grace is measured from the fence signal, but a GPU that never signals must
+// not renew the wait forever. Keep a fixed limit from the first wait. The
+// caller must stop on kStalled: the buffer may still belong to scanout.
+class FlipWaitBudget {
+ public:
+  using Clock = std::chrono::steady_clock;
+  enum class Result { kWait, kGraceExpired, kStalled };
+  static constexpr std::chrono::seconds kLimit{5};
+
+  explicit FlipWaitBudget(Clock::time_point start) : limit_(start + kLimit) {}
+
+  [[nodiscard]] Result Extend(Clock::time_point now,
+                              std::chrono::nanoseconds grace,
+                              Clock::time_point& deadline) const {
+    if (grace.count() <= 0) {
+      return Result::kGraceExpired;
+    }
+    if (now >= limit_) {
+      return Result::kStalled;
+    }
+    deadline = std::min(limit_, now + grace);
+    return Result::kWait;
+  }
+
+ private:
+  const Clock::time_point limit_;
+};

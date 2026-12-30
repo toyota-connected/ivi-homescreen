@@ -119,3 +119,13 @@ its frames still reports 60/60 here. To see content cadence, build the app with
 `FrameTiming` logging (`TIMINGS_FILE`, see the `scroll_bench` README) and look
 at the gaps between successive `vsyncStart` values: anything near two refresh
 periods is a repeated frame.
+
+## Recovering from a stalled GPU fence
+
+The EGL and Vulkan compositors give a flip 100 ms of grace after its GPU
+fence signals. A single wait can extend for up to five seconds in total.
+If the flip is still pending and needs more grace at that point, the shell
+exits with failure using quick_exit. This skips the destructor that would
+wait on the same flip and runs the console restoration handler. Configure
+the service supervisor to restart on failure with rate limiting. Repeated
+stalls may require GPU or system recovery.

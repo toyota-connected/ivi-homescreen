@@ -64,6 +64,7 @@
 #include "libflutter_engine.h"
 #include "logging.h"
 #include "profiling/frame_profile.h"
+#include "shutdown_guard.h"
 #include "view/compositor_surface_interface.h"
 #include "view/layer_scanout.h"
 #include "view/paint_region.h"
@@ -2233,7 +2234,9 @@ bool DrmCompositor::WaitForPendingFlip() const {
   // healthy 60Hz flip clears in ~16ms so the cap never fires in normal
   // operation.
   constexpr auto kFlipWaitTimeout = 100ms;
-  auto deadline = std::chrono::steady_clock::now() + kFlipWaitTimeout;
+  const auto start = std::chrono::steady_clock::now();
+  const FlipWaitBudget budget(start);
+  auto deadline = start + kFlipWaitTimeout;
   while (flip_pending_.load(std::memory_order_acquire)) {
     // Session went inactive between submitting the flip and the kernel firing
     // PAGE_FLIP_EVENT — the event will never come. OnResume() clears
@@ -2246,9 +2249,21 @@ bool DrmCompositor::WaitForPendingFlip() const {
       // after it.  The event is late only once the GPU has been done for the
       // whole timeout, however long the frame took: a commit before that would
       // return EBUSY and lose the frame.
-      if (const auto left = FlipGraceLeft(kFlipWaitTimeout); left.count() > 0) {
-        deadline = std::chrono::steady_clock::now() + left;
+      const auto left = FlipGraceLeft(kFlipWaitTimeout);
+      const auto result =
+          budget.Extend(std::chrono::steady_clock::now(), left, deadline);
+      if (result == FlipWaitBudget::Result::kWait) {
         continue;
+      }
+      if (result == FlipWaitBudget::Result::kStalled) {
+        if (paused_.load(std::memory_order_acquire)) {
+          return false;
+        }
+        if (!flip_pending_.load(std::memory_order_acquire)) {
+          return true;
+        }
+        // Teardown also waits here. Never retire a stalled scanout buffer.
+        shutdown_guard::ExitOnFlipStall();
       }
       ihs::log::warn(
           "[DrmCompositor] WaitForPendingFlip: no flip completion after "

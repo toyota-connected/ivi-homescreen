@@ -51,4 +51,7 @@ void Arm();
 // with _exit(), since quick_exit() may wait for an exit() in progress.
 void TeardownDone();
 
+// A stalled scanout fence makes normal compositor teardown unsafe.
+[[noreturn]] void ExitOnFlipStall();
+
 }  // namespace shutdown_guard
