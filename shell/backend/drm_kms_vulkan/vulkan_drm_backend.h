@@ -593,6 +593,8 @@ class VulkanDrmBackend final : public Backend {
   /// The last flip's vblank timestamp (CLOCK_MONOTONIC ns, 0 before one),
   /// and the repaint window a case runs under (0 = composite at once).
   [[nodiscard]] uint64_t LastFlipNsForTest() const;
+  /// Vblanks left out to catch up.
+  [[nodiscard]] uint64_t CaughtUpForTest() const;
   void SetRepaintWindowForTest(uint64_t window_ns);
   /// Forgets the composite estimate and the fence that would renew it, so
   /// the next present waits for the window as set and not one widened to
@@ -901,6 +903,9 @@ class VulkanDrmBackend final : public Backend {
   void ReleaseToDisplay(const CompositorState& c,
                         VkCommandBuffer cmd,
                         VkImage image) const;
+  // Leaves a vblank out when quick frames stay a refresh behind. Call with no
+  // flip in flight: it judges the frame that was just shown.
+  void CatchUp(CompositorState& c);
   // Record + submit the scanout hand-off barrier for @p image. On the
   // explicit-sync path returns an owned sync_file fd (>=0) the caller wraps as
   // the ready slot's acquire fence (KMS waits via IN_FENCE_FD); on the
@@ -1187,7 +1192,22 @@ class VulkanDrmBackend final : public Backend {
                    unsigned int tv_usec);
 
   // Backend-spanning vsync baton machinery; the async flip reader feeds it.
-  ivi::IVsyncProvider vsync_;
+  // While the GPU still draws the frame committed last, the next vblank starts
+  // a frame and not that one's flip, or the two would never overlap and a frame
+  // that takes a little over a refresh would cost two each time.
+  class VsyncProvider final : public ivi::IVsyncProvider {
+   public:
+    explicit VsyncProvider(const VulkanDrmBackend* backend)
+        : backend_(backend) {}
+
+   protected:
+    [[nodiscard]] bool IsSourcePending() const override;
+    [[nodiscard]] bool StartsOverLatePresent() const override;
+
+   private:
+    const VulkanDrmBackend* backend_;
+  };
+  VsyncProvider vsync_{this};
   std::atomic<FLUTTER_API_SYMBOL(FlutterEngine)> engine_handle_{nullptr};
   std::atomic<TaskRunner*> platform_task_runner_{nullptr};
 

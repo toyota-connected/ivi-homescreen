@@ -32,6 +32,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -64,6 +65,7 @@
 
 #include "backend/common/flip_arm.h"
 #include "backend/common/flip_grace.h"
+#include "backend/common/late_frame_catch_up.h"
 #include "backend/common/repaint_window.h"
 #include "backend/common/scanout_layout.h"
 #include "backend/common/slow_impeller_driver.h"
@@ -136,12 +138,8 @@ uint32_t UsableApiVersion(VkPhysicalDevice physical_device) {
 // to it leaves the original this side's problem.
 class ScopedFd {
  public:
-  explicit ScopedFd(const int fd) noexcept : fd_(fd) {}
-  ~ScopedFd() {
-    if (fd_ >= 0) {
-      ::close(fd_);
-    }
-  }
+  explicit ScopedFd(const int fd = -1) noexcept : fd_(fd) {}
+  ~ScopedFd() { reset(); }
 
   ScopedFd(const ScopedFd&) = delete;
   ScopedFd& operator=(const ScopedFd&) = delete;
@@ -149,6 +147,12 @@ class ScopedFd {
   ScopedFd& operator=(ScopedFd&&) = delete;
 
   [[nodiscard]] int get() const noexcept { return fd_; }
+  void reset(const int fd = -1) noexcept {
+    if (fd_ >= 0) {
+      ::close(fd_);
+    }
+    fd_ = fd;
+  }
 
  private:
   int fd_{-1};
@@ -1048,6 +1052,11 @@ struct VulkanDrmBackend::CompositorState {
     const std::lock_guard<std::mutex> lock(flip_fence_mu);
     return FlipGraceLeft(flip_fence, MonotonicNs(), timeout);
   }
+  // Whether the frame committed last was committed with a fence.
+  bool FlipFenced() const {
+    const std::lock_guard<std::mutex> lock(flip_fence_mu);
+    return flip_fence >= 0;
+  }
   // Whether the GPU still draws the frame committed last.
   bool StillDrawing() const {
     const std::lock_guard<std::mutex> lock(flip_fence_mu);
@@ -1057,6 +1066,38 @@ struct VulkanDrmBackend::CompositorState {
     pollfd pfd{flip_fence, POLLIN, 0};
     return ::poll(&pfd, 1, 0) == 0;
   }
+  // When the GPU was done with the frame committed last: 0 while it is not,
+  // @p otherwise for one that was waited for before the commit.
+  uint64_t DrawnNs(const uint64_t otherwise) const {
+    const std::lock_guard<std::mutex> lock(flip_fence_mu);
+    return flip_fence < 0 ? otherwise : SyncFileSignaledNs(flip_fence);
+  }
+  // Where Flutter started to draw a frame and handed it over, and whether the
+  // one ahead still waited to be shown then. Raster thread only.
+  struct DrawTime {
+    uint64_t start_ns{0};
+    uint64_t end_ns{0};
+    bool behind{false};
+  };
+  uint64_t draw_start_ns{0};
+  DrawTime committed{};
+  LateFrameCatchUp catch_up;
+  std::atomic<uint64_t> caught_up{0};
+  // The frame Flutter hands over now.
+  DrawTime TakeDrawTime() {
+    return {std::exchange(draw_start_ns, 0), MonotonicNs(),
+            flip_pending.load(std::memory_order_acquire)};
+  }
+  // Call with flip_pending cleared.
+  void WakeFlipWaiters() const {
+    // Taken so that a waiter is either before its check or asleep.
+    {
+      const std::lock_guard<std::mutex> lock(flip_wake_mu);
+    }
+    flip_wake_cv.notify_all();
+  }
+  mutable std::mutex flip_wake_mu;
+  mutable std::condition_variable flip_wake_cv;
   // Wait for the flip in flight, and say how many ms that took. Bounded,
   // because an event can be lost, but not while the GPU still draws the frame:
   // its flip is not due yet. Going on then would get the next frame refused
@@ -1074,7 +1115,12 @@ struct VulkanDrmBackend::CompositorState {
         }
         deadline = now + left;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      // Woken by the flip. The slice bounds the wait where the flag is cleared
+      // without a wake, as a pause does.
+      std::unique_lock<std::mutex> lock(flip_wake_mu);
+      flip_wake_cv.wait_until(
+          lock, std::min(deadline, now + std::chrono::milliseconds(5)),
+          [this] { return !flip_pending.load(std::memory_order_acquire); });
     }
     return static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2091,6 +2137,9 @@ bool VulkanDrmBackend::CreateBackingStoreImpl(
 
 int VulkanDrmBackend::AcquireScanoutSlot(const uint32_t w, const uint32_t h) {
   CompositorState& c = *compositor_;
+  if (c.draw_start_ns == 0) {
+    c.draw_start_ns = MonotonicNs();
+  }
   // The first frame drawn at a resolution just latched brings it in.
   if (const auto mode = PendingExtentMode();
       mode && std::make_pair(w, h) == RenderExtent(*mode)) {
@@ -2368,6 +2417,10 @@ bool VulkanDrmBackend::TurnedOnGpuForTest() const {
   return compositor_ && compositor_->turn.has_value();
 }
 
+uint64_t VulkanDrmBackend::CaughtUpForTest() const {
+  return compositor_ ? compositor_->caught_up.load() : 0;
+}
+
 uint64_t VulkanDrmBackend::LastFlipNsForTest() const {
   return compositor_ ? compositor_->last_flip_ns.load(std::memory_order_acquire)
                      : 0;
@@ -2473,6 +2526,16 @@ void VulkanDrmBackend::StartFlipReader() {
   c.flip_reader_running = true;
   ihs::log::info("[VulkanDrmBackend] vsync: page-flip reader on fd={}",
                  c.device.fd());
+}
+
+bool VulkanDrmBackend::VsyncProvider::IsSourcePending() const {
+  return IVsyncProvider::IsSourcePending() &&
+         !(backend_->compositor_ && backend_->compositor_->StillDrawing());
+}
+
+bool VulkanDrmBackend::VsyncProvider::StartsOverLatePresent() const {
+  // The GPU was done with it just too late for this vblank.
+  return backend_->compositor_ && backend_->compositor_->FlipFenced();
 }
 
 void VulkanDrmBackend::OnSessionPaused() {
@@ -2657,7 +2720,12 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
   }
   // Before the flag clears: a present waiting on it reads the vblank next.
   c->last_flip_ns.store(tv_ns, std::memory_order_release);
-  c->flip_pending.store(false, std::memory_order_release);
+  // Once this flip is on record: the present it lets go commits the next frame,
+  // which raises the source latch and names a serial of its own.
+  const auto let_present_go = [c] {
+    c->flip_pending.store(false, std::memory_order_release);
+    c->WakeFlipWaiters();
+  };
   if (primary_ != nullptr) {
     // An additional output: its flips are its view's clock (#966), and the
     // primary's flips alone return the engine's baton -- every view presents
@@ -2670,6 +2738,7 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
     shown.flags = kPresentedVsync | kPresentedHwClock | kPresentedHwCompletion;
     c->presentation.Presented(
         c->presentation_serial.load(std::memory_order_acquire), shown);
+    let_present_go();
     return;
   }
   vsync_.SetSourcePending(false);
@@ -2688,6 +2757,7 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
   profiling::MarshalRecordPresent(
       platform_task_runner_.load(std::memory_order_acquire),
       GetMotionToPhoton(), tv_ns, vsync_.LastDeliveredFrameStartNs(), "drm-vk");
+  let_present_go();
   vsync_.DeliverVsync(tv_ns);  // returns the baton, marshaled onto the runner
 }
 
@@ -4767,6 +4837,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
                                         const FlutterLayer** layers,
                                         const size_t count,
                                         const size_t assigned) {
+  const auto drawn = c.TakeDrawTime();
   // Every store is scanned out and none is sampled, so the barrier only makes
   // the engine's writes visible: no blend, no copy.
   std::vector<VkImage> images;
@@ -4794,6 +4865,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   // Same single-flip pacing as the blend path: one flip in flight whatever the
   // plane count.
   (void)c.AwaitFlip();
+  CatchUp(c);
   // No flip is in flight now, which is when a latched mode change can go in.
   if (mode_change_pending_.load(std::memory_order_acquire)) {
     ApplyPendingModeChange();
@@ -4829,6 +4901,8 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   const bool modeset = c.first_commit || c.plane_topology_changed;
   const uint32_t flags =
       modeset ? 0U : (DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK);
+  // Before the latch below: the vsync provider reads both.
+  c.SetFlipFence(scanout_fence.get());
   // Arm before the ioctl: the flip reader can dispatch this commit's event
   // before we return, and a latch raised afterwards parks the next baton for
   // good (#649). Mirrors into SetSourcePending, which is this backend's gate.
@@ -4892,7 +4966,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
     c.plane_scanning_slots = slots;
   } else {
     c.plane_pending_slots = slots;
-    c.SetFlipFence(scanout_fence.get());
+    c.committed = drawn;
     arm.Commit();
   }
 
@@ -4915,6 +4989,22 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
 
 #endif  // BUILD_COMPOSITOR
 
+void VulkanDrmBackend::CatchUp(CompositorState& c) {
+  const auto drawn = std::exchange(c.committed, {});
+  // The primary's flips alone are Flutter's clock.
+  if (primary_ != nullptr || drawn.start_ns == 0) {
+    return;
+  }
+  const uint64_t done = c.DrawnNs(drawn.end_ns);
+  if (c.catch_up.OnFrame(
+          drawn.behind,
+          done != 0 ? std::max(done, drawn.end_ns) - drawn.start_ns : 0,
+          c.period_ns)) {
+    vsync_.SkipNextVblank();
+    c.caught_up.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
 bool VulkanDrmBackend::LatchesPlatformViews(const FlutterLayer** layers,
                                             const size_t count) {
   for (size_t i = 0; i < count; ++i) {
@@ -4934,6 +5024,41 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   static const bool stage_profile_enabled =
       profiling::FrameProfile::Enabled("IVI_DRMVK_PROFILE");
   drm_kms_vulkan::VulkanBackingStore* store = c.slots[slot].store.get();
+  auto drawn = c.TakeDrawTime();
+  // Flush the renderer's color writes so the scanout engine sees this frame.
+  // The embedder host-syncs all layers before present_layers, so the render is
+  // already retired; this barrier only makes the writes visible to KMS. On the
+  // explicit-sync path it returns a sync_file the scene hands to IN_FENCE_FD so
+  // the kernel — not the raster thread — waits on it; -1 means CPU-fenced.
+  // Platform views composite here, from the newest buffer each producer has
+  // submitted.
+  ScopedFd scanout_fence;
+  uint64_t composite_start = 0;
+  uint64_t composite_end = 0;
+  const auto submit = [&] {
+    composite_start = MonotonicNs();
+    scanout_fence.reset(SubmitScanoutBarrier(c, store->image(), store->view(),
+                                             store->width(), store->height(),
+                                             layers, count));
+    composite_end = MonotonicNs();
+  };
+  // Before the wait for the flip ahead, where nothing in it is better taken
+  // later: the GPU is done sooner, and its fence says how long the frame took
+  // and not how long it waited (CatchUp). A turned frame needs that flip to
+  // free its target.
+#if BUILD_COMPOSITOR
+  const bool draws_cursor =
+      composited_cursor_ != nullptr && composited_cursor_->Showing();
+#else
+  constexpr bool draws_cursor = false;
+#endif
+  const bool early = !c.first_commit && !c.turn && !draws_cursor &&
+                     !LatchesPlatformViews(layers, count) &&
+                     !mode_change_pending_.load(std::memory_order_acquire);
+  if (early) {
+    submit();
+    drawn.end_ns = composite_end;
+  }
 
   // The engine's raster thread pipelines: it hands us frame N+1 while flip N is
   // still in flight, and a single plane can hold only one flip, so we wait for
@@ -4943,6 +5068,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   // buffering; only a wait past the refresh period is a real stall (a dropped
   // flip event or buffer starvation), which the counter flags.
   const uint32_t spin_ms = c.AwaitFlip();
+  CatchUp(c);
   // No flip is in flight now, which is when a latched mode change can go in.
   if (mode_change_pending_.load(std::memory_order_acquire)) {
     ApplyPendingModeChange();
@@ -5009,18 +5135,11 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   }
   const uint64_t t1 = stage_profile_enabled ? MonotonicNs() : 0;
 
-  // Flush the renderer's color writes so the scanout engine sees this frame.
-  // The embedder host-syncs all layers before present_layers, so the render is
-  // already retired; this barrier only makes the writes visible to KMS. On the
-  // explicit-sync path it returns a sync_file the scene hands to IN_FENCE_FD so
-  // the kernel — not the raster thread — waits on it; -1 means CPU-fenced.
   // Owned here so every exit below closes it exactly once --- the early returns
-  // during layer creation included. Platform views composite here, from the
-  // newest buffer each producer has submitted.
-  const uint64_t composite_start = MonotonicNs();
-  const ScopedFd scanout_fence(
-      SubmitScanoutBarrier(c, store->image(), store->view(), store->width(),
-                           store->height(), layers, count));
+  // during layer creation included.
+  if (!early) {
+    submit();
+  }
   const uint64_t t2 = stage_profile_enabled ? MonotonicNs() : 0;
   // Measure the composite: on the CPU-fence path it has retired by now, and
   // on the explicit-sync path a copy of its fence is read by the next present.
@@ -5029,7 +5148,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
     c.composite_submit_ns = composite_start;
   } else {
     c.composite_ns =
-        TrackCompositeNs(c.composite_ns, MonotonicNs() - composite_start);
+        TrackCompositeNs(c.composite_ns, composite_end - composite_start);
   }
 
   // Create the single presenting layer once the ring has a slot; thereafter the
@@ -5077,6 +5196,8 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   const bool ring_modeset = c.first_commit;
   const uint32_t flags =
       ring_modeset ? 0U : (DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK);
+  // Before the latch below: the vsync provider reads both.
+  c.SetFlipFence(scanout_fence.get());
   // Captured above because the branch below clears first_commit: the arm has
   // to know what this commit was, not what the next one will be.
   ScopedFlipArm arm(c.flip_pending, vsync_, !ring_modeset,
@@ -5144,7 +5265,9 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
     if (c.turn) {
       c.turn_pending = static_cast<int>(c.turn_target);
     }
-    c.SetFlipFence(scanout_fence.get());
+    if (early) {
+      c.committed = drawn;
+    }
     arm.Commit();
   }
 

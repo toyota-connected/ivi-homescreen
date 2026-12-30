@@ -168,9 +168,9 @@ has presented waits a whole refresh behind it.
   to that present's flip, which can cost the whole refresh. A source that can
   take a frame while the one before waits to be shown overrides
   `StartsOverLatePresent()`, and the vblank answers instead. `drm-kms-egl` does
-  so for a frame committed with a fence. It then watches for frames that stay a
-  refresh behind although they are quick to draw, and leaves one out to catch up
-  (`backend/common/late_frame_catch_up.h`).
+  so for a frame committed with a fence. Both DRM backends watch for frames that
+  stay a refresh behind although they are quick to draw, and leave one out to
+  catch up (`backend/common/late_frame_catch_up.h`).
 
 Each deferred delivery waits on its own timer, owned by its handler, so no
 timer outlives the runner's `io_context`. `SetEngine()` binds the waits to the
