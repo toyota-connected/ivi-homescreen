@@ -125,7 +125,8 @@ int64_t MapMouseButton(const uint32_t evdev_button) {
 // signal (SEGV/ABRT/…), or std::terminate, the VT stays in K_OFF and
 // the console becomes deaf — the user can't even type `reboot`.
 //
-// Register an atexit handler for the normal-exit path plus a small set
+// Register an atexit handler for the normal-exit path, an at_quick_exit
+// handler for a shutdown that got stuck (shutdown_guard.h), plus a small set
 // of async-signal-safe fatal-signal handlers that restore the mode and
 // then re-raise with the default disposition so core dumps still work.
 // Stop() hands the fd off to this backstop before we close it, so the
@@ -158,6 +159,8 @@ extern "C" void BackstopFatalHandler(int sig) {
 
 void InstallBackstop() {
   std::atexit(&RestoreTtyKeyboardMode);
+  // The shutdown guard leaves this way when teardown is stuck.
+  std::at_quick_exit(&RestoreTtyKeyboardMode);
   struct sigaction sa{};
   sa.sa_handler = &BackstopFatalHandler;
   sigemptyset(&sa.sa_mask);
