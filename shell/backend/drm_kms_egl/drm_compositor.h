@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -610,7 +611,14 @@ class DrmCompositor : public IFlipSink {
   // any mismatch — the "commit returned success but the pipe isn't
   // running" case that otherwise surfaces only as a stalled PresentLayers
   // down the line.
-  void VerifyPipeRunning() const;
+  // The vblank half waits, so it runs on a thread of its own.
+  void VerifyPipeRunning();
+  static void VerifyVblankAdvances(int fd, uint32_t crtc_id, uint32_t vrefresh);
+  void WaitForVblankCheck() const {
+    if (vblank_check_.valid()) {
+      vblank_check_.wait();
+    }
+  }
 
   // Stage the HW cursor plane into `req` so the cursor rides this atomic
   // commit instead of self-committing (see DrmCompositor::SetCursor /
@@ -800,6 +808,7 @@ class DrmCompositor : public IFlipSink {
 
   GlCaps gl_caps_{};
   bool gl_caps_probed_{false};
+  std::future<void> vblank_check_;
 
   // Samples per pixel in the target Flutter renders into: [global]
   // msaa_samples, clamped to GL_MAX_SAMPLES; 0 when MSAA is off, as it is when
