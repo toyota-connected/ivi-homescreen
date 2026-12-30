@@ -188,6 +188,8 @@ add_subdirectory(text_input_seats-test)
 add_subdirectory(seat_input-test)
 # Watchdog shutdown latency (the systemctl stop hang).
 add_subdirectory(watchdog_shutdown-test)
+# A teardown that never ends must not keep the process alive.
+add_subdirectory(shutdown_guard-test)
 # xdg_toplevel.close ends the shell; mock compositor, no GPU.
 if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_WAYLAND_VULKAN)
     add_subdirectory(toplevel_close-test)

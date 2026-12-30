@@ -149,7 +149,12 @@ in order:
    does *not* call `exit()` — clean teardown must run on the main thread so the
    DRM backend restores the saved CRTC and the seat restores the VT keyboard
    mode. See [`shutdown_flag.h`](../../shell/shutdown_flag.h) and
-   [`main_loop_waker.h`](../../shell/main_loop_waker.h).
+   [`main_loop_waker.h`](../../shell/main_loop_waker.h). That teardown gets 10
+   seconds. If a thread is stuck, in a graphics driver for example,
+   [`shutdown_guard.h`](../../shell/shutdown_guard.h) then restores the VT
+   keyboard mode, logs an error and ends the process with exit code 1, so the
+   display is free again. `IVI_SHUTDOWN_TIMEOUT_MS` sets the limit in
+   milliseconds; 0 removes it.
 2. **Configuration parse.** Command line and `config.toml` files are parsed into
    a vector of `Configuration::Config` (one per view). See §4.1.
 3. **Config publish for plugins.** `PublishIhsConfig()` flattens the resolved

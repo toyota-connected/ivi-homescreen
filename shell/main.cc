@@ -64,6 +64,7 @@
 #endif
 
 #include "shutdown_flag.h"
+#include "shutdown_guard.h"
 
 namespace {
 
@@ -72,7 +73,8 @@ namespace {
 // and the App / backend destructors run. Calling exit() here would skip
 // stack unwinding and strand the console: the DRM backend would never
 // restore the saved CRTC, and DrmSeat would never restore the VT keyboard
-// mode from K_OFF — leaving the TTY both blank and deaf to keystrokes.
+// mode from K_OFF — leaving the TTY both blank and deaf to keystrokes. Only if
+// that teardown gets stuck does the shutdown guard end the process instead.
 extern "C" void HandleShutdownSignal(int /*sig*/) {
   RequestShutdown();
 }
@@ -438,6 +440,7 @@ int main(const int argc, char** argv) {
     // signal handlers, so HandleShutdownSignal's async-signal-safe wake always
     // has a valid fd to write to.
     (void)MainLoopWaker::instance();
+    shutdown_guard::Start(shutdown_guard::LimitFromEnv());
     InstallShutdownHandlers();
 
 #if ENABLE_OSGI
@@ -525,6 +528,8 @@ int main(const int argc, char** argv) {
     // (main) thread and blocks until the shutdown signal stops the io_context.
     const int ret = app.Run();
     (void)ret;
+    // The loop can also end without a request, when the compositor goes away.
+    shutdown_guard::Arm();
 
 #if ENABLE_OSGI
     // Before the orchestrator is destroyed at the end of this scope. The
@@ -545,6 +550,8 @@ int main(const int argc, char** argv) {
     cache_guard->RecordCleanShutdown();
   }
 #endif
+
+  shutdown_guard::TeardownDone();
 
   // Logging is not stopped here: the bridge stops itself from the atexit
   // handler it registered when it started. Exit handlers registered after

@@ -56,6 +56,7 @@
 #include "asio/steady_timer.hpp"
 
 #include "shutdown_flag.h"
+#include "shutdown_guard.h"
 
 // Process-wide shutdown flag. Declared in shutdown_flag.h and DEFINED here (in
 // the shell library) rather than in main.cc so the library is self-contained:
@@ -65,6 +66,7 @@ volatile sig_atomic_t running = 1;
 
 void RequestShutdown() {
   running = 0;
+  shutdown_guard::Arm();
   MainLoopWaker::SignalWake();
 }
 
