@@ -567,5 +567,5 @@ int main(const int argc, char** argv) {
   (void)crash_handler.release();
 #endif
 
-  return EXIT_SUCCESS;
+  return ShutdownFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }

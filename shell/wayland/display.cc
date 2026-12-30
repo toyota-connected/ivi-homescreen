@@ -15,6 +15,7 @@
 
 #include "display.h"
 #include "logging/logging.h"
+#include "shutdown_flag.h"
 
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -1057,7 +1058,7 @@ void Display::touch_handle_up(void* data,
 
   // No flush here. #714 flushed on up to cover weston <= 11 dropping the
   // post-up frame, which split every multi-contact scan; the dispatch-round
-  // flush in PollEvents / ArmWaylandRead covers that compositor instead. See
+  // flush in PollEvents / WaylandDisplayIo covers that compositor instead. See
   // touch_frame.h.
   s->touch_frame.Up(id, ts_us);
 }
@@ -1125,11 +1126,17 @@ constexpr wl_touch_listener Display::touch_listener = {
 
 int Display::PollEvents() {
   while (wl_display_prepare_read(m_display) != 0) {
-    wl_display_dispatch_pending(m_display);
+    if (wl_display_dispatch_pending(m_display) < 0) {
+      return -1;
+    }
   }
-  wl_display_flush(m_display);
-
-  wl_display_read_events(m_display);
+  if (wl_display_flush(m_display) < 0) {
+    wl_display_cancel_read(m_display);
+    return -1;
+  }
+  if (wl_display_read_events(m_display) < 0) {
+    return -1;
+  }
   const int n = wl_display_dispatch_pending(m_display);
   // The round drained, so every event of the current touch scan has been
   // delivered. Flush a scan whose wl_touch.frame never came -- weston <= 11
@@ -1142,43 +1149,6 @@ int Display::PollEvents() {
   return n;
 }
 
-void Display::ArmWaylandRead() {
-  // Canonical libwayland + reactor integration: prepare a read on the calling
-  // (reactor) thread, flush outbound requests, then wait for the display fd to
-  // become readable. The handler reads + dispatches and re-arms itself, so the
-  // io_context never returns from run() until the descriptor is canceled.
-  while (wl_display_prepare_read(m_display) != 0) {
-    wl_display_dispatch_pending(m_display);
-  }
-  read_armed_ = true;
-  wl_display_flush(m_display);
-
-  wl_fd_->async_wait(asio::posix::stream_descriptor::wait_read,
-                     [this](const std::error_code& ec) {
-                       const bool was_armed = read_armed_;
-                       read_armed_ = false;
-                       if (ec) {
-                         // Canceled (teardown) — undo the pending
-                         // prepare_read, unless ReleaseWaylandFd already did.
-                         // Only one of the two may: libwayland counts readers,
-                         // and canceling twice would drop the count below what
-                         // is outstanding.
-                         if (was_armed) {
-                           wl_display_cancel_read(m_display);
-                         }
-                         return;
-                       }
-                       wl_display_read_events(m_display);
-                       wl_display_dispatch_pending(m_display);
-                       // See PollEvents: close out a touch scan whose frame
-                       // the compositor never sent.
-                       for (const auto& seat : m_all_seats) {
-                         seat->touch_frame.EndOfDispatch();
-                       }
-                       ArmWaylandRead();
-                     });
-}
-
 bool Display::PostToEventLoop(std::function<void()> fn) const {
   if (ioc_ == nullptr) {
     return false;
@@ -1188,18 +1158,10 @@ bool Display::PostToEventLoop(std::function<void()> fn) const {
 }
 
 void Display::WithoutPendingRead(const std::function<void()>& fn) {
-  const bool armed = read_armed_;
-  if (armed) {
-    read_armed_ = false;
-    wl_display_cancel_read(m_display);
-  }
-  fn();
-  if (armed) {
-    while (wl_display_prepare_read(m_display) != 0) {
-      wl_display_dispatch_pending(m_display);
-    }
-    read_armed_ = true;
-    wl_display_flush(m_display);
+  if (display_io_) {
+    display_io_->WithoutPendingRead(fn);
+  } else {
+    fn();
   }
 }
 
@@ -1254,39 +1216,29 @@ void Display::ReleaseRepeatFd(Seat& seat) {
 }
 
 void Display::ReleaseWaylandFd() {
-  if (!wl_fd_) {
-    return;
-  }
-  std::error_code ec;
-  wl_fd_->cancel(ec);
-  wl_fd_->release();  // detach without closing libwayland's display fd
-  wl_fd_.reset();
-  // cancel() only queues the handler with operation_aborted, and the reactor
-  // has already been stopped by the time this runs — so the cancel_read in
-  // ArmWaylandRead's handler never executes and the prepare_read it left
-  // outstanding would stay outstanding for the life of the process. libwayland
-  // then blocks any other thread that tries to read: wl_display_read_events
-  // waits for a reader that will never read. Mesa's Wayland WSI does exactly
-  // that inside vkDestroySwapchainKHR (wl_display_roundtrip_queue), which runs
-  // later in this same teardown, so leaving it armed hangs the process on exit
-  // instead of letting it quit.
-  if (read_armed_) {
-    read_armed_ = false;
-    wl_display_cancel_read(m_display);
+  if (display_io_) {
+    display_io_->Stop();
+    display_io_.reset();
   }
 }
 
 void Display::StartEvents() {
-  if (wl_fd_) {
-    return;  // already armed
+  if (display_io_) {
+    return;
   }
-  // App must have wired the shared reactor first.
   assert(ioc_ && "Display::SetEventLoop must precede StartEvents");
-  // Registry/seat enumeration already ran (synchronously) in the constructor;
-  // arm the display fd on the App-owned reactor. Construct the descriptor over
-  // the wl fd (libwayland owns it; released in ~Display / StopEvents).
-  wl_fd_.emplace(*ioc_, wl_display_get_fd(m_display));
-  ArmWaylandRead();
+  display_io_ = std::make_shared<WaylandDisplayIo>(
+      *ioc_, m_display,
+      [this] {
+        for (const auto& seat : m_all_seats) {
+          seat->touch_frame.EndOfDispatch();
+        }
+      },
+      [](int error) {
+        ihs::log::error("Wayland connection failed: {}", std::strerror(error));
+        RequestFailedShutdown();
+      });
+  display_io_->Arm();
   // A keyboard bound during the constructor's seat enumeration deferred its
   // repeat-fd arming (no reactor yet); arm it now that ioc_ is wired.
   for (const auto& seat : m_all_seats) {

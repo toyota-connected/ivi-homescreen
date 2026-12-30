@@ -1,0 +1,95 @@
+/*
+ * Copyright 2026 Toyota Connected North America
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "wayland/display_io.h"
+
+#include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <asio/io_context.hpp>
+#include <chrono>
+
+namespace {
+using namespace std::chrono_literals;
+
+class DisplayIoTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    peer = pair[1];
+    display = wl_display_connect_to_fd(pair[0]);
+    ASSERT_NE(display, nullptr);
+    io = std::make_shared<WaylandDisplayIo>(
+        loop, display, [this] { ++events; }, [this](int) { ++failures; });
+  }
+
+  void TearDown() override {
+    io.reset();
+    if (display) {
+      wl_display_disconnect(display);
+    }
+    if (peer >= 0) {
+      close(peer);
+    }
+  }
+
+  asio::io_context loop;
+  int peer{-1};
+  wl_display* display{};
+  std::shared_ptr<WaylandDisplayIo> io;
+  int failures{};
+  int events{};
+};
+
+TEST_F(DisplayIoTest, DisconnectStopsOnce) {
+  io->Arm();
+  close(peer);
+  peer = -1;
+  loop.run_for(200ms);
+  EXPECT_EQ(failures, 1);
+  EXPECT_EQ(events, 0);
+  EXPECT_TRUE(loop.stopped());
+}
+
+TEST_F(DisplayIoTest, FlushRetriesWithoutIncomingEvents) {
+  char data[4096]{};
+  const int fd = wl_display_get_fd(display);
+  while (send(fd, data, sizeof(data), MSG_DONTWAIT) > 0) {
+  }
+  ASSERT_EQ(errno, EAGAIN);
+  auto* cb = wl_display_sync(display);
+  ASSERT_NE(cb, nullptr);
+  io->Arm();
+  io->WithoutPendingRead([] {});
+  while (recv(peer, data, sizeof(data), MSG_DONTWAIT) > 0) {
+  }
+  EXPECT_EQ(loop.run_for(100ms), 1u);
+  EXPECT_GT(recv(peer, data, sizeof(data), MSG_DONTWAIT), 0);
+  EXPECT_EQ(failures, 0);
+  wl_callback_destroy(cb);
+}
+
+TEST_F(DisplayIoTest, TeardownCancelsPreparedReadAndDetachesSocket) {
+  io->Arm();
+  io->Stop();
+  io.reset();
+  loop.run_for(100ms);
+  EXPECT_EQ(failures, 0);
+  EXPECT_TRUE(loop.stopped());
+  EXPECT_GE(wl_display_flush(display), 0);
+}
+}  // namespace

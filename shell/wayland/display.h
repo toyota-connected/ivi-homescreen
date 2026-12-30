@@ -35,6 +35,7 @@
 
 #include "asio/io_context.hpp"
 #include "asio/posix/stream_descriptor.hpp"
+#include "wayland/display_io.h"
 
 // Core Wayland C++ proxies (wayland::client::CWlKeyboard) and the header-only
 // CRTP keyboard handler. wayland_client.hpp (generated from wayland.xml) must
@@ -510,16 +511,7 @@ class Display : public IDisplay,
   // registers its fds onto it; it does not own or run it. Single-threaded, so
   // the keyboard's xkb_state (read in OnKey / DispatchRepeat) needs no locking.
   asio::io_context* ioc_{};
-  // Non-owning async descriptors over the Wayland display fd and the keyboard
-  // repeat timerfd. Both fds are owned elsewhere (libwayland / the handler), so
-  // these must release() — never close() — them on teardown.
-  std::optional<asio::posix::stream_descriptor> wl_fd_;
-  // A wl_display_prepare_read is outstanding, waiting on wl_fd_. Tracked so
-  // teardown can undo it, because the handler that would is only reached while
-  // the reactor still runs. Not synchronized, and does not need to be: the
-  // reactor is a single io_context run on the thread that also tears the
-  // display down.
-  bool read_armed_{false};
+  std::shared_ptr<WaylandDisplayIo> display_io_;
 
   std::shared_ptr<Engine> m_flutter_engine;
 
@@ -702,12 +694,6 @@ class Display : public IDisplay,
    * text-input manager.
    */
   void BindTextInput(struct wl_seat* seat);
-
-  /**
-   * @brief Arm the Wayland display fd on the reactor (prepare_read / flush /
-   * async_wait, re-arming itself on each readable edge).
-   */
-  void ArmWaylandRead();
 
   /**
    * @brief Register @p seat's keyboard repeat timerfd on the reactor (after
