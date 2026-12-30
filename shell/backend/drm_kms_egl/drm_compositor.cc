@@ -4334,6 +4334,12 @@ bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                       layers[0]->type == kFlutterLayerContentTypeBackingStore &&
                       last_draw_ns_ > backend_->RefreshPeriodNs();
   }
+  if (flip_pending_.load(std::memory_order_acquire)) {
+    // Skia only queues its draws.  Let the GPU have them now, not after the
+    // wait for the frame ahead: it would sit idle, and the frame be taken for
+    // one too slow to catch up with (RetireSceneFence).
+    glFlush();
+  }
   GovernQueue(layers, layer_count);
   // Before the scene lock, which the queue thread takes to commit.
   WaitForQueue();
