@@ -1,5 +1,76 @@
 # Changelog
 
+## v3.3.0
+
+Faster and smoother frames on drm-kms-egl and wayland-vulkan, with less memory
+and CPU use on drm-kms-egl. drm-kms-vulkan shows a correct picture on a Jetson.
+Update if a device runs drm-kms-egl or wayland-vulkan, uses drm-kms-vulkan on
+NVIDIA, or runs more than one plugin that draws textures.
+
+### Upgrading
+
+- a shutdown that takes longer than 10 seconds is cut off, with an error in the
+  log and exit code 1. `IVI_SHUTDOWN_TIMEOUT_MS` sets the limit, 0 removes it.
+  A product whose teardown needs longer has to raise it (#1093)
+- drm-kms-egl can queue a frame, for up to a frame more delay. It does so by
+  itself, and only where it measures at least 7 % more frames.
+  `IVI_DRM_FRAME_QUEUE=0` turns that off, 1 queues whenever it can (#1078,
+  #1082)
+- one 1080p H.264 video on a Raspberry Pi 4 plays 1 to 2 fps slower with the
+  `ondemand` CPU governor. The shell uses less CPU, so the governor picks a
+  lower clock. At a constant 1500 MHz it plays at the full rate (#1087)
+- `FlutterDesktopTextureMakeCurrent` waits while another plugin's thread has
+  the texture context, for up to a second, and then returns false. Plugins need
+  no change (#1086)
+
+### drm-kms-egl
+
+- the display waits for the GPU, where the raster thread did. On a Raspberry
+  Pi 4, Rive's hero scene goes from 27.5 to 38.6 fps. On by default with `vc4`
+  (Raspberry Pi 4 and 5) and `msm_drm` (Qualcomm); `--drm-explicit-sync yes`
+  asks for it elsewhere (#1077)
+- the frame queue raises a heavy scene from 30 to 44.5 fps on one arm64 device.
+  A Raspberry Pi 4 gains about 3 fps in one scene. A Raspberry Pi 5 gains
+  nothing, so it stays off there (#1078, #1080, #1082)
+- an easy scene no longer drops to about 36 fps for seconds at a time on a
+  Raspberry Pi 4 (#1081)
+- an app without platform views holds three full-screen buffers instead of six
+  or seven, which saves about 40 MB on a Raspberry Pi 4 and 5 at 1280x1440
+  (#1083)
+- one display call a frame instead of about four, and no polling for the flip.
+  A frame costs 6 to 11 % less CPU time on a Raspberry Pi 4 (#1087)
+- framed mode, with a view smaller than the display, is 3 to 9 times as fast on
+  a Raspberry Pi 4 and 5 (#1085)
+- on display controllers with several primary planes, frames drawn with GL show
+  after a commit with planes. Every flip failed before, and in direct-overlay
+  mode the screen stayed empty (#1079)
+- `msaa_samples` works with drivers that refuse to resolve into a scanout
+  buffer, if they have `GL_EXT_multisampled_render_to_texture` (#1079)
+
+### Vulkan
+
+- on NVIDIA's proprietary driver, drm-kms-vulkan shows a correct picture. On a
+  Jetson Orin it was unreadable (#1092)
+- drm-kms-vulkan no longer loses frames that take the GPU longer than 100 ms
+  (#1091)
+- wayland-vulkan starts frames on time and keeps the GPU busy. On an AMD
+  desktop, a heavy 3D scene goes from 45 to 60 fps, and light scenes reach the
+  screen in 17 ms instead of 33. This needs Mesa 25.0 or later and a compositor
+  with `wp_fifo_manager_v1`; without them the pacing stays as it was (#1088)
+- the shell warns when Impeller runs on a Raspberry Pi with Mesa before 26.3.
+  On a Raspberry Pi 5 with 26.2.2, Rive scenes that hold 60 fps on 26.3.3 run at
+  2 to 10. Use a newer Mesa, Skia or an EGL backend (#1090)
+
+### Fixes
+
+- a stop request ends the shell even if a graphics driver or a plugin is stuck.
+  It kept the display until SIGKILL (#1093)
+- plugins that draw textures from their own threads no longer crash the shell
+  when two of them do so at once (#1086)
+- on Wayland, an app no longer freezes with an empty window when the compositor
+  does not report a frame's presentation. Mutter does this for some frames as a
+  window opens (#1089)
+
 ## v3.2.2
 
 Fixes for Impeller on the Vulkan backends, for GL textures, and for the GL
