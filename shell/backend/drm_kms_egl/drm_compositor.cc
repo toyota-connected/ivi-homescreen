@@ -1098,6 +1098,7 @@ bool DrmCompositor::InitPlaneAllocator() {
       scene_cfg.crtc_id = out_.crtc_id();
       scene_cfg.connector_id = out_.connector_id();
       scene_cfg.mode = out_.mode();
+      scene_cfg.plane_registry = &*plane_registry_;
       auto scene = drm::scene::LayerScene::create(
           const_cast<drm::Device&>(card_device()), scene_cfg);
       if (!scene) {
