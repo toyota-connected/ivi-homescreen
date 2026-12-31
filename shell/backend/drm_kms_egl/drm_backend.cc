@@ -533,6 +533,7 @@ DrmBackend::~DrmBackend() {
   const bool egl_destroys_gbm_device =
       ihs::egl::DestroysGbmDeviceAtExit(egl_display_);
 
+  ReturnScanoutBuffers();
   if (egl_display_ != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display_, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    EGL_NO_CONTEXT);
@@ -558,14 +559,8 @@ DrmBackend::~DrmBackend() {
     drmModeFreeCrtc(saved_crtc_);
   }
 
-  // The framebuffers belong to the buffers (see FbForBo), and go when
-  // gbm_surface_destroy destroys them.
-  if (pending_bo_) {
-    gbm_surface_release_buffer(gbm_surface_, pending_bo_);
-  }
-  if (current_bo_) {
-    gbm_surface_release_buffer(gbm_surface_, current_bo_);
-  }
+  // The framebuffers belong to the buffers (see FbForBo), and go with them:
+  // with the EGL surface above, or here at the latest.
   if (gbm_surface_) {
     gbm_surface_destroy(gbm_surface_);
   }
@@ -1771,14 +1766,15 @@ void DrmBackend::NotifyExtentAdopted() {
 
 // Drop the scanout surfaces and everything naming their buffers. The order
 // mirrors the destructor's, which is the one this backend is proven on:
-// unbind so the driver stops holding the surface, drop the EGL surface, then
-// the KMS FBs and the buffers they named, then the GBM surface those buffers
-// came out of. A buffer still bound to the CRTC survives the RmFB -- the
+// give the buffers back, unbind so the driver stops holding the surface, drop
+// the EGL surface, then the GBM surface. The buffers and their KMS FBs go with
+// one of the two. A buffer still bound to the CRTC survives the RmFB -- the
 // kernel holds its own reference until the next modeset replaces it, which is
 // what the caller arms mode_set_ = false for.
 //
 // Raster thread only, and only with the flip path quiesced.
 void DrmBackend::DestroyScanoutSurfaces() {
+  ReturnScanoutBuffers();
   if (egl_display_ != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display_, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    EGL_NO_CONTEXT);
@@ -1787,6 +1783,13 @@ void DrmBackend::DestroyScanoutSurfaces() {
       egl_surface_ = EGL_NO_SURFACE;
     }
   }
+  if (gbm_surface_ != nullptr) {
+    gbm_surface_destroy(gbm_surface_);
+    gbm_surface_ = nullptr;
+  }
+}
+
+void DrmBackend::ReturnScanoutBuffers() {
   pending_fb_ = 0;
   if (pending_bo_ != nullptr) {
     gbm_surface_release_buffer(gbm_surface_, pending_bo_);
@@ -1796,10 +1799,6 @@ void DrmBackend::DestroyScanoutSurfaces() {
   if (current_bo_ != nullptr) {
     gbm_surface_release_buffer(gbm_surface_, current_bo_);
     current_bo_ = nullptr;
-  }
-  if (gbm_surface_ != nullptr) {
-    gbm_surface_destroy(gbm_surface_);
-    gbm_surface_ = nullptr;
   }
 }
 

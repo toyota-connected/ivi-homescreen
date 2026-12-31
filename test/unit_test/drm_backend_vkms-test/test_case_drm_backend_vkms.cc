@@ -63,6 +63,8 @@
 #include "view/compositor_surface_interface.h"
 #include "view/flutter_view.h"
 
+#include "scanout_order.h"
+
 #include "ihs/platform_view.h"
 #include "ihs/platform_view_host.h"
 
@@ -1070,6 +1072,24 @@ TEST_F(DrmBackendVkms, EachScanoutBufferGetsOneFramebuffer) {
   EXPECT_LE(backend_->FramebuffersMadeForTest(), 4u)
       << "a framebuffer per frame rather than per buffer";
   compositor_->UnregisterSurface(31);
+}
+
+// The buffer on screen goes back to the GBM surface at shutdown while the EGL
+// surface is still there. It went back after, into state the driver had freed,
+// and NVIDIA's crashed on every exit.
+TEST_F(DrmBackendVkms, TheLastBufferGoesBackBeforeItsSurfaceGoes) {
+  auto view = std::make_shared<FakePlatformView>(32);
+  view->set_texture(tex_);
+  compositor_->RegisterSurface(32, view);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(PresentPlatformView(32)) << "present " << i;
+  }
+  compositor_->UnregisterSurface(32);
+  const scanout_order::Watch watch;
+  backend_.reset();
+  EXPECT_TRUE(watch.surface_gone);
+  EXPECT_GT(watch.returned, 0);
+  EXPECT_EQ(watch.returned_late, 0);
 }
 
 // A present takes a view's texture once and draws what it took. It used to
