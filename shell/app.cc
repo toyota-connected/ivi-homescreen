@@ -64,6 +64,17 @@
 // (woken via the MainLoopWaker eventfd).
 volatile sig_atomic_t running = 1;
 
+static bool shutdown_failed = false;
+
+void RequestFailedShutdown() {
+  shutdown_failed = true;
+  RequestShutdown();
+}
+
+bool ShutdownFailed() {
+  return shutdown_failed;
+}
+
 void RequestShutdown() {
   running = 0;
   shutdown_guard::Arm();

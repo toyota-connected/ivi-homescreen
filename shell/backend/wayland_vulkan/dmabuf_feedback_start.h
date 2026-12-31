@@ -20,6 +20,8 @@
 
 #include <wayland-client.h>
 
+#include "wayland/startup_sync.h"
+
 // Include after the generated linux_dmabuf_client.hpp and wl/linux_dmabuf.hpp.
 #include <wl/dmabuf_feedback.hpp>
 
@@ -49,11 +51,15 @@ DmabufFeedbackSource StartDmabufFeedback(wl::DmabufFeedback<App>& feedback,
     return DmabufFeedbackSource::kNone;
   }
   if (feedback.StartSurface(display, surface)) {
-    wl_display_roundtrip(display);
+    if (!ivi::StartupRoundtrip(display)) {
+      return DmabufFeedbackSource::kNone;
+    }
     return DmabufFeedbackSource::kSurface;
   }
   if (feedback.BoundVersion() == 3) {
-    wl_display_roundtrip(display);
+    if (!ivi::StartupRoundtrip(display)) {
+      return DmabufFeedbackSource::kNone;
+    }
     feedback.CommitLegacy();
     return DmabufFeedbackSource::kFormatEvents;
   }

@@ -22,11 +22,13 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <utility>
 
 #include "asio/io_context.hpp"
 #include "asio/steady_timer.hpp"
+#include "backend/common/flip_grace.h"
 #include "logging/logging.h"
 #include "vsync/ivsync_provider.h"
 
@@ -74,21 +76,31 @@ class StallDetector {
   /// is not due yet, so such a tick is exempt. Called on the io_context.
   using StillDrawing = std::function<bool()>;
 
+  /// The GPU has drawn one frame for FlipWaitBudget::kLimit and no flip came in
+  /// that time. Its buffers may still belong to scanout, so there is no going
+  /// on: expected not to return. Called on the io_context.
+  using GpuStalled = std::function<void()>;
+
+  using Clock = std::chrono::steady_clock;
+
   /// @param vsync    provider owning the baton
   /// @param paused   true while the session is revoked; such a tick is exempt
   /// @param clear    see ClearLatch
   /// @param tag      log prefix, e.g. "DrmBackend"
   /// @param drawing  see StillDrawing; may be empty
+  /// @param stalled  see GpuStalled; may be empty
   StallDetector(ivi::IVsyncProvider& vsync,
                 const std::atomic<bool>& paused,
                 ClearLatch clear,
                 const char* tag,
-                StillDrawing drawing = {})
+                StillDrawing drawing = {},
+                GpuStalled stalled = {})
       : vsync_(vsync),
         paused_(paused),
         clear_(std::move(clear)),
         tag_(tag),
-        drawing_(std::move(drawing)) {}
+        drawing_(std::move(drawing)),
+        stalled_(std::move(stalled)) {}
 
   StallDetector(const StallDetector&) = delete;
   StallDetector& operator=(const StallDetector&) = delete;
@@ -115,7 +127,7 @@ class StallDetector {
   }
 
   /// One tick. Public so a test can drive it without waiting out the threshold.
-  void Tick() {
+  void Tick(const Clock::time_point now = Clock::now()) {
     // A revoked session is not a stall. The kernel sends no flip event for a
     // commit made before the revoke, and the latch stays up until resume clears
     // it -- so every VT switch-out longer than the threshold would read exactly
@@ -123,16 +135,27 @@ class StallDetector {
     // tick after resume pairs with a pre-pause one.
     if (paused_.load(std::memory_order_acquire)) {
       last_parked_ = false;
+      drawing_since_.reset();
       return;
     }
 
     // Nor is a frame that takes the GPU longer than a tick. Clearing the latch
     // would send the next commit into a flip still to come: EBUSY, and a lost
     // frame. Forgetting the last tick gives the flip a whole one once drawn.
+    // The present path cannot end a GPU that never finishes: with one frame in
+    // flight it does not run again before the flip.
     if (drawing_ && drawing_()) {
       last_parked_ = false;
+      const uint64_t shown = flips_.load(std::memory_order_acquire);
+      if (!drawing_since_ || shown != drawing_flips_) {
+        drawing_since_ = now;
+        drawing_flips_ = shown;
+      } else if (stalled_ && now - *drawing_since_ >= FlipWaitBudget::kLimit) {
+        stalled_();
+      }
       return;
     }
+    drawing_since_.reset();
 
     // A baton parked by SetParked is a deliberate stop (a view whose output
     // went away), not a stall -- it has no flip to wait for, and unparking
@@ -223,11 +246,14 @@ class StallDetector {
   ClearLatch clear_;
   const char* tag_;
   StillDrawing drawing_;
+  GpuStalled stalled_;
 
   std::unique_ptr<asio::steady_timer> timer_;
   std::atomic<uint64_t> flips_{0};
   uint64_t last_flips_{0};
   bool last_parked_{false};
+  std::optional<Clock::time_point> drawing_since_;
+  uint64_t drawing_flips_{0};
   uint64_t recoveries_{0};
   bool warned_{false};
 };

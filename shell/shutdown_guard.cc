@@ -45,7 +45,7 @@ constexpr std::chrono::milliseconds kMaxLimit{3'600'000};
 // How long the last steps may take before the kernel ends the process.
 constexpr unsigned kLastStepsSeconds = 2;
 
-[[noreturn]] void Leave(const std::chrono::milliseconds limit) {
+void ArmLastResortAlarm() {
   // The logger or a quick_exit handler could wait for a lock that a stuck
   // thread holds. SIGALRM's default action does not wait for anything.
   std::signal(SIGALRM, SIG_DFL);
@@ -54,6 +54,10 @@ constexpr unsigned kLastStepsSeconds = 2;
   sigaddset(&alarm_only, SIGALRM);
   pthread_sigmask(SIG_UNBLOCK, &alarm_only, nullptr);
   alarm(kLastStepsSeconds);
+}
+
+[[noreturn]] void Leave(const std::chrono::milliseconds limit) {
+  ArmLastResortAlarm();
 
   // Straight to stderr first, which needs no lock.
   constexpr std::string_view kMessage =
@@ -90,6 +94,18 @@ constexpr unsigned kLastStepsSeconds = 2;
 }
 
 }  // namespace
+
+[[noreturn]] void ExitOnFlipStall() {
+  // The compositor destructor waits on the same flip. Skip it, but still
+  // run quick-exit handlers to restore the console keyboard mode.
+  ArmLastResortAlarm();
+  constexpr std::string_view message =
+      "homescreen: GPU flip stalled, exiting without releasing scanout "
+      "buffers\n";
+  const ssize_t n = write(STDERR_FILENO, message.data(), message.size());
+  (void)n;
+  std::quick_exit(EXIT_FAILURE);
+}
 
 std::chrono::milliseconds LimitFromEnv() {
   const char* text = std::getenv("IVI_SHUTDOWN_TIMEOUT_MS");

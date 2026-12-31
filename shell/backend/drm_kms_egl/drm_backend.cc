@@ -78,6 +78,7 @@
 #include "shell/platform/homescreen/flutter_desktop_engine_state.h"
 #include "shell/platform/homescreen/flutter_desktop_texture_registrar.h"
 #include "shell/platform/homescreen/flutter_desktop_view_controller_state.h"
+#include "shutdown_guard.h"
 #include "task_runner.h"
 
 #if BUILD_COMPOSITOR
@@ -2200,7 +2201,16 @@ void DrmBackend::BuildStallDetector() {
 #endif
         return flip_pending_.exchange(false, std::memory_order_acq_rel);
       },
-      "DrmBackend");
+      "DrmBackend",
+      [this]() {
+#if BUILD_COMPOSITOR
+        return compositor_ && compositor_->planes_active() &&
+               compositor_->SceneFencePending();
+#else
+        return false;
+#endif
+      },
+      shutdown_guard::ExitOnFlipStall);
 }
 
 void DrmBackend::SetPlatformTaskRunner(TaskRunner* runner) {

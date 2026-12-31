@@ -63,6 +63,15 @@ class ShutdownGuard : public ::testing::Test {
 
 using ShutdownGuardDeathTest = ShutdownGuard;
 
+TEST_F(ShutdownGuardDeathTest, FlipStallRunsQuickExitHandlers) {
+  EXPECT_EXIT(
+      {
+        std::at_quick_exit([] { Say("console restored"); });
+        shutdown_guard::ExitOnFlipStall();
+      },
+      ::testing::ExitedWithCode(EXIT_FAILURE), "console restored");
+}
+
 TEST_F(ShutdownGuardDeathTest, SignalEndsAStuckTeardown) {
   EXPECT_EXIT(
       {

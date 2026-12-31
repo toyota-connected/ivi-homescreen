@@ -373,6 +373,7 @@ add_subdirectory(backing_store_pool-test)
 # gl_process_resolver-test above.
 if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_WAYLAND_VULKAN)
     add_subdirectory(wayland_vsync_grid-test)
+    add_subdirectory(wayland_io-test)
 endif ()
 if (BUILD_BACKEND_DRM_KMS_VULKAN)
     add_subdirectory(drm_mode_divergence-test)

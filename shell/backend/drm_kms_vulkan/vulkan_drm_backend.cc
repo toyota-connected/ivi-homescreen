@@ -72,6 +72,7 @@
 #include "backend/common/sync_file_time.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_egl/scene_layer_source_vk.h"
+#include "shutdown_guard.h"
 #include "view/paint_region.h"
 #if BUILD_HUD
 #include "backend/hud/vulkan_hud.h"
@@ -1099,21 +1100,27 @@ struct VulkanDrmBackend::CompositorState {
   mutable std::mutex flip_wake_mu;
   mutable std::condition_variable flip_wake_cv;
   // Wait for the flip in flight, and say how many ms that took. Bounded,
-  // because an event can be lost, but not while the GPU still draws the frame:
-  // its flip is not due yet. Going on then would get the next frame refused
-  // with EBUSY, and hand out a buffer that is still on screen.
+  // with separate outcomes for a lost event and a GPU stall. Proceeding
+  // during a stall could hand out a buffer that is still on screen.
   uint32_t AwaitFlip() const {
     constexpr std::chrono::milliseconds kTimeout{100};
     const auto start = std::chrono::steady_clock::now();
+    const FlipWaitBudget budget(start);
     auto deadline = start + kTimeout;
     while (flip_pending.load(std::memory_order_acquire)) {
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline) {
         const auto left = FlipGrace(kTimeout);
-        if (left.count() <= 0) {
+        const auto result = budget.Extend(now, left, deadline);
+        if (result == FlipWaitBudget::Result::kGraceExpired) {
           break;
         }
-        deadline = now + left;
+        if (result == FlipWaitBudget::Result::kStalled) {
+          if (!flip_pending.load(std::memory_order_acquire)) {
+            break;
+          }
+          shutdown_guard::ExitOnFlipStall();
+        }
       }
       // Woken by the flip. The slice bounds the wait where the flag is cleared
       // without a wake, as a pause does.
@@ -2791,7 +2798,8 @@ void VulkanDrmBackend::BuildStallDetector() {
         return was_up;
       },
       "VulkanDrmBackend",
-      [this]() { return compositor_ && compositor_->StillDrawing(); });
+      [this]() { return compositor_ && compositor_->StillDrawing(); },
+      shutdown_guard::ExitOnFlipStall);
 }
 
 void VulkanDrmBackend::StopVsyncMonitor() {

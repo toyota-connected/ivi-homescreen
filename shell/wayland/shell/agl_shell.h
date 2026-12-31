@@ -52,7 +52,7 @@ class AglShell final : public XdgShell, public IShellWindowManager {
                                    std::string_view interface,
                                    uint32_t version) override;
 
-  // Roundtrip for agl_shell.bound_ok / bound_fail (v2+). No-op if agl_shell was
+  // Wait for agl_shell.bound_ok / bound_fail (v2+). No-op if agl_shell was
   // not advertised.
   [[nodiscard]] bool Sync(wl_display* display) override;
 
@@ -82,12 +82,10 @@ class AglShell final : public XdgShell, public IShellWindowManager {
 
   // --- wl::AglShellHandler<AglShell> callbacks -----------------------------
   void OnAglBoundOk() {
-    bound_pending_ = false;
     bound_received_ = true;
     bound_ok_ = true;
   }
   void OnAglBoundFail() {
-    bound_pending_ = false;
     bound_received_ = true;
     bound_ok_ = false;
   }
@@ -101,7 +99,6 @@ class AglShell final : public XdgShell, public IShellWindowManager {
   wl::WlPtr<wl::AglShellHandler<AglShell>> agl_shell_;
   OutputResolver output_resolver_;
   uint32_t agl_version_{0};
-  bool bound_pending_{false};
   // bound_ok/bound_fail can arrive during display-init roundtrips, before
   // Sync() runs. This latches that it was seen so Sync() doesn't then wait for
   // a second event that never comes.

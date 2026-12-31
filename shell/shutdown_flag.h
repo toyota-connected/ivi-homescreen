@@ -33,3 +33,8 @@ extern volatile sig_atomic_t running;
 // time limit on the teardown that follows (shutdown_guard.h). Async-signal-
 // safe -- a sig_atomic_t store and eventfd writes.
 void RequestShutdown();
+
+// Reactor thread only. Allow normal teardown and report failure to the
+// supervisor.
+void RequestFailedShutdown();
+bool ShutdownFailed();
