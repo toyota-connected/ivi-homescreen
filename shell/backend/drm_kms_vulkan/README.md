@@ -129,7 +129,7 @@ views reach a KMS plane.
 |---|---|---|
 | `auto` (default) | compositor | compositor on an engine that can (3.52 and later), else root surface |
 | `planes` | compositor | compositor |
-| `gl` | root surface | root surface |
+| `gl`, `root` | root surface | root surface |
 
 **The compositor under Impeller needs engine support.** Engines before 3.52
 cannot render Impeller into a Vulkan backing store: the embedder logs
@@ -367,7 +367,7 @@ loader is dlopen'd, never linked).
 | `--drm-device <node>` | KMS device with the connectors (display controller node) |
 | `--drm-mode <W>x<H>[@<R>]` | Select the scanout mode (`R` = integer refresh Hz); unset = connector preferred |
 | `--drm-rotation <0\|90\|180\|270>` | Rotate the scanout (see Rotation) |
-| `--drm-compositor <auto\|planes\|gl>` | Compositor (one plane per layer) or root surface; see [Impeller](#impeller) |
+| `--drm-compositor <auto\|planes\|gl\|root>` | Compositor (one plane per layer) or root surface; see [Impeller](#impeller) |
 | `--drm-list-modes` | Report each connector's modes and which planes can rotate, then exit |
 | `--input-transform "<name-substring>=<0\|90\|180\|270>[,flip-x][,flip-y]"` | Per-device pointer transform, matched on the libinput device-name substring (repeatable; first match wins) |
 | `--disable-cursor` | Disable the KMS HW cursor |

@@ -241,7 +241,9 @@ Usage:
                                 always turns it on the GPU. Refused by the 
                                 software backends; ignored on Wayland, where 
                                 the compositor rotates
-      --drm-compositor arg      DRM compositor strategy: auto|planes|gl
+      --drm-compositor arg      DRM compositor strategy: auto|planes|gl|root. 
+                                root draws no platform views, and on 
+                                drm-kms-egl redraws only what changed
       --wayland-compositor arg  wayland-vulkan: the compositor or the root 
                                 surface: auto|on|off. auto takes the root 
                                 surface under Impeller on an engine before 3.52
@@ -365,7 +367,7 @@ with `BUILD_SECURITY_HARDENING=ON`; `all` = always.
 | `[view.backend]` | `type` | `string` | `(env-aware)` | `wayland-egl\|wayland-vulkan\|drm-kms-egl\|drm-kms-vulkan\|software\|wayland-leased-drm[-egl\|-vulkan\|-software]\|drm-lease-manager[-egl\|-vulkan\|-software]` | all |
 | `[view.backend.drm]` | `allow_nonblock_modeset` | `string` | `auto` | `auto\|yes\|no` | drm |
 | `[view.backend.drm]` | `async_flip` | `string` | `auto` | `auto\|yes\|no` | drm |
-| `[view.backend.drm]` | `compositor` | `string` | `auto` | `auto\|planes\|gl` | drm |
+| `[view.backend.drm]` | `compositor` | `string` | `auto` | `auto\|planes\|gl\|root` | drm |
 | `[view.backend.drm]` | `connector` | `string` | `(rank-pick)` | `e.g. eDP-1, HDMI-A-1` | drm/sw |
 | `[view.backend.drm]` | `device` | `string` | `(rank-pick)` | `/dev/dri/by-path/<path>-card or /dev/dri/cardN` | drm/sw |
 | `[view.backend.drm]` | `explicit_sync` | `string` | `auto` | `auto\|yes\|no` | drm |

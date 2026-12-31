@@ -177,6 +177,9 @@ drm_config::Compositor ParseCompositor(const std::optional<std::string>& s) {
   if (*s == "gl") {
     return drm_config::Compositor::kGl;
   }
+  if (*s == "root") {
+    return drm_config::Compositor::kRoot;
+  }
   ihs::log::warn("[FlutterView] drm-compositor '{}' unrecognized; using auto",
                  *s);
   return drm_config::Compositor::kAuto;

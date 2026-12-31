@@ -38,6 +38,7 @@
 
 #include "asio/posix/stream_descriptor.hpp"
 #include "asio/steady_timer.hpp"
+#include "backend/common/damage_since.h"
 #include "backend/common/stall_detector.h"
 
 #include <drm-cxx/core/device.hpp>
@@ -83,7 +84,9 @@ namespace drm_config {
 
 // Each user-facing knob is tristate: kAuto lets DriverProbe resolve it
 // based on cap queries + driver name. Explicit values override the probe.
-enum class Compositor : uint8_t { kAuto, kPlanes, kGl };
+// kRoot: as kAuto, but Flutter draws one picture and no platform views, and
+// only what changed of it. The Vulkan backend's kGl is that already.
+enum class Compositor : uint8_t { kAuto, kPlanes, kGl, kRoot };
 enum class Modeset : uint8_t { kAuto, kLegacy, kAtomic };
 enum class TriState : uint8_t { kAuto, kYes, kNo };
 // 32-bit formats + RGB565. Byte order matters for scanout: XRGB vs. XBGR
@@ -276,6 +279,18 @@ class DrmBackend : public Backend, public IFlipSink {
   bool TextureClearCurrent() override;
   FlutterRendererConfig GetRenderConfig() override;
   FlutterCompositor GetCompositorConfig() override;
+#if BUILD_COMPOSITOR
+  // Whether the engine gets a root surface (--drm-compositor=root) in place of
+  // a FlutterCompositor. Settled once the engine's switches are.
+  [[nodiscard]] bool UsesRootSurface() const;
+  // The root surface's callbacks, in the order the engine makes them for a
+  // frame. Raster thread, with the engine's context current.
+  uint32_t BeginRootFrame(const FlutterSize& size);
+  // What the frame begun must draw over, besides what it changes. Valid until
+  // the next call.
+  const FlutterRect& RootFrameDamage();
+  bool PresentRootFrame(const FlutterPresentInfo& info);
+#endif
   bool GetEglContext(BackendEglContext* out) const override;
   [[nodiscard]] uint64_t GetKmsDevice() const override;
   [[nodiscard]] uint32_t PlatformViewLatchLeadNs() const override;
@@ -987,7 +1002,21 @@ class DrmBackend : public Backend, public IFlipSink {
 #endif
 
 #if BUILD_COMPOSITOR
+  // Hands the engine the compositor's buffers as its root surface.
+  void ConfigureRootSurface(FlutterOpenGLRendererConfig& gl);
+  void ReleaseRootStore();
+  FlutterCompositor LayerCompositorConfig();
+
   std::unique_ptr<DrmCompositor> compositor_{};
+  // The root surface's state; raster thread only. Null with a compositor.
+  struct RootSurface {
+    FlutterCompositor compositor{};
+    std::optional<FlutterBackingStore> store;  // the frame being drawn
+    FlutterSize size{};
+    homescreen::DamageSince damage;
+    FlutterRect existing{};  // what populate_existing_damage points at
+  };
+  std::unique_ptr<RootSurface> root_;
   // view_id -> the compositor that scans that view out to its output.
   // Seeded {0 -> compositor_} (the implicit view on this backend's CRTC); App
   // registers additional views on sibling backends' compositors via

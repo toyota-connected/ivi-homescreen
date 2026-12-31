@@ -339,7 +339,7 @@ Typical first-run log lines worth reading:
 | `--drm-connector=<name>` | Pin a specific connector (e.g. `eDP-1`, `HDMI-A-1`) |
 | `--drm-list-modes[=<dev>]` | Print every connector + its modes, then exit |
 | `--drm-mode=<W>x<H>@<R>` | Pin a specific mode (e.g. `1920x1080@120`); default = preferred mode |
-| `--drm-compositor=auto\|planes\|gl` | Force compositor strategy |
+| `--drm-compositor=auto\|planes\|gl\|root` | Force compositor strategy; `root` redraws only what changed, see [Partial repaint](#partial-repaint) |
 | `--drm-modeset=auto\|legacy\|atomic` | Force modeset API |
 | `--drm-allow-nonblock-modeset=auto\|yes\|no` | Override `NONBLOCK \| ALLOW_MODESET` quirk |
 | `--drm-primary-format=auto\|xrgb8888\|xbgr8888\|argb8888\|abgr8888\|rgb565` | Force primary plane format |
@@ -353,6 +353,21 @@ Typical first-run log lines worth reading:
 
 Every `--drm-*` flag has a `HOMESCREEN_DRM_*` env-var equivalent and a
 `view.drm_*` TOML key. CLI > env > TOML.
+
+### Partial repaint
+
+With a compositor, which platform views need, Flutter redraws the whole view for
+every frame. `--drm-compositor=root` gives it one surface instead. It then
+redraws only what changed since the buffer it draws into was last used, and the
+backend shows that buffer as before: on a plane where `auto` would, with the
+same fences and pacing.
+
+Use it for an app without platform views whose picture mostly stands still.
+On a Raspberry Pi 4, a 1280x1440 page of cards with one spinner took 12 % less
+CPU time with it; a picture that changes all over gains nothing.
+Platform views are not shown. Textures (video, camera) are drawn as usual. It
+needs Skia and a single output; under Impeller or with added outputs the log
+says so and `auto` is used.
 
 ### Frame pacing
 

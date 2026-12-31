@@ -272,6 +272,7 @@ Resolved Resolve(const int drm_fd,
       r.use_plane_compositor = true;
       break;
     case drm_config::Compositor::kAuto:
+    case drm_config::Compositor::kRoot:
       r.use_plane_compositor =
           atomic_ok && primary_plane != 0 && overlay_count >= 1;
       break;

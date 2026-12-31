@@ -877,6 +877,112 @@ TEST_F(DrmBackendVkms, AnIntegerVertexAttributeSurvivesTheStateGuards) {
   EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
 }
 
+// --drm-compositor=root: the engine draws only what changed, so a buffer that
+// comes round again has to be told of every frame it missed.
+class DrmBackendVkmsRoot : public DrmBackendVkmsBase {
+ protected:
+  void Configure(DrmConfig& cfg) override {
+    cfg.compositor = drm_config::Compositor::kRoot;
+    content_w_ = card_.mode_w;
+    content_h_ = card_.mode_h;
+  }
+
+  // What Skia does with a frame that changes @p change to @p rgb: draw the
+  // picture so far, clipped to what the buffer missed and to the change.
+  // Returns the pixels drawn, 0 for a frame that failed.
+  double Frame(const FlutterRect& change, const uint32_t rgb) {
+    const FlutterSize size{static_cast<double>(content_w_),
+                           static_cast<double>(content_h_)};
+    const uint32_t fbo = backend_->BeginRootFrame(size);
+    if (fbo == 0) {
+      return 0;
+    }
+    const FlutterRect missed = backend_->RootFrameDamage();
+    picture_.emplace_back(change, rgb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glEnable(GL_SCISSOR_TEST);
+    for (const FlutterRect& clip : {missed, change}) {
+      for (const auto& [rect, color] : picture_) {
+        const FlutterRect r{std::max(rect.left, clip.left),
+                            std::max(rect.top, clip.top),
+                            std::min(rect.right, clip.right),
+                            std::min(rect.bottom, clip.bottom)};
+        if (r.right <= r.left || r.bottom <= r.top) {
+          continue;
+        }
+        // Rows count from the bottom in GL, from the top in the engine.
+        glScissor(static_cast<GLint>(r.left),
+                  static_cast<GLint>(size.height - r.bottom),
+                  static_cast<GLsizei>(r.right - r.left),
+                  static_cast<GLsizei>(r.bottom - r.top));
+        glClearColor(static_cast<float>(color >> 16 & 0xFF) / 255.0F,
+                     static_cast<float>(color >> 8 & 0xFF) / 255.0F,
+                     static_cast<float>(color & 0xFF) / 255.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    FlutterRect frame = change;
+    FlutterPresentInfo info{};
+    info.struct_size = sizeof(info);
+    info.fbo_id = fbo;
+    info.frame_damage.num_rects = 1;
+    info.frame_damage.damage = &frame;
+    if (!backend_->PresentRootFrame(info)) {
+      return 0;
+    }
+    return (missed.right - missed.left) * (missed.bottom - missed.top) +
+           (change.right - change.left) * (change.bottom - change.top);
+  }
+
+  std::vector<std::pair<FlutterRect, uint32_t>> picture_;
+};
+
+TEST_F(DrmBackendVkmsRoot, APictureDrawnInPartsIsShownWhole) {
+  ASSERT_TRUE(backend_->UsesRootSurface());
+  EXPECT_EQ(backend_->GetCompositorConfig().present_view_callback, nullptr);
+  ASSERT_NE(backend_->GetRenderConfig().open_gl.populate_existing_damage,
+            nullptr);
+  ASSERT_TRUE(backend_->MakeCurrent());
+  const double w = content_w_;
+  const double h = content_h_;
+  ASSERT_GT(Frame({0, 0, w, h}, 0x000000FFu), 0);
+  // One tile a frame along the diagonal; each must still be there at the end.
+  constexpr int kTiles = 12;
+  double drawn = 0;
+  for (int i = 0; i < kTiles; ++i) {
+    drawn = Frame({w * i / kTiles, h * i / kTiles, w * (i + 1) / kTiles,
+                   h * (i + 1) / kTiles},
+                  i % 2 == 0 ? 0x00FF0000u : 0x0000FF00u);
+    ASSERT_GT(drawn, 0) << i;
+  }
+  EXPECT_LT(drawn, w * h / 4) << "the whole picture is drawn every frame";
+#if IHS_TEST_HAVE_CAPTURE
+  for (int i = 0; i < 200 && backend_->compositor()->IsFlipPending(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const drm::capture::Image image = Snapshot("root_partial");
+  ASSERT_FALSE(image.empty());
+  // The snapshot leaves out the mirroring the plane does, where it does it.
+  const auto raw = [&image](const double x, const double y) {
+    return image.pixels()[static_cast<size_t>(y) * image.width() +
+                          static_cast<size_t>(x)] &
+           0x00FFFFFFu;
+  };
+  const bool mirrored = raw(w * 0.5 / kTiles, h * 0.5 / kTiles) == 0x000000FFu;
+  const auto at = [&](const double x, const double y) {
+    return raw(x, mirrored ? h - 1 - y : y);
+  };
+  for (int i = 0; i < kTiles; ++i) {
+    EXPECT_EQ(at(w * (i + 0.5) / kTiles, h * (i + 0.5) / kTiles),
+              i % 2 == 0 ? 0x00FF0000u : 0x0000FF00u)
+        << "tile " << i;
+  }
+  EXPECT_EQ(at(w * 0.9, h * 0.1), 0x000000FFu);
+  EXPECT_EQ(at(w * 0.1, h * 0.9), 0x000000FFu);
+#endif
+}
+
 // The GL compositor with a 1 us repaint window: every composite starts too
 // late for its vblank.
 class DrmBackendVkmsTightWindow : public DrmBackendVkms {

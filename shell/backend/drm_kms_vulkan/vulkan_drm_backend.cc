@@ -5951,7 +5951,8 @@ bool VulkanDrmBackend::EngineRendersImpeller() {
 
 bool VulkanDrmBackend::UsesCompositor() const {
 #if BUILD_COMPOSITOR
-  if (compositor_mode_ == drm_config::Compositor::kGl) {
+  if (compositor_mode_ == drm_config::Compositor::kGl ||
+      compositor_mode_ == drm_config::Compositor::kRoot) {
     return false;
   }
   // Impeller needs an engine that renders it into Vulkan backing stores
@@ -6433,9 +6434,11 @@ FlutterCompositor VulkanDrmBackend::GetCompositorConfig() {
   // backend implements. Platform views do not reach a KMS plane on that path,
   // so it is a real reduction, logged rather than silent.
   const bool impeller = ihs::engine_switches::ImpellerActive();
-  if (compositor_mode_ == drm_config::Compositor::kGl) {
+  if (compositor_mode_ == drm_config::Compositor::kGl ||
+      compositor_mode_ == drm_config::Compositor::kRoot) {
     ihs::log::info(
-        "[VulkanDrmBackend] --drm-compositor gl: presenting through the root "
+        "[VulkanDrmBackend] --drm-compositor gl or root: presenting through "
+        "the root "
         "surface; platform-view layers will not reach a KMS plane");
     return compositor;
   }

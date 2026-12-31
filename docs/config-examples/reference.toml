@@ -183,8 +183,8 @@
   # type=string default=auto values=auto|yes|no applies=drm
   async_flip =
 
-  # Compositor strategy.
-  # type=string default=auto values=auto|planes|gl applies=drm
+  # Compositor strategy. root gives Flutter one surface and no platform views; on drm-kms-egl Flutter (Skia) then redraws only what changed.
+  # type=string default=auto values=auto|planes|gl|root applies=drm
   compositor =
 
   # Connector to drive.

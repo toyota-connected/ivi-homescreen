@@ -518,6 +518,7 @@ DrmBackend::~DrmBackend() {
   }
   extra_outputs_.clear();
   retired_compositors_.clear();
+  ReleaseRootStore();
   compositor_.reset();
   other_cards_.clear();
 #endif
@@ -2962,7 +2963,11 @@ FlutterRendererConfig DrmBackend::GetRenderConfig() {
     return BackendFromState(user_data)->MakeResourceCurrent();
   };
   config.open_gl.fbo_reset_after_present = false;
-#if !BUILD_COMPOSITOR
+#if BUILD_COMPOSITOR
+  if (UsesRootSurface()) {
+    ConfigureRootSurface(config.open_gl);
+  }
+#else
   ConfigureTurn(config.open_gl);
 #endif
   config.open_gl.gl_proc_resolver = [](void* /*userdata*/,
@@ -2984,7 +2989,135 @@ FlutterRendererConfig DrmBackend::GetRenderConfig() {
   return config;
 }
 
+#if BUILD_COMPOSITOR
+bool DrmBackend::UsesRootSurface() const {
+  return cfg_.compositor == drm_config::Compositor::kRoot &&
+         !ihs::engine_switches::ImpellerActive() && extra_outputs_.empty();
+}
+
+void DrmBackend::ConfigureRootSurface(FlutterOpenGLRendererConfig& gl) {
+  root_ = std::make_unique<RootSurface>();
+  root_->compositor = LayerCompositorConfig();
+  gl.make_current = [](void* user_data) -> bool {
+    auto* b = BackendFromState(user_data);
+    b->compositor_->OnDrawStart();
+    return b->MakeCurrent();
+  };
+  gl.present = nullptr;
+  gl.fbo_callback = nullptr;
+  gl.fbo_reset_after_present = true;  // the next frame has another buffer
+  gl.fbo_with_frame_info_callback =
+      [](void* user_data, const FlutterFrameInfo* info) -> uint32_t {
+    return BackendFromState(user_data)->BeginRootFrame(
+        {static_cast<double>(info->size.width),
+         static_cast<double>(info->size.height)});
+  };
+  gl.populate_existing_damage = [](void* user_data, const intptr_t /*fbo*/,
+                                   FlutterDamage* damage) {
+    damage->num_rects = 1;
+    damage->damage = const_cast<FlutterRect*>(
+        &BackendFromState(user_data)->RootFrameDamage());
+  };
+  gl.present_with_info = [](void* user_data,
+                            const FlutterPresentInfo* info) -> bool {
+    return BackendFromState(user_data)->PresentRootFrame(*info);
+  };
+}
+
+uint32_t DrmBackend::BeginRootFrame(const FlutterSize& size) {
+  if (root_->store.has_value()) {
+    if (root_->size.width == size.width && root_->size.height == size.height) {
+      return root_->store->open_gl.framebuffer.name;
+    }
+    ReleaseRootStore();
+  }
+  if (size.width < 1 || size.height < 1) {
+    return 0;
+  }
+  if (root_->size.width != size.width || root_->size.height != size.height) {
+    root_->damage.Clear();
+    root_->size = size;
+  }
+  FlutterBackingStoreConfig config{};
+  config.struct_size = sizeof(config);
+  config.size = size;
+  FlutterBackingStore store{};
+  store.struct_size = sizeof(store);
+  if (!root_->compositor.create_backing_store_callback(
+          &config, &store, root_->compositor.user_data)) {
+    ihs::log::error("[DrmBackend] no buffer for the root surface; frame lost");
+    return 0;
+  }
+  root_->store = store;
+  return store.open_gl.framebuffer.name;
+}
+
+const FlutterRect& DrmBackend::RootFrameDamage() {
+  // By buffer, not by FBO: one FBO serves all of a store's buffers.
+  root_->existing =
+      root_->store.has_value()
+          ? root_->damage.Begin(DrmCompositor::BufferOf(*root_->store),
+                                root_->size)
+          : FlutterRect{0, 0, root_->size.width, root_->size.height};
+  return root_->existing;
+}
+
+bool DrmBackend::PresentRootFrame(const FlutterPresentInfo& info) {
+  if (!root_->store.has_value()) {
+    return false;
+  }
+  FlutterRect frame{0, 0, root_->size.width, root_->size.height};
+  if (info.frame_damage.num_rects == 1 && info.frame_damage.damage != nullptr) {
+    frame = info.frame_damage.damage[0];
+  }
+  root_->damage.Presented(DrmCompositor::BufferOf(*root_->store), frame);
+
+  FlutterLayer layer{};
+  layer.struct_size = sizeof(layer);
+  layer.type = kFlutterLayerContentTypeBackingStore;
+  layer.backing_store = &*root_->store;
+  layer.size = root_->size;
+  const FlutterLayer* layers[] = {&layer};
+  FlutterPresentViewInfo view{};
+  view.struct_size = sizeof(view);
+  view.layers = layers;
+  view.layers_count = 1;
+  view.user_data = root_->compositor.user_data;
+  const bool shown = root_->compositor.present_view_callback(&view);
+  ReleaseRootStore();
+  return shown;
+}
+
+void DrmBackend::ReleaseRootStore() {
+  if (root_ != nullptr && root_->store.has_value()) {
+    root_->compositor.collect_backing_store_callback(
+        &*root_->store, root_->compositor.user_data);
+    root_->store.reset();
+  }
+}
+#endif
+
 FlutterCompositor DrmBackend::GetCompositorConfig() {
+#if BUILD_COMPOSITOR
+  if (UsesRootSurface()) {
+    ihs::log::info(
+        "[DrmBackend] --drm-compositor=root: Flutter redraws only what "
+        "changed; platform views are not shown");
+    FlutterCompositor none{};
+    none.struct_size = sizeof(none);
+    return none;
+  }
+  if (cfg_.compositor == drm_config::Compositor::kRoot) {
+    ihs::log::warn(
+        "[DrmBackend] --drm-compositor=root does not apply {}; using auto",
+        extra_outputs_.empty() ? "under Impeller, which redraws every frame"
+                               : "with more than one output");
+  }
+  return LayerCompositorConfig();
+}
+
+FlutterCompositor DrmBackend::LayerCompositorConfig() {
+#endif
   FlutterCompositor compositor{};
   compositor.struct_size = sizeof(FlutterCompositor);
   compositor.user_data = this;
