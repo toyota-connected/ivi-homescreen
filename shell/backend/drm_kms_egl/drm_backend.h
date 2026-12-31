@@ -685,6 +685,9 @@ class DrmBackend : public Backend, public IFlipSink {
   bool CreateGbmSurface();
   bool CreateEglWindowSurface();
   void DestroyScanoutSurfaces();
+  // Gives the locked buffers back to the GBM surface. Before the EGL surface
+  // goes: a driver keeps the state this touches in it, and frees it with it.
+  void ReturnScanoutBuffers();
 
   // The shared tail of a scanout rebuild: bind the new surfaces, re-arm the
   // modeset, and tell the compositor what it is now committing. Run for both

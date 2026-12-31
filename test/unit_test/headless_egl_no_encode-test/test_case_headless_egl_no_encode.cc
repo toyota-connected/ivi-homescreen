@@ -23,6 +23,7 @@
 
 #include "backend/headless_egl/headless_egl.h"
 #include "gtest/gtest.h"
+#include "scanout_order.h"
 
 namespace {
 
@@ -46,6 +47,23 @@ class RejectingConsumer final : public INv12Consumer {
 
  private:
   int* configures_;
+};
+
+// Takes every frame and gives it straight back.
+class AcceptingConsumer final : public INv12Consumer {
+ public:
+  bool Configure(uint32_t, uint32_t, uint32_t) override { return true; }
+  bool OnFrame(int,
+               const uint8_t*,
+               uint64_t,
+               bool,
+               void (*release)(void*),
+               void* data) override {
+    if (release != nullptr) {
+      release(data);
+    }
+    return true;
+  }
 };
 
 // Make current and present a few frames. Returns false, having skipped the
@@ -89,4 +107,21 @@ TEST(HeadlessEglNoEncode, NoConsumerRenders) {
   if (!RenderFrames(backend)) {
     GTEST_SKIP() << "no render node EGL can use on this host";
   }
+}
+
+// The frame held for the encoder goes back to the GBM surface while the EGL
+// surface is still there: a driver frees the state that takes it with it.
+TEST(HeadlessEglNoEncode, TheHeldFrameGoesBackBeforeItsSurfaceGoes) {
+  auto backend = std::make_unique<HeadlessEglBackend>(
+      kWidth, kHeight, std::make_unique<AcceptingConsumer>());
+  if (!RenderFrames(*backend)) {
+    GTEST_SKIP() << "no render node EGL can use on this host";
+  }
+  const scanout_order::Watch watch;
+  backend.reset();
+  if (watch.returned == 0) {
+    GTEST_SKIP() << "the encode path did not come up, so no frame was held";
+  }
+  EXPECT_TRUE(watch.surface_gone);
+  EXPECT_EQ(watch.returned_late, 0);
 }

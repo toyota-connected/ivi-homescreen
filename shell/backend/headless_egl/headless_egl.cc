@@ -643,6 +643,12 @@ void HeadlessEglBackend::Teardown() {
   // once.
   // Asked before eglTerminate, which is the last moment it can be.
   const bool egl_destroys_gbm_device = ihs::egl::DestroysGbmDeviceAtExit(dpy_);
+  // Before the EGL surface goes: a driver keeps the state this touches in it,
+  // and frees it with it.
+  if (locked_bo_ != nullptr && gbm_surface_ != nullptr) {
+    gbm_surface_release_buffer(gbm_surface_, locked_bo_);
+  }
+  locked_bo_ = nullptr;
   if (dpy_ != EGL_NO_DISPLAY) {
     // glDelete* needs a current context. If MakeCurrent fails (or was never
     // established) skip the explicit deletes -- eglTerminate below frees them.
@@ -673,12 +679,6 @@ void HeadlessEglBackend::Teardown() {
     eglTerminate(dpy_);
     dpy_ = EGL_NO_DISPLAY;
   }
-  // The front buffer must be released back to the surface before it is
-  // destroyed.
-  if (locked_bo_ != nullptr && gbm_surface_ != nullptr) {
-    gbm_surface_release_buffer(gbm_surface_, locked_bo_);
-  }
-  locked_bo_ = nullptr;
   if (gbm_surface_ != nullptr) {
     gbm_surface_destroy(gbm_surface_);
     gbm_surface_ = nullptr;
