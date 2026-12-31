@@ -124,8 +124,12 @@ periods is a repeated frame.
 
 The EGL and Vulkan compositors give a flip 100 ms of grace after its GPU
 fence signals. A single wait can extend for up to five seconds in total.
-If the flip is still pending and needs more grace at that point, the shell
-exits with failure using quick_exit. This skips the destructor that would
-wait on the same flip and runs the console restoration handler. Configure
-the service supervisor to restart on failure with rate limiting. Repeated
-stalls may require GPU or system recovery.
+With one frame in flight nothing waits: the next frame's request is parked for
+the flip, and the stall detector applies the same five seconds, once per
+`IVI_VSYNC_STALL_MS` tick (1000 ms; 0 turns the detector off). Each flip starts
+the time again, so a slow GPU that still finishes frames is not a stall.
+
+At that point the shell exits with failure using quick_exit. This skips the
+destructor that would wait on the same flip and runs the console restoration
+handler. Configure the service supervisor to restart on failure with rate
+limiting. Repeated stalls may require GPU or system recovery.

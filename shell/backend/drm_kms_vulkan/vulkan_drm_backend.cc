@@ -2798,7 +2798,8 @@ void VulkanDrmBackend::BuildStallDetector() {
         return was_up;
       },
       "VulkanDrmBackend",
-      [this]() { return compositor_ && compositor_->StillDrawing(); });
+      [this]() { return compositor_ && compositor_->StillDrawing(); },
+      shutdown_guard::ExitOnFlipStall);
 }
 
 void VulkanDrmBackend::StopVsyncMonitor() {

@@ -17,10 +17,12 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 
 #include "backend/common/flip_grace.h"
+#include "backend/common/stall_detector.h"
 #include "gtest/gtest.h"
 
 // A frame that took the GPU longer than the flip timeout is shown on the next
@@ -90,4 +92,65 @@ TEST(FlipGrace, GraceIsClampedAndLostEventsRemainDistinct) {
   EXPECT_EQ(budget.Extend(deadline, 90ms, deadline), Result::kWait);
   EXPECT_EQ(deadline, start + 5s);
   EXPECT_EQ(budget.Extend(deadline, 0ms, deadline), Result::kGraceExpired);
+}
+
+// With one frame in flight the present path waits for nothing: the frame's
+// request is parked for the flip. The detector is what ends a GPU that never
+// finishes, and it must not take that for a lost flip event.
+TEST(StallDetector, AGpuThatNeverFinishesIsReportedNotRecovered) {
+  using namespace std::chrono_literals;
+  class Provider : public ivi::IVsyncProvider {
+  } vsync;
+  const std::atomic<bool> paused{false};
+  bool drawing = true;
+  int cleared = 0;
+  int stalled = 0;
+  StallDetector detector(
+      vsync, paused, [&] { return ++cleared > 0; }, "test",
+      [&] { return drawing; }, [&] { ++stalled; });
+  const StallDetector::Clock::time_point start{};
+  for (int s = 0; s < 5; ++s) {
+    detector.Tick(start + std::chrono::seconds(s));
+  }
+  EXPECT_EQ(stalled, 0);
+  detector.Tick(start + 5s);
+  EXPECT_EQ(stalled, 1);
+  EXPECT_EQ(cleared, 0);
+}
+
+// Slow is not stalled: a flip, or a GPU seen idle, starts the time again.
+TEST(StallDetector, AGpuThatFinishesFramesIsNotStalled) {
+  using namespace std::chrono_literals;
+  class Provider : public ivi::IVsyncProvider {
+  } vsync;
+  std::atomic<bool> paused{false};
+  bool drawing = true;
+  int stalled = 0;
+  StallDetector detector(
+      vsync, paused, [] { return true; }, "test", [&] { return drawing; },
+      [&] { ++stalled; });
+  const StallDetector::Clock::time_point start{};
+  for (int s = 0; s < 20; ++s) {
+    if (s % 4 == 0) {
+      detector.NoteFlip();
+    }
+    detector.Tick(start + std::chrono::seconds(s));
+  }
+  EXPECT_EQ(stalled, 0);
+
+  detector.NoteFlip();
+  detector.Tick(start + 20s);
+  drawing = false;
+  detector.Tick(start + 24s);
+  drawing = true;
+  detector.Tick(start + 25s);
+  detector.Tick(start + 29s);
+  EXPECT_EQ(stalled, 0);
+
+  // Nor does time away from the session count.
+  paused = true;
+  detector.Tick(start + 31s);
+  paused = false;
+  detector.Tick(start + 40s);
+  EXPECT_EQ(stalled, 0);
 }
