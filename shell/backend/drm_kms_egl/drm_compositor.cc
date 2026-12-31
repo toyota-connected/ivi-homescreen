@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -282,34 +283,10 @@ struct FrameProfile {
   }
 };
 
-// Returns true iff `plane_id`'s `rotation` property is a BITMASK that
-// includes the `reflect-y` bit. Drivers that don't expose any rotation
-// property (zero-rotate planes) or that expose it but list only
-// "rotate-0" return false. Called once at init — not on the hot path.
-bool PlaneSupportsReflectY(const int fd, const uint32_t plane_id) {
-  auto* props = drmModeObjectGetProperties(fd, plane_id, DRM_MODE_OBJECT_PLANE);
-  if (props == nullptr) {
-    return false;
-  }
-  bool supports = false;
-  for (uint32_t i = 0; i < props->count_props && !supports; ++i) {
-    auto* prop = drmModeGetProperty(fd, props->props[i]);
-    if (prop == nullptr) {
-      continue;
-    }
-    if (std::strcmp(prop->name, "rotation") == 0 &&
-        (prop->flags & DRM_MODE_PROP_BITMASK) != 0U) {
-      for (int e = 0; e < prop->count_enums; ++e) {
-        if (std::strcmp(prop->enums[e].name, "reflect-y") == 0) {
-          supports = true;
-          break;
-        }
-      }
-    }
-    drmModeFreeProperty(prop);
-  }
-  drmModeFreeObjectProperties(props);
-  return supports;
+// Whether the plane's `rotation` property offers `reflect-y`.  From the plane
+// list, which has read it already.
+bool PlaneSupportsReflectY(const drm::planes::PlaneCapabilities& plane) {
+  return (plane.rotation_bits & DRM_MODE_REFLECT_Y) != 0;
 }
 
 // One-shot dump of every property on a DRM object, in "name=value
@@ -446,6 +423,7 @@ void DrmCompositor::ReservePlanesOnCard(
 }
 
 DrmCompositor::~DrmCompositor() {
+  WaitForVblankCheck();
   // Before anything else, and unconditionally when the trace is on: the
   // running tally only prints every kFallbackTraceWindow entries, so a session
   // below the window printed nothing at all and zero was indistinguishable
@@ -989,8 +967,7 @@ bool DrmCompositor::InitPlaneAllocator() {
       // advertise it but reject it at commit (EINVAL). The non-framed
       // branch below confirms it with a TEST_ONLY commit
       // (ProbePrimaryReflectY) before deciding direct-overlay vs scene.
-      primary_supports_reflect_y_ =
-          PlaneSupportsReflectY(card_fd(), static_cast<uint32_t>(p->id));
+      primary_supports_reflect_y_ = PlaneSupportsReflectY(*p);
     }
     // Per-plane probe for REFLECT_Y. Direct-scanout in PresentLayers
     // sets rotation=REFLECT_Y so GL-rendered (bottom-up) bits flip to
@@ -1002,7 +979,7 @@ bool DrmCompositor::InitPlaneAllocator() {
     // whole direct-scanout attempt. Without that gate, on hardware
     // where NO plane supports REFLECT_Y, we'd burn a TEST_ONLY per
     // plane per frame before giving up.
-    if (PlaneSupportsReflectY(card_fd(), static_cast<uint32_t>(p->id))) {
+    if (PlaneSupportsReflectY(*p)) {
       any_plane_supports_reflect_y_ = true;
       ihs::log::debug("[DrmCompositor]   plane {} supports REFLECT_Y", p->id);
     }
@@ -1121,6 +1098,7 @@ bool DrmCompositor::InitPlaneAllocator() {
       scene_cfg.crtc_id = out_.crtc_id();
       scene_cfg.connector_id = out_.connector_id();
       scene_cfg.mode = out_.mode();
+      scene_cfg.plane_registry = &*plane_registry_;
       auto scene = drm::scene::LayerScene::create(
           const_cast<drm::Device&>(card_device()), scene_cfg);
       if (!scene) {
@@ -1181,7 +1159,7 @@ bool DrmCompositor::InitFramedMode() {
       // Rather one that can show Flutter's own buffer.
       const bool direct = any_plane_supports_reflect_y_ &&
                           p->supports_format(out_.resolved().bs_format) &&
-                          PlaneSupportsReflectY(card_fd(), p->id);
+                          PlaneSupportsReflectY(*p);
       if (framed_overlay_id_ != 0 && !direct) {
         continue;
       }
@@ -4202,7 +4180,50 @@ bool DrmCompositor::PresentFramed(const FlutterLayer** layers,
 
 // ─── Post-modeset pipe verification ──────────────────────────────────────
 
-void DrmCompositor::VerifyPipeRunning() const {
+void DrmCompositor::VerifyVblankAdvances(const int fd,
+                                         const uint32_t crtc_id,
+                                         const uint32_t vrefresh) {
+  // ── Vblank sequence probe ──
+  // ACTIVE=1 and a bound FB don't guarantee the pipe is *ticking*.
+  // drmCrtcGetSequence reports the vblank counter — sample before, sleep
+  // ~2 refresh periods, sample after. No advance ⇒ pipe stuck (DPMS off,
+  // wrong connector, format mismatch, driver silent-accept bug). This is
+  // the definitive "is scanout alive" test.
+  uint64_t seq_before = 0;
+  uint64_t ns_before = 0;
+  if (drmCrtcGetSequence(fd, crtc_id, &seq_before, &ns_before) != 0) {
+    ihs::log::warn(
+        "[DrmCompositor] pipe-check: drmCrtcGetSequence unsupported or "
+        "failed ({}); skipping vblank probe",
+        std::strerror(errno));
+    return;
+  }
+  const useconds_t sleep_us = 2'000'000u / vrefresh;  // 2 refresh periods
+  ::usleep(sleep_us);
+  uint64_t seq_after = 0;
+  uint64_t ns_after = 0;
+  if (drmCrtcGetSequence(fd, crtc_id, &seq_after, &ns_after) != 0) {
+    ihs::log::warn("[DrmCompositor] pipe-check: drmCrtcGetSequence (after): {}",
+                   std::strerror(errno));
+    return;
+  }
+  if (seq_after == seq_before) {
+    ihs::log::error(
+        "[DrmCompositor] pipe-check: vblank sequence did NOT advance over "
+        "~{} ms (seq={}). CRTC {} is not scanning out — PAGE_FLIP_EVENTs "
+        "will never fire. Likely causes: connector DPMS off, wrong "
+        "connector bound, primary format/modifier unsupported for scanout, "
+        "or driver silent-accept bug.",
+        sleep_us / 1000, seq_before, crtc_id);
+  } else {
+    ihs::log::info(
+        "[DrmCompositor] pipe-check: vblank advanced {} → {} ({} frames in "
+        "~{} ms) — pipe is live",
+        seq_before, seq_after, seq_after - seq_before, sleep_us / 1000);
+  }
+}
+
+void DrmCompositor::VerifyPipeRunning() {
   const int fd = card_fd();
   const uint32_t crtc_id = out_.crtc_id();
 
@@ -4280,44 +4301,15 @@ void DrmCompositor::VerifyPipeRunning() const {
     }
   }
 
-  // ── Vblank sequence probe ──
-  // ACTIVE=1 and a bound FB don't guarantee the pipe is *ticking*.
-  // drmCrtcGetSequence reports the vblank counter — sample before, sleep
-  // ~2 refresh periods, sample after. No advance ⇒ pipe stuck (DPMS off,
-  // wrong connector, format mismatch, driver silent-accept bug). This is
-  // the definitive "is scanout alive" test.
-  uint64_t seq_before = 0;
-  uint64_t ns_before = 0;
-  if (drmCrtcGetSequence(fd, crtc_id, &seq_before, &ns_before) != 0) {
-    ihs::log::warn(
-        "[DrmCompositor] pipe-check: drmCrtcGetSequence unsupported or "
-        "failed ({}); skipping vblank probe",
-        std::strerror(errno));
-    return;
-  }
+  // Two refresh periods, which the first frames need not wait for.  An earlier
+  // check, if one is still running, is waited for by the assignment.
   const uint32_t vrefresh = out_.vrefresh() > 0 ? out_.vrefresh() : 60;
-  const useconds_t sleep_us = 2'000'000u / vrefresh;  // 2 refresh periods
-  ::usleep(sleep_us);
-  uint64_t seq_after = 0;
-  uint64_t ns_after = 0;
-  if (drmCrtcGetSequence(fd, crtc_id, &seq_after, &ns_after) != 0) {
-    ihs::log::warn("[DrmCompositor] pipe-check: drmCrtcGetSequence (after): {}",
-                   std::strerror(errno));
-    return;
-  }
-  if (seq_after == seq_before) {
-    ihs::log::error(
-        "[DrmCompositor] pipe-check: vblank sequence did NOT advance over "
-        "~{} ms (seq={}). CRTC {} is not scanning out — PAGE_FLIP_EVENTs "
-        "will never fire. Likely causes: connector DPMS off, wrong "
-        "connector bound, primary format/modifier unsupported for scanout, "
-        "or driver silent-accept bug.",
-        sleep_us / 1000, seq_before, crtc_id);
-  } else {
-    ihs::log::info(
-        "[DrmCompositor] pipe-check: vblank advanced {} → {} ({} frames in "
-        "~{} ms) — pipe is live",
-        seq_before, seq_after, seq_after - seq_before, sleep_us / 1000);
+  try {
+    vblank_check_ = std::async(std::launch::async, VerifyVblankAdvances, fd,
+                               crtc_id, vrefresh);
+  } catch (const std::system_error& e) {
+    ihs::log::warn("[DrmCompositor] pipe-check: no thread ({}); skipping it",
+                   e.what());
   }
 }
 
@@ -6417,8 +6409,7 @@ bool DrmCompositor::InitDirectOverlay() {
     }
     if (p->type == drm::planes::DRMPlaneType::OVERLAY &&
         direct_overlay_id_ == 0) {
-      if (!p->supports_format(bs_format) ||
-          !PlaneSupportsReflectY(fd, static_cast<uint32_t>(p->id))) {
+      if (!p->supports_format(bs_format) || !PlaneSupportsReflectY(*p)) {
         continue;
       }
       // Clamp the requested zpos to the advertised range; when immutable
@@ -7204,6 +7195,7 @@ void DrmCompositor::DetachFromCard() {
     scene_.reset();
   }
   DrainDeferredScanoutReleases();
+  WaitForVblankCheck();  // it reads the card
   allocator_.reset();
   modeset_.reset();
   plane_registry_.reset();
