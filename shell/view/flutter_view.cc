@@ -1014,7 +1014,7 @@ void FlutterView::TellPlatformViewSuspended(
     return;
   }
   // A platform view starts out told nothing, which it reads as not suspended.
-  const auto [it, fresh] = m_pv_told_suspended.try_emplace(id, false);
+  const auto it = m_pv_told_suspended.try_emplace(id, false).first;
   if (if_changed && it->second == suspended) {
     return;
   }

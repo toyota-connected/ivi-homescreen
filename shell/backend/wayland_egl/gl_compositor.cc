@@ -543,9 +543,10 @@ void GlCompositor::SetMaskUniforms(const MaskUniforms& u, const QuadMask& m) {
         rect[4 * k + 1] = static_cast<GLfloat>(b.y);
         rect[4 * k + 2] = static_cast<GLfloat>(b.x + b.w);
         rect[4 * k + 3] = static_cast<GLfloat>(b.y + b.h);
-        const auto& r = c.shape.radii;
-        const std::array<float, 8> rr = {r[0][0], r[0][1], r[1][0], r[1][1],
-                                         r[3][0], r[3][1], r[2][0], r[2][1]};
+        const auto& cr = c.shape.radii;
+        const std::array<float, 8> rr = {cr[0][0], cr[0][1], cr[1][0],
+                                         cr[1][1], cr[3][0], cr[3][1],
+                                         cr[2][0], cr[2][1]};
         for (size_t i = 0; i < rr.size(); ++i) {
           radii[8 * k + i] = rr[i];
         }
@@ -1331,8 +1332,8 @@ size_t GlCompositor::CompositeSurfaceLayers(
     pieces.clear();
     if (rounded != nullptr) {
       std::array<RoundedPiece, 7> corners;
-      const size_t count = SplitRoundedCorners(p.dst, *rounded, corners);
-      for (size_t k = 0; k < count; ++k) {
+      const size_t corner_count = SplitRoundedCorners(p.dst, *rounded, corners);
+      for (size_t k = 0; k < corner_count; ++k) {
         pieces.push_back({corners[k].rect, corners[k].corner});
       }
       mask.rect = *rounded;
