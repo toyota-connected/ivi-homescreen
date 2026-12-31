@@ -98,6 +98,9 @@ class WaylandDisplayIo : public std::enable_shared_from_this<WaylandDisplayIo> {
     if (wl_display_flush(display_) >= 0) {
       return;
     }
+    if (errno == EPIPE) {
+      return;  // The read still pending gets the protocol error, or the EOF.
+    }
     if (errno != EAGAIN) {
       Fail(errno);
       return;

@@ -154,7 +154,9 @@ in order:
    [`shutdown_guard.h`](../../shell/shutdown_guard.h) then restores the VT
    keyboard mode, logs an error and ends the process with exit code 1, so the
    display is free again. `IVI_SHUTDOWN_TIMEOUT_MS` sets the limit in
-   milliseconds; 0 removes it.
+   milliseconds; 0 removes it. Losing the Wayland compositor starts the same
+   teardown and also ends with exit code 1, as does a compositor that does not
+   answer within 5 seconds at start-up.
 2. **Configuration parse.** Command line and `config.toml` files are parsed into
    a vector of `Configuration::Config` (one per view). See §4.1.
 3. **Config publish for plugins.** `PublishIhsConfig()` flattens the resolved

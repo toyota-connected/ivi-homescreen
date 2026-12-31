@@ -109,12 +109,10 @@ Display::Display(const bool enable_cursor,
   registry_.OnRemove([this](wl::CRegistry& /* reg */, const uint32_t name) {
     HandleGlobalRemove(name);
   });
-  // First dispatch picks up registry globals (synchronous: the server emits
-  // them immediately after we bind the registry). The roundtrip that follows
-  // pulls in events the server emits ONLY in response to our binds — notably
+  // The first roundtrip picks up the registry globals. The second pulls in
+  // events the server emits ONLY in response to our binds — notably
   // wp_presentation.clock_id (now handled by the vsync provider).
-  wl_display_dispatch(m_display);
-  if (!ivi::StartupRoundtrip(m_display)) {
+  if (!ivi::StartupRoundtrip(m_display) || !ivi::StartupRoundtrip(m_display)) {
     ihs::log::critical("Wayland registry sync failed or timed out");
     exit(EXIT_FAILURE);
   }

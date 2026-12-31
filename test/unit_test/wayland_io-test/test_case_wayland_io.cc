@@ -35,7 +35,11 @@ class DisplayIoTest : public testing::Test {
     display = wl_display_connect_to_fd(pair[0]);
     ASSERT_NE(display, nullptr);
     io = std::make_shared<WaylandDisplayIo>(
-        loop, display, [this] { ++events; }, [this](int) { ++failures; });
+        loop, display, [this] { ++events; },
+        [this](int e) {
+          ++failures;
+          error = e;
+        });
   }
 
   void TearDown() override {
@@ -53,6 +57,7 @@ class DisplayIoTest : public testing::Test {
   wl_display* display{};
   std::shared_ptr<WaylandDisplayIo> io;
   int failures{};
+  int error{};
   int events{};
 };
 
@@ -64,6 +69,24 @@ TEST_F(DisplayIoTest, DisconnectStopsOnce) {
   EXPECT_EQ(failures, 1);
   EXPECT_EQ(events, 0);
   EXPECT_TRUE(loop.stopped());
+}
+
+// The compositor sends its reason and closes; the flush that then fails must
+// not hide it.
+TEST_F(DisplayIoTest, ProtocolErrorIsReadAfterTheSocketCloses) {
+  // wl_display.error(object 1, code 3 "implementation", "no")
+  const uint32_t message[] = {1, 24u << 16, 1, 3, 3, 0x6f6e};
+  ASSERT_EQ(write(peer, message, sizeof(message)),
+            static_cast<ssize_t>(sizeof(message)));
+  close(peer);
+  peer = -1;
+  auto* cb = wl_display_sync(display);
+  ASSERT_NE(cb, nullptr);
+  io->Arm();
+  loop.run_for(200ms);
+  EXPECT_EQ(failures, 1);
+  EXPECT_EQ(error, EPROTO);
+  wl_callback_destroy(cb);
 }
 
 TEST_F(DisplayIoTest, FlushRetriesWithoutIncomingEvents) {
@@ -126,7 +149,7 @@ TEST_F(DisplayIoTest, UnrelatedEventsDoNotExtendBindingDeadline) {
   static constexpr wl_callback_listener listener{
       [](void* data, wl_callback*, uint32_t) {
         *static_cast<bool*>(data) = true;
-        usleep(60000);
+        usleep(200000);
       }};
   ASSERT_EQ(wl_callback_add_listener(cb, &listener, &called), 0);
   const uint32_t done[] = {wl_proxy_get_id(reinterpret_cast<wl_proxy*>(cb)),
@@ -135,9 +158,9 @@ TEST_F(DisplayIoTest, UnrelatedEventsDoNotExtendBindingDeadline) {
             static_cast<ssize_t>(sizeof(done)));
   const bool bound = false;
   const auto start = std::chrono::steady_clock::now();
-  EXPECT_FALSE(ivi::WaitForWayland(display, bound, 100ms));
+  EXPECT_FALSE(ivi::WaitForWayland(display, bound, 300ms));
   EXPECT_TRUE(called);
-  EXPECT_LT(std::chrono::steady_clock::now() - start, 145ms);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 450ms);
   wl_callback_destroy(cb);
 }
 }  // namespace

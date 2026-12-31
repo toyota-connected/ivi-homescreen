@@ -43,11 +43,12 @@ inline bool WaitForWayland(
     }
     pollfd fd{wl_display_get_fd(display), POLLIN, 0};
     if (wl_display_flush(display) < 0) {
-      if (errno != EAGAIN) {
+      if (errno == EAGAIN) {
+        fd.events |= POLLOUT;
+      } else if (errno != EPIPE) {  // after EPIPE, read the reason
         wl_display_cancel_read(display);
         return false;
       }
-      fd.events |= POLLOUT;
     }
     const auto left =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
