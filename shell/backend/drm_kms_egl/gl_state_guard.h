@@ -26,6 +26,75 @@
 
 namespace homescreen {
 
+// Whether the current context is OpenGL ES 3 or later.
+inline bool IsEs3Context() {
+  const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+  // "OpenGL ES 3.1 ...": the digit after "OpenGL ES ".
+  return version != nullptr && std::strlen(version) > 10 &&
+         version[10] >= '3' && version[10] <= '9';
+}
+
+// One vertex attribute's array state.
+class VertexAttribState {
+ public:
+  void Save(const GLuint loc) {
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled_);
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size_);
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type_);
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &normalized_);
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride_);
+    glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer_);
+    glGetVertexAttribPointerv(loc, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer_);
+    if (IntegerPointer() != nullptr) {
+      glGetVertexAttribiv(loc, kIntegerArray, &integer_);
+    }
+  }
+
+  // Leaves another GL_ARRAY_BUFFER bound.
+  void Restore(const GLuint loc) const {
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(buffer_));
+    // Skia passes the atlas position of a small shape as integers.  Put back
+    // as floats, the shape is drawn from the wrong place, or not at all.
+    if (integer_ != 0) {
+      IntegerPointer()(loc, size_, static_cast<GLenum>(type_), stride_,
+                       pointer_);
+    } else {
+      glVertexAttribPointer(loc, size_, static_cast<GLenum>(type_),
+                            static_cast<GLboolean>(normalized_), stride_,
+                            pointer_);
+    }
+    if (enabled_ != 0) {
+      glEnableVertexAttribArray(loc);
+    } else {
+      glDisableVertexAttribArray(loc);
+    }
+  }
+
+ private:
+  // GLES 3's GL_VERTEX_ATTRIB_ARRAY_INTEGER: this header builds against 2's.
+  static constexpr GLenum kIntegerArray = 0x88FD;
+  using IntegerPointerFn =
+      void (*)(GLuint, GLint, GLenum, GLsizei, const void*);
+
+  // glVertexAttribIPointer, or null on a context without integer attributes.
+  static IntegerPointerFn IntegerPointer() {
+    static const IntegerPointerFn fn =
+        IsEs3Context() ? reinterpret_cast<IntegerPointerFn>(
+                             eglGetProcAddress("glVertexAttribIPointer"))
+                       : nullptr;
+    return fn;
+  }
+
+  GLint enabled_{0};
+  GLint size_{4};
+  GLint type_{GL_FLOAT};
+  GLint normalized_{GL_FALSE};
+  GLint integer_{0};
+  GLint stride_{0};
+  GLint buffer_{0};
+  void* pointer_{nullptr};
+};
+
 // Saves the GL state a draw over the engine's frame touches, and puts it back
 // on destruction.
 //
@@ -70,18 +139,7 @@ class ScopedGlState {
       if (locs_[i] < 0) {
         continue;
       }
-      const auto loc = static_cast<GLuint>(locs_[i]);
-      AttribState& s = attribs_[i];
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &s.enabled);
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_SIZE, &s.size);
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_TYPE, &s.type);
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,
-                          &s.normalized);
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &s.stride);
-      glGetVertexAttribiv(loc, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
-                          &s.buffer);
-      glGetVertexAttribPointerv(loc, GL_VERTEX_ATTRIB_ARRAY_POINTER,
-                                &s.pointer);
+      attribs_[i].Save(static_cast<GLuint>(locs_[i]));
     }
   }
 
@@ -90,17 +148,7 @@ class ScopedGlState {
       if (locs_[i] < 0) {
         continue;
       }
-      const auto loc = static_cast<GLuint>(locs_[i]);
-      const AttribState& s = attribs_[i];
-      glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(s.buffer));
-      glVertexAttribPointer(loc, s.size, static_cast<GLenum>(s.type),
-                            static_cast<GLboolean>(s.normalized), s.stride,
-                            s.pointer);
-      if (s.enabled != 0) {
-        glEnableVertexAttribArray(loc);
-      } else {
-        glDisableVertexAttribArray(loc);
-      }
+      attribs_[i].Restore(static_cast<GLuint>(locs_[i]));
     }
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(array_buf_));
 
@@ -130,16 +178,6 @@ class ScopedGlState {
   ScopedGlState& operator=(const ScopedGlState&) = delete;
 
  private:
-  struct AttribState {
-    GLint enabled{0};
-    GLint size{4};
-    GLint type{GL_FLOAT};
-    GLint normalized{GL_FALSE};
-    GLint stride{0};
-    GLint buffer{0};
-    void* pointer{nullptr};
-  };
-
   static void SetEnabled(const GLenum cap, const GLboolean on) {
     if (on != GL_FALSE) {
       glEnable(cap);
@@ -149,7 +187,7 @@ class ScopedGlState {
   }
 
   std::array<GLint, kMaxAttribs> locs_;
-  std::array<AttribState, kMaxAttribs> attribs_{};
+  std::array<VertexAttribState, kMaxAttribs> attribs_{};
   GLint prog_{0};
   GLint fbo_{0};
   std::array<GLint, 4> vp_{};
@@ -200,17 +238,7 @@ class ScopedGlFrameState {
     save_attribs_ = BindVertexArray() == nullptr || vao_ == 0;
     if (save_attribs_) {
       for (GLuint i = 0; i < kAttribs; ++i) {
-        AttribState& a = attribs_[i];
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a.enabled);
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a.size);
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a.type);
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,
-                            &a.normalized);
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
-                            &a.buffer);
-        glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER,
-                                  &a.pointer);
+        attribs_[i].Save(i);
       }
     }
     glGetIntegerv(GL_CURRENT_PROGRAM, &prog_);
@@ -293,16 +321,7 @@ class ScopedGlFrameState {
     }
     if (save_attribs_) {
       for (GLuint i = 0; i < kAttribs; ++i) {
-        const AttribState& a = attribs_[i];
-        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(a.buffer));
-        glVertexAttribPointer(i, a.size, static_cast<GLenum>(a.type),
-                              static_cast<GLboolean>(a.normalized), a.stride,
-                              a.pointer);
-        if (a.enabled != 0) {
-          glEnableVertexAttribArray(i);
-        } else {
-          glDisableVertexAttribArray(i);
-        }
+        attribs_[i].Restore(i);
       }
     }
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(array_buf_));
@@ -319,41 +338,23 @@ class ScopedGlFrameState {
   using BindVertexArrayFn = void (*)(GLuint);
   using BindSamplerFn = void (*)(GLuint, GLuint);
 
-  struct AttribState {
-    GLint enabled{0};
-    GLint size{4};
-    GLint type{GL_FLOAT};
-    GLint normalized{GL_FALSE};
-    GLint stride{0};
-    GLint buffer{0};
-    void* pointer{nullptr};
-  };
-
   // glBindVertexArray, or null on a context without vertex array objects.
   // Looked up once: every context of a process comes from one driver.
   static BindVertexArrayFn BindVertexArray() {
     static const BindVertexArrayFn fn =
-        IsEs3() ? reinterpret_cast<BindVertexArrayFn>(
-                      eglGetProcAddress("glBindVertexArray"))
-                : nullptr;
+        IsEs3Context() ? reinterpret_cast<BindVertexArrayFn>(
+                             eglGetProcAddress("glBindVertexArray"))
+                       : nullptr;
     return fn;
   }
 
   // glBindSampler, or null on a context without sampler objects.
   static BindSamplerFn BindSampler() {
     static const BindSamplerFn fn =
-        IsEs3() ? reinterpret_cast<BindSamplerFn>(
-                      eglGetProcAddress("glBindSampler"))
-                : nullptr;
+        IsEs3Context() ? reinterpret_cast<BindSamplerFn>(
+                             eglGetProcAddress("glBindSampler"))
+                       : nullptr;
     return fn;
-  }
-
-  static bool IsEs3() {
-    const auto* version =
-        reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    // "OpenGL ES 3.1 ...": the digit after "OpenGL ES ".
-    return version != nullptr && std::strlen(version) > 10 &&
-           version[10] >= '3' && version[10] <= '9';
   }
 
   static void SetEnabled(const GLenum cap, const GLboolean on) {
@@ -365,7 +366,7 @@ class ScopedGlFrameState {
   }
 
   const bool active_;
-  std::array<AttribState, kAttribs> attribs_{};
+  std::array<VertexAttribState, kAttribs> attribs_{};
   bool save_attribs_{false};
   GLint vao_{0};
   GLint sampler_{0};

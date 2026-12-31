@@ -279,6 +279,27 @@ TEST_F(VulkanDrmVkms, APresentedFrameReachesTheDisplay) {
       << "five presents returned true but the backend committed fewer frames";
 }
 
+// Frames ready before the one ahead of them is shown stay a refresh behind for
+// as long as they come; quick ones leave a vblank out now and then to catch up.
+TEST_F(VulkanDrmVkms, QuickFramesThatStayBehindCatchUp) {
+  for (int i = 0; i < 60; ++i) {
+    ASSERT_TRUE(PresentOneFrame()) << i;
+  }
+  EXPECT_GE(backend_->CaughtUpForTest(), 1U);
+  EXPECT_LE(backend_->CaughtUpForTest(), 2U);
+}
+
+// Nor does a display kept up with leave any out.
+TEST_F(VulkanDrmVkms, FramesInStepLeaveNoVblankOut) {
+  for (int i = 0; i < 60; ++i) {
+    ASSERT_TRUE(PresentOneFrame()) << i;
+    for (int k = 0; k < 100 && backend_->FlipPendingForTest(); ++k) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  EXPECT_EQ(backend_->CaughtUpForTest(), 0U);
+}
+
 // --drm-rotation on a display that can do it. vkms rotates every plane by any
 // angle but scans out LINEAR only, which is the case a blanket "90/270 needs a
 // tiled modifier" rule gets wrong (#838): the rotation has to come up, swap the
@@ -1185,12 +1206,13 @@ TEST_F(VulkanDrmVkms, APresentWaitsWhileTheGpuDrawsTheFrameBefore) {
   ::close(fds[1]);
 }
 
-// Nor is it a stall, however many ticks the GPU needs. Once it is done the flip
-// gets a whole tick, and only then counts as lost.
-TEST_F(VulkanDrmVkms, AFrameTheGpuStillDrawsIsNotAStall) {
+// Nor does the next frame's start wait for that flip: the two would never
+// overlap, and a frame a little over a refresh long would cost two. With the
+// GPU done the flip is near, and answers the request.
+TEST_F(VulkanDrmVkms, AFrameStartsWhileTheGpuDrawsTheOneBefore) {
   ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
   FLUTTER_API_SYMBOL(FlutterEngine) no_engine{nullptr};
-  TaskRunner runner("vk-stall-drawing-test", no_engine);
+  TaskRunner runner("vk-start-drawing-test", no_engine);
   backend_->VsyncForTest().SetEngine(nullptr, &runner);
 
   std::array<int, 2> fds{};
@@ -1199,7 +1221,36 @@ TEST_F(VulkanDrmVkms, AFrameTheGpuStillDrawsIsNotAStall) {
   backend_->SetFlipPendingForTest(true);
   backend_->VsyncForTest().SetSourcePending(true);
   backend_->VsyncForTest().SubmitBaton(nullptr, 0x6363);
+  EXPECT_FALSE(backend_->VsyncForTest().HasParkedBaton());
+
+  ASSERT_EQ(::write(fds[1], "x", 1), 1);
+  backend_->VsyncForTest().SubmitBaton(nullptr, 0x6364);
+  EXPECT_TRUE(backend_->VsyncForTest().HasParkedBaton());
+
+  backend_->SetFlipPendingForTest(false);
+  backend_->VsyncForTest().SetSourcePending(false);
+  backend_->VsyncForTest().Stop();
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// Nor is it a stall, however many ticks the GPU needs. Once it is done the flip
+// gets a whole tick, and only then counts as lost.
+TEST_F(VulkanDrmVkms, AFrameTheGpuStillDrawsIsNotAStall) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+  FLUTTER_API_SYMBOL(FlutterEngine) no_engine{nullptr};
+  TaskRunner runner("vk-stall-drawing-test", no_engine);
+  backend_->VsyncForTest().SetEngine(nullptr, &runner);
+
+  // A request made while the GPU draws is not parked for the flip, so this one
+  // comes before.
+  backend_->SetFlipPendingForTest(true);
+  backend_->VsyncForTest().SetSourcePending(true);
+  backend_->VsyncForTest().SubmitBaton(nullptr, 0x6363);
   ASSERT_TRUE(backend_->VsyncForTest().HasParkedBaton());
+  std::array<int, 2> fds{};
+  ASSERT_EQ(::pipe(fds.data()), 0);
+  backend_->SetFlipFenceForTest(fds[0]);
 
   const uint64_t before = backend_->StallRecoveriesForTest();
   for (int i = 0; i < 4; ++i) {

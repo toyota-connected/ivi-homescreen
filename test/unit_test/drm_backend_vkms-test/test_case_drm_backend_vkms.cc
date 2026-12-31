@@ -39,6 +39,7 @@
 #include "backend/drm_kms_egl/drm_compositor.h"
 #include "backend/drm_kms_egl/drm_cursor.h"
 #include "backend/drm_kms_egl/drm_other_card.h"
+#include "backend/drm_kms_egl/gl_state_guard.h"
 #include "backend/drm_kms_egl/plane_hand_back.h"
 #include "backend/register_backends.h"
 #include "config/common.h"
@@ -829,6 +830,52 @@ class DrmBackendVkms : public DrmBackendVkmsBase {
     content_h_ = card_.mode_h;
   }
 };
+
+// Skia's integer attributes have to come back as integers: as floats, the small
+// shapes it draws with them are gone.
+TEST_F(DrmBackendVkms, AnIntegerVertexAttributeSurvivesTheStateGuards) {
+  ASSERT_TRUE(backend_->MakeCurrent());
+  const auto integer_pointer =
+      reinterpret_cast<void (*)(GLuint, GLint, GLenum, GLsizei, const void*)>(
+          eglGetProcAddress("glVertexAttribIPointer"));
+  if (integer_pointer == nullptr || !homescreen::IsEs3Context()) {
+    GTEST_SKIP() << "no integer attributes before OpenGL ES 3";
+  }
+  constexpr GLenum kIntegerArray = 0x88FD;
+  GLuint buffer = 0;
+  glGenBuffers(1, &buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, buffer);
+  integer_pointer(1, 2, GL_UNSIGNED_SHORT, 16, reinterpret_cast<void*>(12));
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, nullptr);
+  const auto spoil = [] {
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+  };
+  const auto check = [](const char* guard) {
+    std::array<GLint, 4> is{};
+    glGetVertexAttribiv(1, kIntegerArray, is.data());
+    glGetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_TYPE, &is[1]);
+    glGetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &is[2]);
+    glGetVertexAttribiv(0, kIntegerArray, &is[3]);
+    EXPECT_EQ(is[0], 1) << guard;
+    EXPECT_EQ(is[1], GL_UNSIGNED_SHORT) << guard;
+    EXPECT_EQ(is[2], 16) << guard;
+    EXPECT_EQ(is[3], 0) << guard << ": a float attribute turned integer";
+  };
+  {
+    const homescreen::ScopedGlFrameState saved;
+    spoil();
+  }
+  check("ScopedGlFrameState");
+  {
+    const homescreen::ScopedGlState saved({0, 1});
+    spoil();
+  }
+  check("ScopedGlState");
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glDeleteBuffers(1, &buffer);
+  EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+}
 
 // The GL compositor with a 1 us repaint window: every composite starts too
 // late for its vblank.
