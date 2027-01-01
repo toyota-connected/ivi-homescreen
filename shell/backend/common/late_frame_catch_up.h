@@ -19,6 +19,27 @@
 #include <algorithm>
 #include <cstdint>
 
+// How long a frame took to draw where its last part, the composite, waits for
+// the frame ahead to be shown: that wait does not count, only what the GPU
+// still had to do for the scene after it.  The scene is drawn from start_ns,
+// the CPU is done with it at end_ns and the GPU at scene_done_ns; the composite
+// starts at waited_ns and the GPU is done with it at done_ns.  0 when a time is
+// not known.
+[[nodiscard]] constexpr uint64_t DrawnAroundWaitNs(const uint64_t start_ns,
+                                                   const uint64_t end_ns,
+                                                   const uint64_t scene_done_ns,
+                                                   const uint64_t waited_ns,
+                                                   const uint64_t done_ns) {
+  if (start_ns == 0 || scene_done_ns == 0 || done_ns == 0 ||
+      end_ns < start_ns) {
+    return 0;
+  }
+  const uint64_t scene_end = std::max(end_ns, scene_done_ns);
+  const uint64_t composite_start = std::max(waited_ns, scene_end);
+  return scene_end - start_ns +
+         (done_ns > composite_start ? done_ns - composite_start : 0);
+}
+
 // When to leave a frame out so that Flutter stops running a frame behind.
 //
 // A frame that misses its vblank does not hold the next one back, so the
