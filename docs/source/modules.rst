@@ -433,15 +433,6 @@ dlt.h
    :private-members:
    :undoc-members:
 
-compositor_surface.cc
----------------------
-
-.. doxygenclass:: CompositorSurface
-   :project: ivi-homescreen
-   :members:
-   :private-members:
-   :undoc-members:
-
 platform_view.h
 ---------------
 
@@ -506,15 +497,6 @@ keyboard_hook_handler.h
 -----------------------
 
 .. doxygenclass:: flutter::KeyboardHookHandler
-   :project: ivi-homescreen
-   :members:
-   :private-members:
-   :undoc-members:
-
-compositor_surface.h
---------------------
-
-.. doxygenstruct:: CompositorSurface::wl
    :project: ivi-homescreen
    :members:
    :private-members:

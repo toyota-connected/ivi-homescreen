@@ -108,8 +108,7 @@ class App final {
    * Drives the shared asio reactor (a single io_context) on the calling thread
    * for every backend: Wayland connections service their {wl-fd, repeat-fd}
    * event-driven; DRM/software displays self-drive their own threads while the
-   * reactor runs the refresh-rate plugin pump (only while a view needs it) and
-   * the shutdown/wake eventfd.
+   * reactor runs the shutdown/wake eventfd.
    *
    * @return 0 on a clean exit, -1 on fatal error.
    * @relation flutter
@@ -160,8 +159,8 @@ class App final {
   // the main thread for every backend. Each Wayland Display connection
   // registers its {wl-fd, repeat-fd} onto it (so all connections stay
   // single-threaded with no per-connection strand); DRM/software displays
-  // self-drive their own threads and only use the reactor's refresh-rate pump +
-  // shutdown waker. The work guard keeps run() alive across idle gaps.
+  // self-drive their own threads and only use the reactor's shutdown waker. The
+  // work guard keeps run() alive across idle gaps.
   asio::io_context primary_ioc_;
   asio::executor_work_guard<asio::io_context::executor_type> primary_work_{
       asio::make_work_guard(primary_ioc_)};

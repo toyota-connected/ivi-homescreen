@@ -213,9 +213,6 @@ static constexpr char kDltAppIdDescription[] = "HMI Flutter";
 static constexpr char kDltContextId[] = "FEMB";
 static constexpr char kDltContextIdDescription[] = "Flutter Embedder";
 
-// Compositor Surface
-constexpr unsigned int kCompSurfExpectedInterfaceVersion = 0x00010000;
-
 // Multisample level the embedder is built with, used when nothing overrides it
 // at runtime (--msaa-samples / [global].msaa_samples). Declared outside the
 // IVI_HAVE_EGL guard because the configuration layer reports it regardless of
