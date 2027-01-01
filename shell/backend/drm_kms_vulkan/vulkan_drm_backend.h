@@ -637,11 +637,21 @@ class VulkanDrmBackend final : public Backend {
   /// The provider whose baton both latches gate, so a case can submit one and
   /// see whether it comes back.
   [[nodiscard]] ivi::IVsyncProvider& VsyncForTest() { return vsync_; }
+  /// A flip event as the card's reader hands it on, with the vblank at @p
+  /// tv_ns.
+  void HandleFlipForTest(const uint64_t tv_ns) {
+    OnFlipEvent(0, static_cast<unsigned int>(tv_ns / 1'000'000'000ULL),
+                static_cast<unsigned int>(tv_ns % 1'000'000'000ULL / 1000));
+  }
 
  private:
 #endif
 
   std::atomic<bool> session_paused_{false};
+  // Held by the raster thread while it takes, hands back or presents a buffer,
+  // and by the session thread while it resets the scene and the slots around a
+  // pause. Taken after outputs_mu_.
+  std::mutex frame_mu_;
   // An additional output whose connector is gone (#1009): its presents are
   // dropped. Separate from session_paused_, which a session resume clears for
   // every output, gone or not.
