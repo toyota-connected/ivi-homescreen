@@ -90,3 +90,26 @@ TEST(LateFrameCatchUp, KeepingInStepBringsTheFirstWaitBack) {
   }
   EXPECT_EQ(FramesToSkip(c, 5000), LateFrameCatchUp::kFewest);
 }
+
+// The composite waited from 5 to 16 ms for the frame ahead.
+TEST(DrawnAroundWait, LeavesTheWaitOut) {
+  // Scene done during the wait, composite 1 ms after it.
+  EXPECT_EQ(DrawnAroundWaitNs(1, 5'000'001, 8'000'001, 16'000'000, 17'000'000),
+            9'000'000U);
+}
+
+TEST(DrawnAroundWait, CountsASceneStillDrawnAfterTheWait) {
+  EXPECT_EQ(DrawnAroundWaitNs(1, 5'000'001, 20'000'001, 16'000'000, 21'000'001),
+            21'000'000U);
+}
+
+TEST(DrawnAroundWait, CountsTheCpuWhenTheGpuIsDoneFirst) {
+  EXPECT_EQ(DrawnAroundWaitNs(1, 5'000'001, 4'000'000, 16'000'000, 17'000'000),
+            6'000'000U);
+}
+
+TEST(DrawnAroundWait, IsNotKnownWithoutTheFences) {
+  EXPECT_EQ(DrawnAroundWaitNs(0, 5, 6, 7, 8), 0U);
+  EXPECT_EQ(DrawnAroundWaitNs(1, 5, 0, 7, 8), 0U);
+  EXPECT_EQ(DrawnAroundWaitNs(1, 5, 6, 7, 0), 0U);
+}

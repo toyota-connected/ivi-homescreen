@@ -2680,6 +2680,25 @@ void DrmCompositor::RetireSceneFence() {
       std::max(fenced_cpu_ns_, done > start ? done - start : uint64_t{0}));
 }
 
+void DrmCompositor::CatchUpPageFlip() {
+  const PageFlipDraw drawn = std::exchange(page_flip_, {});
+  if (drawn.scene.start_ns == 0) {
+    return;
+  }
+  const uint64_t drawn_ns =
+      drawn.scene_fence.valid() && drawn.composite_fence.valid()
+          ? DrawnAroundWaitNs(drawn.scene.start_ns, drawn.scene.end_ns,
+                              SyncFileSignaledNs(drawn.scene_fence.fd()),
+                              drawn.waited_ns,
+                              SyncFileSignaledNs(drawn.composite_fence.fd()))
+          : 0;
+  if (catch_up_.OnFrame(drawn.scene.behind, drawn_ns,
+                        backend_->RefreshPeriodNs())) {
+    backend_->SkipNextVblank();
+    caught_up_.fetch_add(1, std::memory_order_acq_rel);
+  }
+}
+
 void DrmCompositor::PublishLatchLead() {
   const bool waits = !((fallback_latched_ || !planes_available_) &&
                        backend_->cfg_.pipeline_depth >= 2);
@@ -2876,8 +2895,19 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   // Composite at the repaint window, as the plane paths do. Depth 1 only:
   // Present below waits out the pending flip there anyway, and at depth 2 the
   // frame is meant to queue behind it rather than wait.
-  if (backend_->cfg_.pipeline_depth < 2 && backend_->WaitForPendingFlip()) {
-    WaitForRepaintWindow(LatchesPlatformViews(layers, count));
+  PageFlipDraw drawn;
+  if (backend_->cfg_.pipeline_depth < 2) {
+    const bool latches = LatchesPlatformViews(layers, count);
+    // Held for a platform view, a frame is late on purpose and not timed.
+    if (presenting_.behind && !latches) {
+      drawn.scene_fence = CreateRenderFence();
+    }
+    if (backend_->WaitForPendingFlip()) {
+      CatchUpPageFlip();
+      drawn.scene = presenting_;
+      drawn.waited_ns = NsNow();
+      WaitForRepaintWindow(latches);
+    }
   }
 
   std::vector<DeferredScanoutRelease> previous = TakeDeferredScanoutReleases();
@@ -3022,6 +3052,12 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   ArmCommitTarget();
   const bool presented = backend_->Present();
+  if (presented && drawn.scene.start_ns != 0) {
+    if (drawn.scene_fence.valid()) {
+      drawn.composite_fence = CreateRenderFence();
+    }
+    page_flip_ = std::move(drawn);
+  }
   // Once the flip that turned the overlays off has landed, nothing the scene
   // holds is on screen.
   if (scene_hold_pending_ && backend_->PlanesHandedBack() &&
@@ -4335,15 +4371,19 @@ bool DrmCompositor::PresentView(const int64_t /*view_id*/,
 bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                                   const size_t layer_count) {
   presenting_ = {};
+  // A page flip of the backend's own counts too: the GL fallback waits for it.
+  const bool behind = flip_pending_.load(std::memory_order_acquire) ||
+                      (drives_vsync_ &&
+                       backend_->flip_pending_.load(std::memory_order_acquire));
   if (const uint64_t start = std::exchange(draw_start_ns_, 0); start != 0) {
     const uint64_t now = NsNow();
-    presenting_ = {start, now, flip_pending_.load(std::memory_order_acquire)};
+    presenting_ = {start, now, behind};
     last_draw_ns_ = now - start;
     last_draw_slow_ = layer_count == 1 &&
                       layers[0]->type == kFlutterLayerContentTypeBackingStore &&
                       last_draw_ns_ > backend_->RefreshPeriodNs();
   }
-  if (flip_pending_.load(std::memory_order_acquire)) {
+  if (behind) {
     // Skia only queues its draws.  Let the GPU have them now, not after the
     // wait for the frame ahead: it would sit idle, and the frame be taken for
     // one too slow to catch up with (RetireSceneFence).

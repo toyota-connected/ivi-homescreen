@@ -541,6 +541,9 @@ class DrmCompositor : public IFlipSink {
       const std::vector<GbmBackingStore*>& stores);
   // Its flip has landed: count how long it took, and drop its fence.
   void RetireSceneFence();
+  // The same for a frame shown with a page flip, which has no in-fence: leaves
+  // a vblank out when quick frames stay a refresh behind.
+  void CatchUpPageFlip();
   // Then hold until the repaint window before the next vblank opens, so a
   // producer buffer that lands meanwhile makes that vblank. See
   // backend/common/repaint_window.h. Only for a frame with a platform view in
@@ -1196,6 +1199,16 @@ class DrmCompositor : public IFlipSink {
   DrawTime presenting_;
   DrawTime committed_;
   LateFrameCatchUp catch_up_;
+  // The same of the last frame shown with a page flip.  Its composite waits for
+  // the flip ahead, so it is timed in two parts.  Without the fences the time
+  // is not known.
+  struct PageFlipDraw {
+    DrawTime scene;
+    uint64_t waited_ns{0};
+    drm::sync::SyncFence scene_fence;
+    drm::sync::SyncFence composite_fence;
+  };
+  PageFlipDraw page_flip_;
   std::atomic<uint64_t> caught_up_{0};
   // Scene frames committed with a fence.  For tests.
   uint64_t scene_frames_fenced_{0};
