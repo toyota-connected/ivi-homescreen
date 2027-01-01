@@ -56,6 +56,25 @@ Set both or neither. The shell sends `READY=1` only when `WatchdogSec` is set, s
 `Type=notify` alone ends in a start timeout. `READY=1` is sent before the first
 frame, so it does not mean that the screen shows anything.
 
+## Weston on a Raspberry Pi 4
+
+Set `WESTON_FORCE_RENDERER=1` in Weston's environment:
+
+```ini
+[Service]
+Environment=WESTON_FORCE_RENDERER=1
+```
+
+Without it, moving pictures can jump back and forth between old frames. The
+display of a Pi 4 has no IOMMU and reads contiguous memory only. Weston may put
+the shell's window straight on a display plane, and the display then reads a copy
+of a buffer that is never updated. Neither Weston nor the shell sees an error.
+With the setting, Weston draws every window itself, which costs GPU time.
+
+The Wayland backends log a warning at startup on such a display, whether or not
+the setting is in place, since a client cannot see it. The DRM backends are not
+affected, and neither is a Pi 5.
+
 ## Files
 
 | Path | Owner and mode | Why |

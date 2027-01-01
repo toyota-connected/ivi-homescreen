@@ -83,6 +83,7 @@ endif ()
 if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_WAYLAND_VULKAN)
     target_sources(${PROJECT_NAME} PRIVATE
             wayland/display.cc
+            wayland/display_memory.cc
             # Touch-frame accumulator, split out of display.cc so the
             # multi-contact batching has a unit test (test/unit_test/
             # touch_frame-test); display.cc needs a live compositor.
