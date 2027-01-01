@@ -178,7 +178,7 @@ The shell logging surface honors them transparently.
 
 ### DLT sink
 
-DLT is implemented via [`ihs_shared`](../../shared/src/logging/sink_dlt.cpp) and is optional ([docs](../../shared/README.md)).
+DLT is implemented via [`ihs_shared`](../../shared/src/logging/dlt_sink.cpp) and is optional ([docs](../../shared/README.md)).
 
 ---
 
