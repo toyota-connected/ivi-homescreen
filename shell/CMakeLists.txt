@@ -675,6 +675,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 # required — so a lease-only build stays free of the surface deps.
 if (IVI_WAYLAND_ANY)
     ivi_wayland_protocols(${PROJECT_NAME})
+    ivi_wayland_codegen_record()
     ivi_wayland_link(${PROJECT_NAME})
 endif ()
 

@@ -1,0 +1,58 @@
+# ivi-homescreen driving the display itself (drm-kms-egl or drm-kms-vulkan).
+# A sample: set the user, groups, paths and DRM device for the image.
+# See README.md in this directory.
+
+[Unit]
+Description=ivi-homescreen on DRM/KMS
+Wants=seatd.service
+After=seatd.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/homescreen --config /etc/homescreen/config.toml --backend drm-kms-egl --drm-device /dev/dri/card1
+
+# seatd opens the display and input devices and passes them in, so the user
+# needs the seat group and not video or input.
+User=homescreen
+SupplementaryGroups=seat render
+Environment=LIBSEAT_BACKEND=seatd
+
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=15
+
+RuntimeDirectory=homescreen
+RuntimeDirectoryMode=0700
+CacheDirectory=homescreen
+CacheDirectoryMode=0700
+StateDirectory=homescreen
+StateDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/homescreen
+Environment=XDG_CONFIG_HOME=/var/lib/homescreen
+Environment=IVI_CACHE_PATH=/var/cache/homescreen
+UnsetEnvironment=LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
+
+DevicePolicy=closed
+DeviceAllow=/dev/dri/renderD128 rw
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

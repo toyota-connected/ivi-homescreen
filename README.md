@@ -80,6 +80,7 @@ subsystems that implement it:
 
 - [Read the documentation on Read the Docs](https://ivi-homescreen.readthedocs.io/en/latest/)
 - [Building and running](docs/BUILDING.md)
+- [Deploying in a product image](docs/deployment/README.md)
 - [Architecture document](docs/specs/ARCHITECTURE.md)
 - [Plugin ABI](docs/PLUGIN_ABI.md)
 - [Subsystem documentation](docs/specs/ARCHITECTURE.md#4-features)
