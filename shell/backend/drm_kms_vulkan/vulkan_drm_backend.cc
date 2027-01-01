@@ -515,6 +515,50 @@ bool RotationReachedPlane(const std::optional<drm::scene::LayerHandle>& layer,
   return false;
 }
 
+// Why the display will not scan the setup probe's buffer out rotated by
+// `rotation`, or empty when it will. A plane can offer the angle and still
+// refuse it for the buffers the GPU can export: rockchip lists 90 on planes
+// that rotate AFBC only. Only the kernel knows, so it is asked, with a
+// test-only commit from a scene of its own; nothing reaches the display and the
+// real scene learns nothing from it. Needs master, and is empty too when the
+// answer cannot be had without it (the seat is switched away): the first commit
+// is still checked then. @p taken are the planes other outputs hold.
+std::string RotationRefusal(drm::Device& device,
+                            const drm::scene::LayerScene::Config& config,
+                            std::unique_ptr<VkScanoutRing> ring,
+                            const uint32_t crtc_width,
+                            const uint32_t crtc_height,
+                            const uint64_t rotation,
+                            const std::vector<uint32_t>& taken) {
+  auto scene = drm::scene::LayerScene::create(device, config);
+  if (!scene) {
+    return "the test scene failed: " + scene.error().message();
+  }
+  (*scene)->set_external_reserved_planes(taken);
+  drm::scene::LayerDesc desc;
+  desc.source = std::move(ring);
+  desc.display.dst_rect = {0, 0, crtc_width, crtc_height};
+  desc.display.rotation = rotation;
+  const auto layer = (*scene)->add_layer(std::move(desc));
+  if (!layer) {
+    return "the test layer failed: " + layer.error().message();
+  }
+  const auto report = (*scene)->test();
+  if (!report) {
+    return IsMasterRevoked(report.error())
+               ? std::string{}
+               : "the display refused it: " + report.error().message();
+  }
+  for (const auto& p : report->placements) {
+    if (p.handle == *layer &&
+        (p.placement != drm::scene::LayerPlacement::AssignedToPlane ||
+         !drm_kms_vulkan::RotationSupported(p.plane_rotation_bits, rotation))) {
+      return "no plane takes this buffer layout at that angle";
+    }
+  }
+  return {};
+}
+
 }  // namespace
 
 std::atomic<VulkanDrmBackend*> VulkanDrmBackend::s_active_{nullptr};
@@ -1437,7 +1481,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // one where there is one, else LINEAR where the driver rotates that (amdgpu
   // does not, and never DCC). Otherwise the GPU turns each frame into a
   // panel-sized buffer the plane scans out unrotated (#848), rather than the
-  // layer being composited unrotated or the angle refused.
+  // layer being composited unrotated or the angle refused. What passes here is
+  // put to the kernel below, once this backend may commit.
   std::string turn_reason;
   if (rotation_ != 0) {
     const uint64_t bits = state->scene->candidate_rotation(state->fourcc);
@@ -1461,7 +1506,8 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // Turn on the GPU from here on: the plane scans out the panel unrotated.
   // Returns false, with err set, when the GPU cannot: turned slots are
   // allocated against DRM format modifiers.
-  [[maybe_unused]] const auto turn_on_gpu = [&](const std::string& why) {
+  const auto turn_on_gpu = [&](const std::string& why) {
+#if BUILD_COMPOSITOR
     if (!has_drm_modifiers_) {
       err = fmt::format(
           "--drm-rotation {} must be turned on the GPU ({}), which needs "
@@ -1485,21 +1531,27 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         "[VulkanDrmBackend] rotation {} turned on the GPU: {}. Each frame is "
         "drawn turned into a {}x{} scanout buffer",
         rotation_, why, state->crtc_width, state->crtc_height);
-    return true;
-  };
-  if (!turn_reason.empty()) {
-#if BUILD_COMPOSITOR
-    if (!turn_on_gpu(turn_reason)) {
-      return false;
+    // A plane per layer would put each store on the panel unturned.
+    if (plane_layers_) {
+      plane_layers_ = false;
+      ihs::log::info(
+          "[VulkanDrmBackend] IVI_DRMVK_PLANE_LAYERS ignored: the GPU turns "
+          "every frame into one buffer");
     }
+    return true;
 #else
     // The turn is drawn by the layer compositor, which only this build has.
     err = fmt::format(
         "--drm-rotation {} cannot be served on crtc {}: {}, and turning it on "
         "the GPU needs a build with BUILD_COMPOSITOR",
-        rotation_, target.crtc_id, turn_reason);
+        rotation_, target.crtc_id, why);
     return false;
 #endif
+  };
+  if (!turn_reason.empty()) {
+    if (!turn_on_gpu(turn_reason)) {
+      return false;
+    }
   } else if (swap) {
     std::string picked;
     for (const auto m : state->scanout_modifiers) {
@@ -1510,14 +1562,6 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   } else {
     state->scanout_modifiers =
         UnrotatedScanoutModifiers(allowed, caps_.driver_id);
-  }
-
-  // A plane per layer would put each store on the panel unturned.
-  if (state->turn && plane_layers_) {
-    plane_layers_ = false;
-    ihs::log::info(
-        "[VulkanDrmBackend] IVI_DRMVK_PLANE_LAYERS ignored: the GPU turns "
-        "every frame into one buffer");
   }
 
   if (plane_layers_) {
@@ -1563,7 +1607,10 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // that. Doing it once at setup keeps a per-frame CreateBackingStore from
   // discovering the same thing against a live display. The probe image and its
   // framebuffer are released immediately (ring before store, so the framebuffer
-  // is gone before the memory it references).
+  // is gone before the memory it references), or, when a plane is to rotate,
+  // once the kernel has been asked about it.
+  std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> rotated_store;
+  std::unique_ptr<VkScanoutRing> rotated_ring;
   {
     std::string probe_err;
     // Turned, what scans out is the panel-sized turn target, not the slots.
@@ -1575,6 +1622,7 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     const bool needs_contiguous =
         NeedsContiguousScanout(kms_driver, DisplayHasIommu(state->device.fd()));
     std::unique_ptr<drm_kms_vulkan::VulkanBackingStore> probe;
+    auto probe_ring = std::make_unique<VkScanoutRing>();
     bool exported_scans_out = false;
     if (has_drm_modifiers_ && !needs_contiguous) {
       probe = drm_kms_vulkan::VulkanBackingStore::Create(
@@ -1584,10 +1632,9 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         err = "scanout buffer allocation failed: " + probe_err;
         return false;
       }
-      VkScanoutRing probe_ring;
       exported_scans_out = probe_ring
-                               .AddSlot(state->device, *probe, state->fourcc,
-                                        /*expected_to_fail=*/true)
+                               ->AddSlot(state->device, *probe, state->fourcc,
+                                         /*expected_to_fail=*/true)
                                .has_value();
     }
     if (!exported_scans_out) {
@@ -1614,18 +1661,17 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
         return false;
       }
       std::string imported_err;
-      auto imported = drm_kms_vulkan::VulkanBackingStore::CreateImported(
+      probe = drm_kms_vulkan::VulkanBackingStore::CreateImported(
           physical_device_, device_, probe_w, probe_h, VK_FORMAT_B8G8R8A8_UNORM,
           state->fourcc, *contiguous, imported_err, has_drm_modifiers_);
-      if (!imported) {
+      if (!probe) {
         err =
             "the display cannot import the GPU's exported buffers, and the "
             "contiguous fallback failed to allocate: " +
             imported_err;
         return false;
       }
-      if (VkScanoutRing imported_ring;
-          !imported_ring.AddSlot(state->device, *imported, state->fourcc)) {
+      if (!probe_ring->AddSlot(state->device, *probe, state->fourcc)) {
         err =
             "neither the GPU's exported buffers nor a contiguous heap "
             "allocation can be scanned out on this display — use the GL "
@@ -1652,28 +1698,20 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
       // can do a 90/270 rotation this way only where the driver rotates
       // LINEAR. 0/180 never needed more. Where it cannot, the GPU turns it.
       if (swap && !state->turn && !drm_kms_vulkan::LinearRotates(kms_driver)) {
-#if BUILD_COMPOSITOR
         if (!turn_on_gpu(fmt::format(
                 "the contiguous heap this display needs allocates LINEAR only, "
                 "which {} does not rotate",
                 kms_driver))) {
           return false;
         }
-#else
-        err = fmt::format(
-            "--drm-rotation {} needs a tiled scanout buffer on {}, and the "
-            "contiguous heap this display needs allocates LINEAR only",
-            rotation_, kms_driver);
-        return false;
-#endif
       }
       state->scanout_modifiers.assign(1, DRM_FORMAT_MOD_LINEAR);
       state->contiguous = std::move(contiguous);
     }
-  }
-
-  if (state->turn && !CreateTurnTargets(*state, err)) {
-    return false;
+    if (rotation_ != 0 && !state->turn) {
+      rotated_store = std::move(probe);
+      rotated_ring = std::move(probe_ring);
+    }
   }
 
   // Command pool + fence for the per-frame scanout hand-off barriers.
@@ -1800,6 +1838,26 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
     return false;
   }
   state->have_master = own_master;
+
+  if (rotated_ring != nullptr) {
+    const std::string refusal =
+        RotationRefusal(state->device, scfg, std::move(rotated_ring),
+                        state->crtc_width, state->crtc_height, state->rotation,
+                        plane_claims_ ? plane_claims_->HeldByOthers(this)
+                                      : std::vector<uint32_t>{});
+    rotated_store.reset();
+    if (!refusal.empty()) {
+      if (!turn_on_gpu(refusal)) {
+        return false;
+      }
+      if (state->contiguous) {
+        state->scanout_modifiers.assign(1, DRM_FORMAT_MOD_LINEAR);
+      }
+    }
+  }
+  if (state->turn && !CreateTurnTargets(*state, err)) {
+    return false;
+  }
 
   width_ = state->width;
   height_ = state->height;

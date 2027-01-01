@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -73,6 +74,7 @@
 
 extern "C" {
 #include <dirent.h>
+#include <dlfcn.h>
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <gbm.h>
@@ -92,6 +94,98 @@ extern "C" {
 namespace {
 
 constexpr const char* kAllowSoftware = "IVI_DRMVK_ALLOW_SOFTWARE";
+
+// While set, a commit that asks a plane for a turn fails with EINVAL, tests
+// included, as on a display that rotates only layouts the GPU cannot export.
+std::atomic<bool> g_refuse_rotation{false};
+std::atomic<int> g_refused_commits{0};
+
+// The properties of each request that could be a turn, by their place in it:
+// which of them is "rotation" is looked up when the request is committed.
+struct MaybeTurn {
+  int cursor;
+  uint32_t property;
+};
+std::mutex g_turns_mu;
+std::map<drmModeAtomicReqPtr, std::vector<MaybeTurn>> g_turns;
+
+template <typename F>
+F Next(const char* name) {
+  return reinterpret_cast<F>(::dlsym(RTLD_NEXT, name));
+}
+
+bool AsksForATurn(const int fd, drmModeAtomicReqPtr req) {
+  const std::lock_guard<std::mutex> lock(g_turns_mu);
+  const auto it = g_turns.find(req);
+  if (it == g_turns.end()) {
+    return false;
+  }
+  return std::any_of(
+      it->second.begin(), it->second.end(), [fd](const MaybeTurn& t) {
+        drmModePropertyRes* p = drmModeGetProperty(fd, t.property);
+        const bool turn = p != nullptr && std::string(p->name) == "rotation";
+        drmModeFreeProperty(p);
+        return turn;
+      });
+}
+
+}  // namespace
+
+// In front of libdrm's own, which these call.
+extern "C" int drmModeAtomicAddProperty(drmModeAtomicReqPtr req,
+                                        uint32_t object_id,
+                                        uint32_t property_id,
+                                        uint64_t value) {
+  static const auto next =
+      Next<decltype(&drmModeAtomicAddProperty)>("drmModeAtomicAddProperty");
+  const int cursor = next(req, object_id, property_id, value);
+  if (g_refuse_rotation && cursor > 0 &&
+      (value == DRM_MODE_ROTATE_90 || value == DRM_MODE_ROTATE_180 ||
+       value == DRM_MODE_ROTATE_270)) {
+    const std::lock_guard<std::mutex> lock(g_turns_mu);
+    g_turns[req].push_back({cursor, property_id});
+  }
+  return cursor;
+}
+
+extern "C" void drmModeAtomicSetCursor(drmModeAtomicReqPtr req, int cursor) {
+  static const auto next =
+      Next<decltype(&drmModeAtomicSetCursor)>("drmModeAtomicSetCursor");
+  next(req, cursor);
+  const std::lock_guard<std::mutex> lock(g_turns_mu);
+  if (const auto it = g_turns.find(req); it != g_turns.end()) {
+    auto& turns = it->second;
+    turns.erase(std::remove_if(
+                    turns.begin(), turns.end(),
+                    [cursor](const MaybeTurn& t) { return t.cursor > cursor; }),
+                turns.end());
+  }
+}
+
+extern "C" void drmModeAtomicFree(drmModeAtomicReqPtr req) {
+  static const auto next =
+      Next<decltype(&drmModeAtomicFree)>("drmModeAtomicFree");
+  {
+    const std::lock_guard<std::mutex> lock(g_turns_mu);
+    g_turns.erase(req);
+  }
+  next(req);
+}
+
+extern "C" int drmModeAtomicCommit(int fd,
+                                   drmModeAtomicReqPtr req,
+                                   uint32_t flags,
+                                   void* user_data) {
+  static const auto next =
+      Next<decltype(&drmModeAtomicCommit)>("drmModeAtomicCommit");
+  if (g_refuse_rotation && AsksForATurn(fd, req)) {
+    ++g_refused_commits;
+    return -EINVAL;
+  }
+  return next(fd, req, flags, user_data);
+}
+
+namespace {
 
 struct VkmsCard {
   std::string path;
@@ -332,6 +426,47 @@ TEST_P(VulkanDrmVkmsRotation, ARotatedFrameReachesTheDisplay) {
 
 INSTANTIATE_TEST_SUITE_P(Angles,
                          VulkanDrmVkmsRotation,
+                         ::testing::Values(90, 180, 270),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                           return "Rotate" + std::to_string(info.param);
+                         });
+
+// A display whose planes list the angle and refuse it for the buffers the GPU
+// exports, as rockchip's do for LINEAR: vkms refuses nothing, so the commits
+// that ask a plane for a turn are refused on its behalf (drmModeAtomicCommit
+// above). The backend has to find out before its first frame and turn on the
+// GPU, rather than show the picture unturned.
+class VulkanDrmVkmsRefusedRotation : public VulkanDrmVkmsRotation {
+ protected:
+  void SetUp() override {
+    g_refused_commits = 0;
+    g_refuse_rotation = true;
+    VulkanDrmVkmsRotation::SetUp();
+  }
+  void TearDown() override {
+    VulkanDrmVkmsRotation::TearDown();
+    g_refuse_rotation = false;
+  }
+};
+
+TEST_P(VulkanDrmVkmsRefusedRotation, IsTurnedOnTheGpu) {
+  ASSERT_NE(backend_, nullptr);
+  EXPECT_GT(g_refused_commits, 0) << "the kernel was never asked";
+  EXPECT_TRUE(backend_->TurnedOnGpuForTest());
+  const bool swap = GetParam() == 90 || GetParam() == 270;
+  EXPECT_EQ(backend_->width(), swap ? card_.mode_h : card_.mode_w);
+  EXPECT_EQ(backend_->height(), swap ? card_.mode_w : card_.mode_h);
+
+  const int asked = g_refused_commits;
+  for (int i = 0; i < 9; ++i) {
+    EXPECT_TRUE(PresentOneFrame()) << "frame " << i << " was not presented";
+  }
+  EXPECT_GE(backend_->PresentedFramesForTest(), 9u);
+  EXPECT_EQ(g_refused_commits, asked) << "a frame still asked for the turn";
+}
+
+INSTANTIATE_TEST_SUITE_P(Angles,
+                         VulkanDrmVkmsRefusedRotation,
                          ::testing::Values(90, 180, 270),
                          [](const ::testing::TestParamInfo<int>& info) {
                            return "Rotate" + std::to_string(info.param);
