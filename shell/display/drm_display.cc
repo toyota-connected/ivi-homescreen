@@ -386,6 +386,10 @@ drm::Device* DrmDisplay::SharedDevice() {
       return nullptr;
     }
     drm_dev_.emplace(drm::Device::from_fd(fd));
+    // The seat opens the card so that this process need not be allowed to:
+    // look at its outputs through the same fd.  It stays the same one across a
+    // session switch (DrmSession::TakeDevice).
+    output_provider_.SetEnumerationFd(fd);
     ihs::log::info("[DrmDisplay] opened {} via libseat (fd={})", device_path_,
                    fd);
   } else {
