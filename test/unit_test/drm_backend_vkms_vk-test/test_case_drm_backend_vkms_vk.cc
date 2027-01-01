@@ -741,6 +741,62 @@ TEST_F(VulkanDrmVkms, AVtSwitchLeavesTheBackendAbleToPresent) {
       << "the backend returned true but committed nothing after resume";
 }
 
+// A quick switch away and back is over before a present that began ahead of it.
+// The resume rebuilds the scene that present is committing, so it has to wait.
+// on_commit_returned_ runs on the raster thread in the middle of the present.
+TEST_F(VulkanDrmVkms, AResumeWaitsForThePresentUnderWay) {
+  ASSERT_TRUE(PresentOneFrame()) << "the first present is the blocking modeset";
+
+  std::atomic<bool> resumed{false};
+  bool resumed_inside = false;
+  std::thread session;
+  backend_->on_commit_returned_ = [&] {
+    if (session.joinable()) {
+      return;
+    }
+    session = std::thread([&] {
+      backend_->OnSessionPaused();
+      backend_->OnSessionResumed(backend_->DrmFdForTest());
+      resumed.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    resumed_inside = resumed.load();
+  };
+  const bool presented = PresentOneFrame();
+  backend_->on_commit_returned_ = nullptr;
+  ASSERT_TRUE(session.joinable()) << "the hook never ran";
+  session.join();
+  EXPECT_TRUE(presented);
+  EXPECT_FALSE(resumed_inside)
+      << "the scene was rebuilt while a present was using it";
+  EXPECT_TRUE(resumed.load());
+  EXPECT_TRUE(PresentOneFrame()) << "nothing presented after the switch back";
+}
+
+// The kernel completes a flip that was in flight at the pause, and its event
+// can be read only after the resume. It must not stand for a newer flip: the
+// next commit would go too early and fail with EBUSY.
+TEST_F(VulkanDrmVkms, AFlipEventFromBeforeThePauseReleasesNothing) {
+  const auto now_ns = [] {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+  };
+  ASSERT_TRUE(PresentOneFrame());
+  const uint64_t before_pause = now_ns();
+  backend_->OnSessionPaused();
+  backend_->OnSessionResumed(backend_->DrmFdForTest());
+  ASSERT_TRUE(PresentOneFrame()) << "the modeset that follows a resume";
+
+  backend_->SetFlipPendingForTest(true);
+  backend_->HandleFlipForTest(before_pause);
+  EXPECT_TRUE(backend_->FlipPendingForTest())
+      << "a flip from before the pause released the one in flight";
+  backend_->HandleFlipForTest(now_ns());
+  EXPECT_FALSE(backend_->FlipPendingForTest());
+}
+
 // #765: a refresh-only mode change is adopted. The platform thread latches it
 // and the raster thread applies it at its next commit, which becomes a
 // blocking modeset; the scanout buffers are untouched because the extent is.

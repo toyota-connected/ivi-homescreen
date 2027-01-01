@@ -1030,6 +1030,18 @@ struct VulkanDrmBackend::CompositorState {
   // Vsync pacing. The first commit is a blocking modeset; subsequent commits
   // are non-blocking page flips whose completion the async reader drains.
   bool first_commit = true;
+  // The next first commit is the one after a session resume.
+  bool resumed = false;
+  // When that commit was done, until the next flip event; 0 otherwise. An event
+  // from before it belongs to a flip made before the pause (OnFlipEvent).
+  std::atomic<uint64_t> resumed_ns{0};
+  // Call after a blocking modeset.
+  void NoteModeset() {
+    first_commit = false;
+    if (std::exchange(resumed, false)) {
+      resumed_ns.store(MonotonicNs(), std::memory_order_release);
+    }
+  }
   // Set on the raster thread when a non-blocking flip is queued, cleared on the
   // reader thread when its event arrives — hence atomic. scanning_slot /
   // pending_slot stay raster-thread-local (present_layers only).
@@ -1244,12 +1256,18 @@ bool VulkanDrmBackend::SetupCompositor(std::string& err) {
   // the connector we hold, where re-opening the card by path would enumerate
   // the whole card and could pick one the compositor is still driving -- and
   // may not be permitted at all.
+  // And on the session's own fd, where there is one: the kernel looks for a
+  // display only for the master. Any other fd reads what the last look found,
+  // which is nothing where no console or compositor ran before.
+  const int probe_fd = injected_fd_ >= 0            ? injected_fd_
+                       : reopened_card_.has_value() ? reopened_card_->fd()
+                       : shared_device_ != nullptr  ? shared_device_->fd()
+                                                    : -1;
   const bool discovered =
-      injected_fd_ >= 0 || reopened_card_.has_value()
+      probe_fd >= 0
           ? drm_kms_vulkan::DiscoverScanoutTarget(
-                injected_fd_ >= 0 ? injected_fd_ : reopened_card_->fd(),
-                scanout_fourcc, mode_spec_, lease_connector_id_, target, err,
-                connector_name_, taken_crtcs_)
+                probe_fd, scanout_fourcc, mode_spec_, lease_connector_id_,
+                target, err, connector_name_, taken_crtcs_)
           : drm_kms_vulkan::DiscoverScanoutTarget(drm_device_, scanout_fourcc,
                                                   mode_spec_, connector_name_,
                                                   target, err, taken_crtcs_);
@@ -1973,6 +1991,7 @@ FlutterVulkanImage VulkanDrmBackend::GetNextImageCb(
   if (self == nullptr || !self->compositor_) {
     return img;
   }
+  const std::lock_guard<std::mutex> frame_lock(self->frame_mu_);
   CompositorState& c = *self->compositor_;
   const uint32_t w = frame_info != nullptr && frame_info->size.width > 0
                          ? frame_info->size.width
@@ -1994,6 +2013,7 @@ bool VulkanDrmBackend::PresentImageCb(void* /*user_data*/,
   if (self == nullptr || !self->compositor_ || !self->compositor_->scene) {
     return false;
   }
+  const std::lock_guard<std::mutex> frame_lock(self->frame_mu_);
   CompositorState& c = *self->compositor_;
   if (c.root_slot < 0) {
     return false;
@@ -2128,6 +2148,7 @@ void VulkanDrmBackend::ReportIfEngineNeverPresents() {
 bool VulkanDrmBackend::CreateBackingStoreImpl(
     const FlutterBackingStoreConfig* config,
     FlutterBackingStore* out) {
+  const std::lock_guard<std::mutex> frame_lock(frame_mu_);
   const auto w = static_cast<uint32_t>(config->size.width);
   const auto h = static_cast<uint32_t>(config->size.height);
   if (!compositor_) {
@@ -2321,6 +2342,7 @@ bool VulkanDrmBackend::CreateOffscreenStore(const uint32_t w,
 
 bool VulkanDrmBackend::CollectBackingStoreImpl(
     const FlutterBackingStore* store) {
+  const std::lock_guard<std::mutex> frame_lock(frame_mu_);
   for (auto it = offscreen_.begin(); it != offscreen_.end(); ++it) {
     if (it->store.get() != store->user_data) {
       continue;
@@ -2560,10 +2582,15 @@ void VulkanDrmBackend::PauseOutput() {
   if (c == nullptr) {
     return;
   }
-  // No PAGE_FLIP_EVENT will arrive for a commit made before the revoke, so the
-  // latch it raised would otherwise stand until something else cleared it.
-  // Both halves: this backend mirrors the latch into the provider, and leaving
-  // either set keeps the next baton parked.
+  // First, so that a present waiting for its flip lets go of the lock below.
+  c->flip_pending.store(false, std::memory_order_release);
+  c->WakeFlipWaiters();
+  const std::lock_guard<std::mutex> lock(frame_mu_);
+  // The event of a commit made before the revoke may come late or not at all,
+  // so the latch it raised would otherwise stand until something else cleared
+  // it. Both halves: this backend mirrors the latch into the provider, and
+  // leaving either set keeps the next baton parked. Again under the lock: a
+  // present that held it may have committed once more.
   c->flip_pending.store(false, std::memory_order_release);
   vsync_.SetSourcePending(false);
   // Let the layer sources drop fd-bound state before the kernel takes the fd
@@ -2620,6 +2647,10 @@ void VulkanDrmBackend::ResumeOutput(const int new_fd, const bool after_unplug) {
     session_paused_.store(false, std::memory_order_release);
     return;
   }
+  // The raster thread may still be in a present that began before the pause: a
+  // quick switch away and back takes less than one. Rebuilding the scene under
+  // it crashes.
+  std::unique_lock<std::mutex> lock(frame_mu_);
   // preserve-fd contract, as on the EGL side: per-fd state (FB ids, the
   // property cache, the scene's plane bindings) only survives if the fd did.
   if (c->device.fd() != new_fd) {
@@ -2655,11 +2686,10 @@ void VulkanDrmBackend::ResumeOutput(const int new_fd, const bool after_unplug) {
   c->plane_pending_slots.clear();
   c->flip_pending.store(false, std::memory_order_release);
   vsync_.SetSourcePending(false);
-  // Published last, not first: CommitPlaneFrame on the raster thread gates on
-  // this flag, and clearing it before the slot bookkeeping above would let a
-  // commit run against stale scanning/pending state. Nothing between here and
-  // the top of this function reads it.
+  c->resumed = true;
   session_paused_.store(false, std::memory_order_release);
+  // Returning the baton below can call into the engine.
+  lock.unlock();
   // Getting a frame out of Flutter again is the whole point of resuming, and
   // there are two cases. A baton parked before the revoke has nothing coming to
   // return it -- the blocking re-modeset sends no event either -- so hand it
@@ -2702,6 +2732,14 @@ void VulkanDrmBackend::OnFlipEvent(const unsigned int sequence,
   }
   const uint64_t tv_ns = static_cast<uint64_t>(tv_sec) * 1'000'000'000ULL +
                          static_cast<uint64_t>(tv_usec) * 1000ULL;
+  // The kernel still completes a flip that was in flight when the session was
+  // paused, and its event can be read after the resume. Taken for the flip in
+  // flight now, it would let the next commit go too early, and that one fails
+  // with EBUSY. tv_ns is 0 on a driver without timestamps.
+  if (const uint64_t resumed = c->resumed_ns.exchange(0);
+      tv_ns != 0 && tv_ns < resumed) {
+    return;
+  }
   // A commit that missed the vblank it was meant for widens the window; one
   // on time eases it back. The present path republishes the latch lead.
   if (const FlipVerdict verdict =
@@ -4622,6 +4660,7 @@ bool VulkanDrmBackend::RecordTurn(CompositorState& c,
 
 bool VulkanDrmBackend::PresentLayersImpl(const FlutterLayer** layers,
                                          size_t count) {
+  const std::lock_guard<std::mutex> frame_lock(frame_mu_);
   // A layer here is the evidence that the engine could build a render target
   // from the backing store this backend handed it. An engine that could not
   // still presents -- with no layers at all -- so the test is what arrived,
@@ -4970,7 +5009,7 @@ bool VulkanDrmBackend::CommitPlaneFrame(CompositorState& c,
   pres.Commit();
   if (modeset) {
     // Blocking modeset: no flip event, so these slots are already scanning.
-    c.first_commit = false;
+    c.NoteModeset();
     c.plane_scanning_slots = slots;
   } else {
     c.plane_pending_slots = slots;
@@ -5261,7 +5300,7 @@ bool VulkanDrmBackend::PresentSlot(const size_t slot,
   if (c.first_commit) {
     // Blocking modeset: no flip event. Leave the source not-pending so the
     // provider drains the next baton inline and the async loop starts.
-    c.first_commit = false;
+    c.NoteModeset();
     c.scanning_slot = static_cast<int>(slot);
     if (c.turn) {
       c.turn_scanning = static_cast<int>(c.turn_target);
