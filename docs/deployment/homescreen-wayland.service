@@ -1,0 +1,57 @@
+# ivi-homescreen as a client of a Wayland compositor.
+# A sample: set the user, groups, paths and compositor for the image.
+# See README.md in this directory.
+
+[Unit]
+Description=ivi-homescreen on Wayland
+After=weston.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/homescreen --config /etc/homescreen/config.toml --backend wayland-egl
+
+# The group that may connect to the compositor's socket. The compositor owns
+# the display and the input devices, so video, input and seat are not needed.
+User=homescreen
+SupplementaryGroups=wayland render
+Environment=WAYLAND_DISPLAY=/run/wayland-0
+
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=15
+
+RuntimeDirectory=homescreen
+RuntimeDirectoryMode=0700
+CacheDirectory=homescreen
+CacheDirectoryMode=0700
+StateDirectory=homescreen
+StateDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/homescreen
+Environment=XDG_CONFIG_HOME=/var/lib/homescreen
+Environment=IVI_CACHE_PATH=/var/cache/homescreen
+UnsetEnvironment=LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
+
+DevicePolicy=closed
+DeviceAllow=/dev/dri/renderD128 rw
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
