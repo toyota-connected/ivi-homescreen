@@ -80,6 +80,11 @@ class DrmOutputProvider final : public IOutputProvider {
   void SetHotplugAvailable(bool available);
 
  private:
+  // EnumerateOutputs(), probing those connectors that were not connected in
+  // @p before, if given.
+  [[nodiscard]] std::vector<OutputInfo> Enumerate(
+      const std::vector<OutputInfo>* before) const;
+
   // The card this provider enumerates (e.g. "/dev/dri/card1"). Unused when
   // enumeration_fd_ is set, except for diagnostics.
   std::string device_path_;

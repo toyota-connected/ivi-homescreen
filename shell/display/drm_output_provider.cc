@@ -18,18 +18,24 @@
 #include "view/presentation.h"
 
 #include "display/connector_edid.h"
+#include "display/drm_mode_list.h"
 #include "display/output_identity.h"
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
+#include <xf86drmMode.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <utility>
 
 #include <drm-cxx/core/device.hpp>
+#include <drm-cxx/core/resources.hpp>
 #include <drm-cxx/display/mode_list.hpp>
 
 #include "logging/logging.h"
@@ -72,9 +78,61 @@ std::string CardSysnameFromFd(const int fd) {
   return target.filename().string();  // ".../drm/card1" -> "card1"
 }
 
+using ConnectorPtr =
+    std::unique_ptr<drmModeConnector, decltype(&drmModeFreeConnector)>;
+
+// Every connector of the card, as the kernel last saw it (see
+// GetConnectorUnprobed).  One that was not connected in @p before is probed:
+// its modes may still be those of the display that was there earlier.
+std::optional<std::vector<drm::display::ConnectorModes>> QueryConnectors(
+    const int fd,
+    const std::vector<OutputInfo>* before) {
+  const auto res = drm::get_resources(fd);
+  if (!res) {
+    return std::nullopt;
+  }
+  std::vector<drm::display::ConnectorModes> out;
+  out.reserve(static_cast<size_t>(res->count_connectors));
+  for (int i = 0; i < res->count_connectors; ++i) {
+    const uint32_t id = res->connectors[i];
+    ConnectorPtr c(GetConnectorUnprobed(fd, id), &drmModeFreeConnector);
+    if (!c) {
+      continue;  // it can vanish while we look
+    }
+    const bool appeared =
+        c->connection == DRM_MODE_CONNECTED && before != nullptr &&
+        std::none_of(before->begin(), before->end(), [id](const auto& o) {
+          return o.handle == id && o.connected;
+        });
+    if (appeared) {
+      if (ConnectorPtr probed(drmModeGetConnector(fd, id),
+                              &drmModeFreeConnector);
+          probed) {
+        c = std::move(probed);
+      }
+    }
+    drm::display::ConnectorModes m;
+    m.connector_id = c->connector_id;
+    m.connector_type = c->connector_type;
+    m.connector_type_id = c->connector_type_id;
+    m.connected = c->connection == DRM_MODE_CONNECTED;
+    m.modes.reserve(static_cast<size_t>(c->count_modes));
+    for (int k = 0; k < c->count_modes; ++k) {
+      m.modes.push_back(drm::ModeInfo{c->modes[k]});
+    }
+    out.push_back(std::move(m));
+  }
+  return out;
+}
+
 }  // namespace
 
 std::vector<OutputInfo> DrmOutputProvider::EnumerateOutputs() const {
+  return Enumerate(nullptr);
+}
+
+std::vector<OutputInfo> DrmOutputProvider::Enumerate(
+    const std::vector<OutputInfo>* before) const {
   std::vector<OutputInfo> outputs;
 
   // Prefer a supplied fd (a DRM lease) over opening the card: it is both the
@@ -94,10 +152,10 @@ std::vector<OutputInfo> DrmOutputProvider::EnumerateOutputs() const {
     dev.emplace(std::move(*opened));
   }
 
-  auto connectors = drm::display::query_connector_modes(*dev);
+  const auto connectors = QueryConnectors(dev->fd(), before);
   if (!connectors) {
-    ihs::log::warn("[DrmOutputProvider] query_connector_modes('{}'): {}",
-                   device_path_, connectors.error().message());
+    ihs::log::warn("[DrmOutputProvider] no connectors from '{}': {}",
+                   device_path_, std::generic_category().message(errno));
     return outputs;
   }
 
@@ -192,7 +250,7 @@ void DrmOutputProvider::RescanAndNotify() {
   if (listener_ == nullptr) {
     return;
   }
-  std::vector<OutputInfo> now = EnumerateOutputs();
+  std::vector<OutputInfo> now = Enumerate(&last_);
   const std::vector<OutputChange> changes = DiffOutputs(last_, now);
   last_ = std::move(now);
   if (changes.empty()) {

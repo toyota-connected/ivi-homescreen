@@ -125,7 +125,7 @@ bool DiscoverScanoutTargetOnFd(int fd,
 
   drmModeConnector* conn = nullptr;
   for (int i = 0; i < res->count_connectors && !conn; ++i) {
-    drmModeConnector* c = drmModeGetConnector(fd, res->connectors[i]);
+    drmModeConnector* c = GetConnectorUnprobed(fd, res->connectors[i]);
     if (c == nullptr) {
       continue;
     }

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <xf86drmMode.h>
+
 #include <cstdint>
 #include <string>
 
@@ -27,6 +29,15 @@
 // Friendly connector-type name (libdrm's drmModeGetConnectorTypeName can return
 // NULL on older libdrm, so we keep our own table).
 const char* ConnectorTypeName(uint32_t type);
+
+// The connector @p id as the kernel last saw it, or nullptr.  Free it with
+// drmModeFreeConnector.
+//
+// drmModeGetConnector, called by the DRM master, makes the kernel look at the
+// display again and read its EDID.  That takes up to 0.3 s, and no frame can be
+// committed meanwhile.  This does so only when the kernel has nothing to tell
+// yet: nobody looked before, or a display is connected but has no modes.
+drmModeConnector* GetConnectorUnprobed(int fd, uint32_t id);
 
 // Print all connectors + their modes, plus a per-plane rotation-capability
 // section, for `--drm-list-modes`. Returns 0 on success, non-zero on open /
