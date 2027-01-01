@@ -766,14 +766,18 @@ The backend decides before the first commit:
   buffer layout the GPU exports. A tiled modifier the driver can rotate is used
   when the negotiated set has one; otherwise LINEAR, which most drivers rotate
   (vkms does, at any angle). amdgpu does not rotate LINEAR and never rotates
-  DCC, so on amdgpu 90/270 needs a tiled non-DCC modifier. After the first
-  rotated commit the backend checks the plane it was actually given, and logs
-  an error once if the layer was composited or landed on a plane without the
-  angle.
+  DCC, so on amdgpu 90/270 needs a tiled non-DCC modifier. A plane can list
+  the angle and still refuse it for the buffers the GPU exports, so the kernel
+  is asked with a test-only commit before the first frame; nothing reaches the
+  display. After the first rotated commit the backend checks the plane it was
+  actually given, and logs an error once if the layer was composited or landed
+  on a plane without the angle.
 - **On the GPU** otherwise: a display with no `rotation` property at all
   (Renesas rcar-du on Sparrow Hawk), one that rotates only by 180 (vc4 on the
-  Raspberry Pi), amdgpu with nothing rotatable, or the LINEAR-only
-  contiguous-heap scanout on a driver that does not rotate LINEAR. Each present
+  Raspberry Pi), amdgpu with nothing rotatable, the LINEAR-only
+  contiguous-heap scanout on a driver that does not rotate LINEAR, or a display
+  that refuses the test commit (rockchip on the RK3588, whose planes rotate
+  AFBC by 90/270 but not LINEAR). Each present
   draws the finished frame (overlays, platform views and the HUD already in it)
   turned into one of three panel-sized LINEAR scanout buffers, in the same
   submit as the scanout barrier, so the plane's in-fence covers it. The plane
