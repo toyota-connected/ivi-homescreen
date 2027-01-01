@@ -89,7 +89,8 @@ currently-connected outputs, runs the view's `[view.output]` constraint through
 - **`DrmOutputProvider`** ([drm_output_provider.{h,cc}](drm_output_provider.h))
   — enumerates the card's connectors as `OutputInfo`. Uses libdrm only (no DRM
   master, no GL/GBM), so it is safe to call before, and independently of, the
-  backend. `SetEnumerationFd` switches enumeration through a lease fd.
+  backend. `SetEnumerationFd` switches enumeration through a lease fd, or the
+  one libseat opened.
 - **`OutputInfo` / `OutputMatch` / `ResolveOutput`**
   ([output.{h,cc}](output.h)) — the data + match logic. Match tiers, most
   specific first: `output_id` (udev role), EDID `serial`, connector / `wl_name`,

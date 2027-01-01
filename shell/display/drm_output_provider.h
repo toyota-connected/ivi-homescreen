@@ -39,8 +39,9 @@ class DrmOutputProvider final : public IOutputProvider {
   void SetOutputListener(IOutputListener* listener) override;
   [[nodiscard]] bool SupportsHotplug() const override;
 
-  // Enumerate through @p fd instead of opening device_path_. Needed by
-  // wayland-leased-drm, for two reasons:
+  // Enumerate through @p fd instead of opening device_path_. Used for a card
+  // that libseat opened, which this process may not be allowed to open itself,
+  // and needed by wayland-leased-drm, for two reasons:
   //
   //   - Scope. The kernel filters a lease fd's resource view to the leased
   //     objects, so enumerating through it yields exactly the connectors we
@@ -54,7 +55,8 @@ class DrmOutputProvider final : public IOutputProvider {
   //     outputs at all.
   //
   // @p fd is borrowed and must outlive this provider (the display holds the
-  // LeaseHold that owns it). -1 (the default) restores the open-by-path path.
+  // LeaseHold or the session that owns it). -1 (the default) restores the
+  // open-by-path path.
   void SetEnumerationFd(int fd);
 
   /**

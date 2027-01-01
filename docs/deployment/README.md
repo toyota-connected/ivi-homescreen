@@ -13,10 +13,10 @@ Keep the two profiles apart. The Wayland one needs the GPU's render node and the
 compositor's socket. The DRM one also gets the display and input devices, through
 `seatd`.
 
-Both were run with `drm-kms-egl` and `wayland-egl` on an RK3588 board with systemd
+Both were run with their EGL and Vulkan backends on an RK3588 board with systemd
 259: as an unprivileged user without capabilities, through a stop, a `kill -9`, a
-compositor restart and a console switch. Other backends, GPUs and plugins may need
-more devices.
+compositor restart and a console switch. Other GPUs and plugins may need more
+devices.
 
 ## Restart
 
