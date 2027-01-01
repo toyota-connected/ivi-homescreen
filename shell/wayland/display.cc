@@ -16,6 +16,7 @@
 #include "display.h"
 #include "logging/logging.h"
 #include "shutdown_flag.h"
+#include "wayland/display_memory.h"
 #include "wayland/startup_sync.h"
 
 #include <linux/input-event-codes.h>
@@ -94,6 +95,13 @@ Display::Display(const bool enable_cursor,
     ihs::log::critical("Failed to connect to Wayland display. {}",
                        strerror(errno));
     exit(-1);
+  }
+
+  if (DisplayCopiesGpuBuffers()) {
+    ihs::log::warn(
+        "[Display] this display can show old frames when the compositor puts "
+        "a window straight on a plane. Have the compositor draw it instead: "
+        "WESTON_FORCE_RENDERER=1 for Weston. See docs/deployment");
   }
 
   // Own the registry as a wl::CRegistry so the text-input backend (which binds
