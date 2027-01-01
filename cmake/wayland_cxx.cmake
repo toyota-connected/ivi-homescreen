@@ -162,6 +162,23 @@ if (CMAKE_CROSSCOMPILING AND NOT WAYLAND_CXX_SCANNER_EXECUTABLE)
         CACHE INTERNAL "host wayland-cxx-scanner codegen tool")
 endif ()
 
+# The submodule pin says nothing about that host tool, so an SDK can pin it by
+# digest. wayland-codegen.txt records the digest either way.
+if (CMAKE_CROSSCOMPILING)
+    set(IVI_WL_SCANNER_SHA256 "" CACHE STRING
+        "Expected SHA-256 of the host wayland-cxx-scanner (empty: do not check)")
+    if (IVI_WL_SCANNER_SHA256)
+        file(SHA256 "${WAYLAND_CXX_SCANNER_EXECUTABLE}" _wlcxx_scanner_sha256)
+        string(TOLOWER "${IVI_WL_SCANNER_SHA256}" _wlcxx_expected_sha256)
+        if (NOT _wlcxx_scanner_sha256 STREQUAL _wlcxx_expected_sha256)
+            message(FATAL_ERROR
+                "${WAYLAND_CXX_SCANNER_EXECUTABLE} is not the pinned scanner:\n"
+                "    SHA-256  ${_wlcxx_scanner_sha256}\n"
+                "    expected ${_wlcxx_expected_sha256} (IVI_WL_SCANNER_SHA256)")
+        endif ()
+    endif ()
+endif ()
+
 # Treat the header-only framework as a system library (pristine submodule).
 if (TARGET wayland-cxx)
     get_target_property(_wlcxx_inc wayland-cxx INTERFACE_INCLUDE_DIRECTORIES)
@@ -201,6 +218,44 @@ function(_ivi_wl_generate)
     set_property(GLOBAL APPEND PROPERTY IVI_WAYLAND_PROTOCOL_TARGETS ${_r_tgt})
     # The XML's <copyright> block goes into THIRD_PARTY_NOTICES; see notices.cmake.
     set_property(GLOBAL APPEND PROPERTY IVI_WAYLAND_PROTOCOL_FILES "${_r_PROTOCOL}")
+    set_property(GLOBAL APPEND PROPERTY IVI_WAYLAND_PROTOCOL_HEADERS
+        "${CMAKE_CURRENT_BINARY_DIR}/${_r_OUTPUT}")
+endfunction()
+
+#
+# ivi_wayland_codegen_record()
+#
+# Write wayland-codegen.txt to the top of the build tree: the SHA-256 of the
+# scanner that ran, of every protocol XML it read and of every header it wrote.
+# Call it from the directory that called ivi_wayland_protocols(), after it.
+#
+function(ivi_wayland_codegen_record)
+    get_property(_gen GLOBAL PROPERTY IVI_WAYLAND_PROTOCOL_TARGETS)
+    get_property(_xmls GLOBAL PROPERTY IVI_WAYLAND_PROTOCOL_FILES)
+    get_property(_headers GLOBAL PROPERTY IVI_WAYLAND_PROTOCOL_HEADERS)
+    list(REMOVE_DUPLICATES _xmls)
+    list(REMOVE_DUPLICATES _headers)
+
+    set(_origin "in-tree")
+    if (CMAKE_CROSSCOMPILING)
+        set(_origin "host")
+    endif ()
+    set(_record "${CMAKE_BINARY_DIR}/wayland-codegen.txt")
+    set(_script "${CMAKE_SOURCE_DIR}/cmake/wayland_codegen_record.cmake")
+    add_custom_command(
+        OUTPUT "${_record}"
+        COMMAND ${CMAKE_COMMAND}
+                "-DSCANNER=${WAYLAND_CXX_SCANNER_EXECUTABLE}"
+                "-DORIGIN=${_origin}"
+                "-DXMLS=${_xmls}"
+                "-DHEADERS=${_headers}"
+                "-DRECORD=${_record}"
+                -P "${_script}"
+        DEPENDS ${_xmls} ${_headers} "${_script}"
+        COMMENT "Recording the Wayland code generator in wayland-codegen.txt"
+        VERBATIM)
+    add_custom_target(wayland-codegen-record ALL DEPENDS "${_record}")
+    add_dependencies(wayland-codegen-record ${_gen})
 endfunction()
 
 #
