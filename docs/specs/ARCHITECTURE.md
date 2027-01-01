@@ -184,8 +184,7 @@ the parsed configs it:
   - Wayland connections register their `{wl-fd, repeat-fd}` onto it so all
     connections stay single-threaded with no per-connection strand.
   - DRM/software displays self-drive their own threads; the reactor runs the
-    refresh-rate plugin pump (only while a view needs it, per
-    `FlutterView::NeedsPeriodicPump()`) and the shutdown/wake eventfd.
+    shutdown/wake eventfd.
   - An `executor_work_guard` keeps `run()` alive across idle gaps.
 
 `Loop()` is a single-iteration variant retained for tests and diagnostics; it is

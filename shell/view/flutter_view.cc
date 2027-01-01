@@ -72,14 +72,10 @@
 #endif
 #include "engine.h"
 #include "logging.h"
-#include "main_loop_waker.h"
 #include "platform/homescreen/flutter_desktop_messenger.h"
 #include "platform/homescreen/texture_span.h"
 #ifdef ENABLE_PLUGIN_GSTREAMER_EGL
 #include "plugins/gstreamer_egl/gstreamer_egl.h"
-#endif
-#ifdef ENABLE_PLUGIN_COMP_SURF
-#include "compositor_surface.h"
 #endif
 
 #if ENABLE_PLUGINS
@@ -1673,11 +1669,6 @@ void FlutterView::RunTasks() {
   // The Flutter platform task runner drains expired engine tasks on its own
   // asio strand (see TaskRunner::QueueFlutterTask), so there is nothing to pump
   // for the engine here.
-#ifdef ENABLE_PLUGIN_COMP_SURF
-  for (auto const& surface : m_comp_surf) {
-    surface.second->RunTask();
-  }
-#endif
 
   // Flush any coalesced pointer events on every wake. The main loop is now
   // event-driven (woken by Engine::CoalesceMouseEvent/CoalesceTouchEvent), so
@@ -1687,69 +1678,6 @@ void FlutterView::RunTasks() {
   // Engine::m_pointer_events between wakes.
   m_flutter_engine->SendPointerEvents();
 }
-
-// Non-static by design: reads m_comp_surf when ENABLE_PLUGIN_COMP_SURF is on.
-// In builds without it the body is constant, which clang-tidy flags — suppress
-// it rather than splitting the definition per configuration.
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-bool FlutterView::NeedsPeriodicPump() const {
-#ifdef ENABLE_PLUGIN_COMP_SURF
-  return !m_comp_surf.empty();
-#else
-  return false;
-#endif
-}
-
-#ifdef ENABLE_PLUGIN_COMP_SURF
-size_t FlutterView::CreateSurface(void* h_module,
-                                  const std::string& assets_path,
-                                  const std::string& cache_folder,
-                                  const std::string& misc_folder,
-                                  CompositorSurface::PARAM_SURFACE_T type,
-                                  CompositorSurface::PARAM_Z_ORDER_T z_order,
-                                  CompositorSurface::PARAM_SYNC_T sync,
-                                  int width,
-                                  int height,
-                                  int32_t x,
-                                  int32_t y) {
-  const auto tStart = std::chrono::steady_clock::now();
-
-  auto index = static_cast<int64_t>(m_comp_surf.size());
-  m_comp_surf[index] = std::make_unique<CompositorSurface>(
-      index, std::dynamic_pointer_cast<Display>(m_display), m_wayland_window,
-      h_module, assets_path, cache_folder, misc_folder, type, z_order, sync,
-      width, height, x, y);
-
-  m_comp_surf[index]->InitializePlugin();
-
-  // A surface may be created while the main loop is blocked idle; wake it so
-  // it re-evaluates NeedsPeriodicPump() and starts ticking the plugin.
-  MainLoopWaker::instance().Wake();
-
-  const auto tEnd = std::chrono::steady_clock::now();
-  const auto tDiff =
-      std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-  ihs::log::info("comp surf init: {}", static_cast<float>(tDiff));
-
-  return static_cast<size_t>(index);
-}
-
-void FlutterView::DisposeSurface(int64_t key) {
-  m_comp_surf[key]->StopFrames();
-  m_comp_surf[key]->Dispose(m_comp_surf[key].get());
-  m_comp_surf[key].reset();
-
-  m_comp_surf.erase(key);
-}
-
-void* FlutterView::GetSurfaceContext(int64_t index) {
-  void* res = nullptr;
-  if (m_comp_surf.find(index) != m_comp_surf.end()) {
-    res = m_comp_surf[index]->GetContext();
-  }
-  return res;
-}
-#endif
 
 #ifdef ENABLE_PLUGIN_COMP_REGION
 void FlutterView::ClearRegion(const std::string& type) const {

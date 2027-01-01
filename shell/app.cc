@@ -763,18 +763,11 @@ int App::Loop() const {
   // Frame production is driven entirely by each backend's own vsync source
   // (wp_presentation feedback, KMS vblank, …) on a separate thread — App::Loop
   // does not render. Its only periodic duties are pumping the Wayland
-  // key-repeat timer and any compositor-surface plugins. When neither is
-  // active the loop has nothing to do until an input thread coalesces a
-  // pointer event (or shutdown is requested), so it blocks on the waker
-  // instead of spinning at the refresh rate — letting the CPU reach deep
-  // idle on a static screen.
-  bool needs_periodic = AnyHasRepeatTimer();
-  for (auto const& view : m_views) {
-    if (view->NeedsPeriodicPump()) {
-      needs_periodic = true;
-      break;
-    }
-  }
+  // key-repeat timer. When that is not active the loop has nothing to do until
+  // an input thread coalesces a pointer event (or shutdown is requested), so it
+  // blocks on the waker instead of spinning at the refresh rate — letting the
+  // CPU reach deep idle on a static screen.
+  const bool needs_periodic = AnyHasRepeatTimer();
 
   int timeout_ms;
   if (needs_periodic) {
@@ -820,30 +813,13 @@ int App::Run() {
   // backends (Wayland) armed their display fds onto it in the ctor
   // (SetEventLoop
   // + StartEvents); self-driving backends (DRM, software) run their own
-  // seat/flip threads, so for them the reactor only services the refresh-rate
-  // pump (periodic RunTasks) and the shutdown/wake eventfd — the same duties
-  // the legacy per-iteration loop carried.
+  // seat/flip threads, so for them the reactor only services the shutdown/wake
+  // eventfd.
   asio::io_context& ioc = primary_ioc_;
 
-  // Refresh-rate frame interval (fallback 60 Hz for virtual outputs that
-  // advertise refresh=0).
-  auto frame_interval = [this]() -> std::chrono::nanoseconds {
-    const double hz = MaxRefreshRate();
-    const double ms = hz > 0.0 ? 1000.0 / hz : 1000.0 / 60.0;
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::duration<double, std::milli>(ms));
-  };
-  auto needs_periodic = [this]() {
-    for (auto const& view : m_views) {
-      if (view->NeedsPeriodicPump()) {
-        return true;
-      }
-    }
-    return false;
-  };
-  // One unit of main-thread work: pump compositor-surface plugins and flush
-  // coalesced pointer events, then pet the watchdog. Frame production itself is
-  // driven by the backend's own vsync source on a separate thread.
+  // One unit of main-thread work: flush coalesced pointer events, then pet the
+  // watchdog. Frame production itself is driven by the backend's own vsync
+  // source on a separate thread.
   auto service = [this]() {
     for (auto const& view : m_views) {
       view->RunTasks();
@@ -853,35 +829,10 @@ int App::Run() {
 #endif
   };
 
-  // Recurring pump timer: re-arms at the refresh rate only while a view needs
-  // periodic servicing; otherwise the reactor idles until the next fd event.
-  asio::steady_timer pump(ioc);
-  bool pump_armed = false;
-  std::function<void(const std::error_code&)> on_pump;
-  std::function<void()> arm_pump = [&]() {
-    if (pump_armed) {
-      return;
-    }
-    pump_armed = true;
-    pump.expires_after(frame_interval());
-    pump.async_wait(on_pump);
-  };
-  on_pump = [&](const std::error_code& ec) {
-    pump_armed = false;
-    if (ec) {
-      return;  // canceled
-    }
-    service();
-    if (needs_periodic()) {
-      arm_pump();
-    }
-  };
-
 #if BUILD_WATCHDOG
   // Watchdog heartbeat: pet the main-thread source on its own cadence so the
-  // reactor's idle gaps (no input, needs_periodic=false) never exceed the
-  // watchdog timeout. Fires every intervalMs/2, matching the watchdog service
-  // check period.
+  // reactor's idle gaps (no input) never exceed the watchdog timeout. Fires
+  // every intervalMs/2, matching the watchdog service check period.
   asio::steady_timer wd_timer(ioc);
   std::function<void(const std::error_code&)> on_wd_timer;
   std::function<void()> arm_wd_timer = [&]() {
@@ -931,20 +882,12 @@ int App::Run() {
       return;  // do not re-arm
     }
     service();
-    if (needs_periodic()) {
-      arm_pump();
-    }
     arm_wake();
   };
 
   // Initial servicing + arm the watches, then block the main thread on the
   // reactor until shutdown stops it.
-  asio::post(ioc, [&]() {
-    service();
-    if (needs_periodic()) {
-      arm_pump();
-    }
-  });
+  asio::post(ioc, [&]() { service(); });
   arm_wake();
 
   // Off by default: no monitor, so nothing opened, armed or logged.

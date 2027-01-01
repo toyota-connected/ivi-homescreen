@@ -43,9 +43,6 @@
 #include <flutter_homescreen.h>
 #include <vector>
 
-#ifdef ENABLE_PLUGIN_COMP_SURF
-#include "compositor_surface.h"
-#endif
 #ifdef ENABLE_PLUGIN_COMP_REGION
 #include "plugins/comp_region/comp_region.h"
 #endif
@@ -77,9 +74,6 @@ class KeyEventHandler;
 // m_backend is a polymorphic std::shared_ptr<Backend> (built by
 // Backend::Create); concrete backend types are no longer named here.
 class Backend;
-#ifdef ENABLE_PLUGIN_COMP_SURF
-class CompositorSurface;
-#endif
 
 class TaskRunner;
 
@@ -107,18 +101,6 @@ class FlutterView {
    * wayland, flutter
    */
   void RunTasks();
-
-  /**
-   * @brief Whether this view has work that must be pumped at frame cadence.
-   *
-   * True when compositor-surface plugins are active (they drive their own
-   * rendering via RunTask each tick). Used by App::Loop to decide whether it
-   * may block idle or must keep ticking at the refresh rate.
-   * @return bool
-   * @relation
-   * flutter
-   */
-  [[nodiscard]] bool NeedsPeriodicPump() const;
 
   /**
    * @brief Initialize
@@ -470,60 +452,6 @@ class FlutterView {
    * internal
    */
   [[nodiscard]] IDisplay* GetIDisplay() const { return m_display.get(); }
-
-#ifdef ENABLE_PLUGIN_COMP_SURF
-  /**
-   * @brief Create a surface ofr a compositor surface plugin
-   * @param[in] h_module Handle of a module
-   * @param[in] assets_path Path of assets
-   * @param[in] cache_path Path of cache
-   * @param[in] misc_path Path of misc
-   * @param[in] type Type of a surface
-   * @param[in] z_order Z order of a surface
-   * @param[in] sync Sync of a surface
-   * @param[in] width Width of a surface
-   * @param[in] height Height of a surface
-   * @param[in] x X of a surface
-   * @param[in] y Y of a surface
-   * @return size_t
-   * @retval a memory size of a surface
-   * @relation
-   * plugin, wayland
-   */
-  size_t CreateSurface(void* h_module,
-                       const std::string& assets_path,
-                       const std::string& cache_path,
-                       const std::string& misc_path,
-                       CompositorSurface::PARAM_SURFACE_T type,
-                       CompositorSurface::PARAM_Z_ORDER_T z_order,
-                       CompositorSurface::PARAM_SYNC_T sync,
-                       int width,
-                       int height,
-                       int32_t x,
-                       int32_t y);
-
-  /**
-   * @brief Dispose a surface of a compositor surface plugin
-   * @param[in] index Index of a surface
-   * @return void
-   * @relation
-   * plugin, wayland
-   */
-  void DisposeSurface(int64_t index);
-
-  typedef std::map<int64_t, std::unique_ptr<CompositorSurface>> surface_array_t;
-  surface_array_t m_comp_surf;
-
-  /**
-   * @brief Get a surface context of a compositor surface plugin
-   * @param[in] index Index of a surface
-   * @return void*
-   * @retval a surface context
-   * @relation
-   * plugin, wayland
-   */
-  void* GetSurfaceContext(int64_t index);
-#endif
 
 #ifdef ENABLE_PLUGIN_COMP_REGION
   /**
