@@ -145,6 +145,21 @@ void PrintPlaneRotation(const int fd) {
 
 }  // namespace
 
+drmModeConnector* GetConnectorUnprobed(const int fd, const uint32_t id) {
+  drmModeConnector* c = drmModeGetConnectorCurrent(fd, id);
+  if (c == nullptr ||
+      (c->connection != DRM_MODE_UNKNOWNCONNECTION &&
+       (c->connection != DRM_MODE_CONNECTED || c->count_modes > 0))) {
+    return c;
+  }
+  drmModeConnector* probed = drmModeGetConnector(fd, id);
+  if (probed == nullptr) {
+    return c;
+  }
+  drmModeFreeConnector(c);
+  return probed;
+}
+
 int PrintDrmModes(const std::string& device) {
   // Read-only: listing modes + plane properties needs no master/RW, so this can
   // run alongside a live compositor (and under a uaccess ACL that only grants
