@@ -91,7 +91,7 @@ internal wall-clock scheduler. The decision is logged once at startup
 - **Partial repaint.** Buffer-age existing-damage tracking
   (`m_existing_damage_map`, `m_damage_history`) feeds
   `eglSetDamageRegionKHR` / `eglSwapBuffersWithDamageKHR` — Skia GL only (see
-  [partial_repaint_gate.h](partial_repaint_gate.h)).
+  [engine_switches.h](../../engine_switches.h)).
 - **Compositor (`BUILD_COMPOSITOR`).** `GlCompositor` blits/quad-composites
   backing stores onto the window framebuffer for platform-view layers;
   `GlCaps` probes the runtime GL feature set; `EglFboBackingStore` /
@@ -104,7 +104,7 @@ internal wall-clock scheduler. The decision is logged once at startup
 |------|----------------|
 | [wayland_egl.h](wayland_egl.h) / [wayland_egl.cc](wayland_egl.cc) | `WaylandEglBackend` — surface lifecycle, renderer/compositor config, vsync forwarding, partial repaint, swap profiling |
 | [egl.h](egl.h) / [egl.cc](egl.cc) | `Egl` base — EGL display/context/surface, make-current, swap, damage-extension probing (`EGL_KHR_partial_update`, buffer age) |
-| [partial_repaint_gate.h](partial_repaint_gate.h) | `EngineSwitchesEnableImpeller()` — pure parse of `--enable-impeller` to gate the partial-repaint path |
+| [engine_switches.h](../../engine_switches.h) | `EngineSwitchesEnableImpeller()` — pure parse of `--enable-impeller` to gate the partial-repaint path |
 | [gl_caps.h](gl_caps.h) / [gl_caps.cc](gl_caps.cc) | `GlCaps` — runtime GL capability probe (`BUILD_COMPOSITOR`) |
 | [gl_compositor.h](gl_compositor.h) / [gl_compositor.cc](gl_compositor.cc) | `GlCompositor` — blit / quad-shader layer composition (`BUILD_COMPOSITOR`) |
 | [egl_backing_store.h](egl_backing_store.h) / [egl_backing_store.cc](egl_backing_store.cc) | `EglFboBackingStore` / `EglTextureBackingStore` — engine render targets (`BUILD_COMPOSITOR`) |
@@ -276,7 +276,7 @@ must not dereference). When Impeller is the active renderer the backend
 reports the whole surface as existing damage and swaps full frames. The
 active renderer is inferred from the `--enable-impeller` engine switch
 (the shell has no dedicated flag); the parse lives in
-`partial_repaint_gate.h`. Finishing Impeller's own present-damage wiring
+`shell/engine_switches.h`. Finishing Impeller's own present-damage wiring
 in the engine is what would let this path light up under Impeller.
 
 ### What the compositor is responsible for
