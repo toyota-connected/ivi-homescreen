@@ -1,5 +1,61 @@
 # Changelog
 
+## v3.4.0
+
+The shell now exits with an error when its compositor is gone or the GPU
+hangs, where it used to hang too. The DRM backends no longer stay a frame
+behind, and drm-kms-egl can redraw only what changed. Update if a device runs
+the DRM backends or needs the shell to come back after a compositor or GPU
+failure.
+
+### Upgrading
+
+- the shell exits with code 1 in three cases where it used to wait without an
+  end: the Wayland compositor goes away, it does not answer for 5 seconds at
+  start-up, or the GPU does not finish a frame for 5 seconds with a DRM backend.
+  Have the service restart on failure, with a rate limit (#1096)
+- a compositor that opens its socket more than 5 seconds before it answers, for
+  example with socket activation, now needs that restart too (#1096)
+- drm-kms-egl has two small costs. An animated page on a Raspberry Pi 4 reaches
+  the screen about 2.5 ms later after a touch, 27.1 ms from 24.5 (#1095). On an
+  RK3588 a heavy scene takes 2 to 3 % more CPU time than with v3.3.0
+
+### DRM backends
+
+- drm-kms-egl and drm-kms-vulkan no longer stay a refresh behind after one late
+  frame. On a Raspberry Pi 4, touch to screen on an animated page goes from
+  36-44 to 27-28 ms with drm-kms-vulkan, and a still page with a spinner takes
+  15 % less CPU time with drm-kms-egl. A display without plane support, such as
+  the DSI panel of a Raspberry Pi 5 with drm-kms-egl, can still stay behind
+  (#1095)
+- `--drm-compositor=root` redraws only what changed, with drm-kms-egl. On a
+  Raspberry Pi 4, a still page with a spinner takes 12 % less CPU time. It
+  shows no platform views and needs Skia and a single output. Off by default
+  (#1099)
+- the second picture at start-up comes about 35 ms sooner with drm-kms-egl on a
+  Raspberry Pi 4 (#1098)
+
+### Fixes
+
+- drm-kms-egl no longer crashes on exit on a Jetson. With Mesa it read and wrote
+  freed memory there, and so did headless-egl (#1102)
+- a Wayland session whose compositor was killed kept one CPU core busy and did
+  not exit (#1096)
+- requests to a Wayland compositor that reads slowly are sent as soon as there
+  is room, without waiting for an event from it (#1096)
+- drm-kms-egl no longer reuses a buffer the display may still be reading when
+  the GPU takes more than a second or two for a frame (#1096)
+- drm-kms-egl puts integer vertex attributes back as integers after it
+  draws. As floats, they could make Skia draw small shapes from the wrong place
+  or not at all (#1095)
+- a fence counts as done only when it has signaled, not when its file is closed
+  or hung up (#1101)
+
+### Dependencies
+
+- drm-cxx 5.5.1, from 5.4.0 (#1097, #1101)
+- wayland-cxx-scanner 1.1.0, from 1.0.1 (#1097)
+
 ## v3.3.0
 
 Faster and smoother frames on drm-kms-egl and wayland-vulkan, with less memory
