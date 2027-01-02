@@ -4383,6 +4383,11 @@ bool DrmCompositor::PresentLayers(const FlutterLayer** layers,
                       layers[0]->type == kFlutterLayerContentTypeBackingStore &&
                       last_draw_ns_ > backend_->RefreshPeriodNs();
   }
+  EnsureGlCapsProbed();
+  // Before the flush: one between the draws and the resolve makes the GPU write
+  // the multisampled picture to memory and read it back.  And before any path
+  // below scans a slot out or composites it.
+  ResolveMsaaStores(layers, layer_count);
   if (behind) {
     // Skia only queues its draws.  Let the GPU have them now, not after the
     // wait for the frame ahead: it would sit idle, and the frame be taken for
@@ -4449,9 +4454,6 @@ bool DrmCompositor::PresentLayersLocked(const FlutterLayer** layers,
   }
 
   backend_->MaybeCaptureSnapshot();
-  EnsureGlCapsProbed();
-  // Before any path below scans a slot out or composites it.
-  ResolveMsaaStores(layers, layer_count);
   ReleaseIdleMsaaTargets();
   // The path this present takes is settled from here; a latch to the GL
   // fallback during it shows from the next.
