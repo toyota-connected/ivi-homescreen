@@ -1,5 +1,53 @@
 # Changelog
 
+## v3.4.1
+
+Fixes for the DRM backends, a deployment guide and sample systemd units.
+Update if a device runs drm-kms-vulkan and switches consoles, runs a DRM
+backend as a user outside the video group, drives a display without plane
+support, or turns the picture with `--drm-rotation`.
+
+### Fixes
+
+- drm-kms-vulkan no longer crashes on a quick switch to another console and
+  back. It also no longer fails a commit with EBUSY after such a switch, and it
+  starts on a system that has no console on the display (#1104)
+- the DRM backends find the outputs when the shell may not open the card
+  itself, as under the sample systemd unit. Before, they knew of none, and a
+  display that was unplugged or plugged in went unnoticed. A second card that is
+  watched for its outputs only still needs that permission (#1107, #1109)
+- drm-kms-vulkan with `--drm-rotation` turns the picture on the GPU when the
+  display lists the angle but refuses it for the GPU's buffers. On the RK3588,
+  90 and 270 came out unrotated and stopped after about three frames. A build
+  without `BUILD_COMPOSITOR` cannot do this, and refuses to start instead
+  (#1111)
+- drm-kms-egl no longer stays a refresh behind after a late frame on a display
+  without plane support. On the DSI panel of a Raspberry Pi 5, touch to screen
+  goes back to 22-30 ms, where it could stay at 41-48. The GPU now also starts
+  on a frame before the wait for the one ahead. With `--drm-rotation 90` on an
+  RK3566 a heavy scene draws about a third more frames with Skia; with
+  Impeller, already at the display's rate there, it costs about 20 % more CPU
+  time (#1106, #1113)
+
+### Deployment
+
+- the Wayland backends warn at startup on a display that can show old frames
+  when the compositor puts a window straight on a plane, as on a Raspberry Pi 4.
+  Video jumps back and forth there unless Weston runs with
+  `WESTON_FORCE_RENDERER=1`, which the deployment guide now describes (#1112)
+- a guide for product images, with a systemd unit for the Wayland backends and
+  one for the DRM backends: [docs/deployment](docs/deployment/README.md) (#1105)
+- builds with a Wayland backend write `wayland-codegen.txt`, which records the
+  code generator, the protocols and the generated headers by their SHA-256.
+  `IVI_WL_SCANNER_SHA256` makes configure fail on any other generator. Empty by
+  default, which checks nothing (#1105)
+
+### Removed
+
+- the compositor-surface plugin path, which has not been compiled since March
+  2024, with its headers and plugin templates. Platform views do not use it
+  (#1108)
+
 ## v3.4.0
 
 The shell now exits with an error when its compositor is gone or the GPU
