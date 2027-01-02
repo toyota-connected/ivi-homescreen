@@ -57,6 +57,26 @@ class LateFrameCatchUp {
   // The part of a refresh a frame may take, from the start of its drawing to
   // the GPU being done.  The rest is for building it and for the commit.
   static constexpr uint64_t kFitsPercent = 60;
+  // Frames too slow to catch up with, in a row, before only every so many is
+  // still timed.
+  static constexpr uint32_t kGiveUp = 60;
+  static constexpr uint32_t kProbe = 30;
+
+  // For each frame that is behind, where timing it costs something: whether to.
+  // Where frames do not fit, every one of them stays behind, and would pay for
+  // a time that changes nothing.  One that fits has the next ones timed again.
+  // OnFrame is still called for a frame that was not timed, with 0.
+  [[nodiscard]] bool WantsTime() {
+    if (misses_ < kGiveUp) {
+      untimed_ = 0;
+      return true;
+    }
+    if (++untimed_ < kProbe) {
+      return false;
+    }
+    untimed_ = 0;
+    return true;
+  }
 
   // For each frame: whether it was ready before the one ahead was shown, how
   // long it took to draw (0 = not known), and the refresh period.  True when
@@ -66,6 +86,7 @@ class LateFrameCatchUp {
                const uint64_t period_ns) {
     if (!behind) {
       fits_ = 0;
+      misses_ = 0;
       if (in_step_ < kMost && ++in_step_ == kMost) {
         wanted_ = kFewest;
       }
@@ -74,8 +95,10 @@ class LateFrameCatchUp {
     in_step_ = 0;
     if (drawn_ns == 0 || drawn_ns > period_ns * kFitsPercent / 100) {
       fits_ = 0;
+      misses_ = std::min(misses_ + 1, kGiveUp);
       return false;
     }
+    misses_ = 0;
     if (++fits_ < wanted_) {
       return false;
     }
@@ -88,4 +111,6 @@ class LateFrameCatchUp {
   uint32_t fits_{0};
   uint32_t wanted_{kFewest};
   uint32_t in_step_{0};
+  uint32_t misses_{0};
+  uint32_t untimed_{0};
 };

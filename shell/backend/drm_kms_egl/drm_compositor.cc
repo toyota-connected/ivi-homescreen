@@ -2899,7 +2899,7 @@ bool DrmCompositor::PresentViaGlFallback(const FlutterLayer** layers,
   if (backend_->cfg_.pipeline_depth < 2) {
     const bool latches = LatchesPlatformViews(layers, count);
     // Held for a platform view, a frame is late on purpose and not timed.
-    if (presenting_.behind && !latches) {
+    if (presenting_.behind && !latches && catch_up_.WantsTime()) {
       drawn.scene_fence = CreateRenderFence();
     }
     if (backend_->WaitForPendingFlip()) {
